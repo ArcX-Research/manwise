@@ -1,0 +1,246 @@
+/* cases: parser text documents styles hidden digests boundaries fuzz */
+#include "manwise.h"
+#include <assert.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+static void parser(void) {
+    const char *bad[] = {"", "{", "[}", "{}{}", "{\"x\":1,\"x\":2}", "{\"x\":01}",
+        "{\"x\":1.}", "{\"x\":1e}", "{\"x\":1e999}", "{\"x\":NaN}",
+        "{\"x\":\"\\u0000\"}", "{\"x\":\"\\ud800\"}", "{\"x\":\"\\z\"}",
+        "{\"x\":\"\xc0\xaf\"}", "{\"x\":\"\xed\xa0\x80\"}", "{\"x\":-}", "[1,]", NULL};
+    for (size_t i = 0; bad[i]; i++) assert(!mw_parse(bad[i], strlen(bad[i])));
+    const char *good[] = {"{}", "[]", "{\"n\":-12.5e+1}", "{\"x\":\"\\\\u0000\"}",
+        "{\"x\":\"café 😀\"}", "{\"x\":\"\\ud83d\\ude00\"}", "[true,false,null]", NULL};
+    for (size_t i = 0; good[i]; i++) { cJSON *v = mw_parse(good[i], strlen(good[i])); assert(v); cJSON_Delete(v); }
+    char deep[100]; memset(deep, '[', 40); memset(deep + 40, ']', 40); assert(!mw_parse(deep, 80));
+    char nul[] = {'{', '}', 0, 'x'}; assert(!mw_parse(nul, sizeof(nul)));
+    puts("strict JSON and UTF-8 checks passed");
+}
+static void text_cases(void) {
+    const char *raw = "A\bA _\bB \033[31mred\033[0m\tword\n\033]8;;https://example.test\aLink\033]8;;\a\n café 😀";
+    char *clean = mw_clean(raw, strlen(raw)); assert(clean);
+    assert(!strchr(clean, '\b') && !strchr(clean, 27));
+    assert(strstr(clean, "A B red") && strstr(clean, "Link") && strstr(clean, "café 😀")); free(clean);
+    const char *page = "NAME\n  a test\nOPTIONS\n  --flag  use it\n  --other\nEND\n";
+    cJSON *r = mw_excerpt(page, 3, 2);
+    assert(!strcmp(mw_string(mw_get(r, "text")), "OPTIONS\n  --flag  use it\n"));
+    assert(mw_get(r, "next_start_line")->valueint == 5); cJSON_Delete(r);
+    r = mw_find(page, "--FLAG", 1, 5, 1);
+    const cJSON *matches = mw_get(r, "matches"); assert(cJSON_GetArraySize(matches) == 1);
+    assert(mw_get(matches->child, "line")->valueint == 4); cJSON_Delete(r);
+    r = mw_find(page, "never", 1, 5, 1); assert(cJSON_GetArraySize(mw_get(r, "matches")) == 0); cJSON_Delete(r);
+    assert(mw_topic("git-commit") && mw_topic("SSL_read") && mw_topic("std::thing"));
+    assert(mw_topic("_exit") && mw_topic("__assert_rtn") && mw_topic("["));
+    assert(!mw_topic("[ab]") && !mw_topic(":bad") && !mw_topic("_a/b"));
+    assert(!mw_topic("--help") && !mw_topic("../ls") && !mw_topic("a;id") && !mw_topic("$(id)"));
+    assert(mw_section("3ssl") && mw_section("n") && !mw_section("-P") && !mw_section("1:2"));
+    puts("formatting, lookup and pagination checks passed");
+}
+static void check_pages(const char *clean) {
+    size_t start = 1, bytes = 0, pages = 0;
+    do {
+        cJSON *r = mw_excerpt(clean, start, 200);
+        bytes += strlen(mw_string(mw_get(r, "text"))); pages++;
+        const cJSON *next = mw_get(r, "next_start_line"); size_t previous = start;
+        start = cJSON_IsNull(next) ? 0 : (size_t)next->valuedouble;
+        assert(!start || start > previous); cJSON_Delete(r);
+    } while (start);
+    assert(bytes == strlen(clean) && pages > 1);
+}
+static void check_document(const char *raw, size_t size, size_t chunk) {
+    char *clean = mw_clean(raw, size); assert(clean);
+    mw_document *d = mw_document_create(); assert(d);
+    for (size_t i = 0; i < size;) {
+        size_t n = size - i < chunk ? size - i : chunk;
+        assert(mw_document_feed(d, raw + i, n)); i += n;
+    }
+    assert(mw_document_finish(d));
+    size_t start = 1, offset = 0;
+    do {
+        cJSON *r = mw_document_excerpt(d, start, 200); assert(r);
+        const char *text = mw_string(mw_get(r, "text")); size_t n = strlen(text);
+        assert(n <= strlen(clean) - offset && !memcmp(text, clean + offset, n)); offset += n;
+        const cJSON *next = mw_get(r, "next_start_line");
+        size_t previous = start;
+        start = cJSON_IsNull(next) ? 0 : (size_t)next->valuedouble;
+        assert(!start || start > previous); cJSON_Delete(r);
+    } while (start);
+    assert(offset == strlen(clean));
+    cJSON *a = mw_find(clean, "x", 1, 20, 3);
+    cJSON *b = mw_document_find(d, "x", 1, 20, 3, mw_now() + 5000); assert(b);
+    assert(cJSON_Compare(a, b, 1)); cJSON_Delete(a); cJSON_Delete(b);
+    mw_document_free(d); free(clean);
+}
+static void documents(void) {
+    const char *raw = "A\bA _\bB \033[31mred\033[0m\tword\n\033]8;;link\aLink\033]8;;\033\\\n café 😀\bX\r\f\xc0\xaf\xe2\x80\xaaX\xf0\x80\x80\x80\xc2";
+    for (size_t n = 1; n <= 32; n++) check_document(raw, strlen(raw), n);
+    check_document("", 0, 1);
+    char wrapped[8200]; memset(wrapped, 'x', sizeof(wrapped));
+    wrapped[2048] = '\b'; wrapped[4097] = '\t'; wrapped[8199] = '\n';
+    check_document(wrapped, sizeof(wrapped), 7);
+    puts("streaming normalization and indexed pagination checks passed");
+}
+static mw_document *document_from(const char *raw, size_t size) {
+    mw_document *d = mw_document_create(); assert(d);
+    assert(mw_document_feed(d, raw, size) && mw_document_finish(d));
+    return d;
+}
+static void styles(void) {
+    /* A bold heading, an option term with an underlined argument, plain text,
+     * a blank line and an underlined start, as a viewer prints them. */
+    const char *raw =
+        "N\bNA\bAM\bME\bE\n"
+        "     -\b-o\bo _\bf_\bi_\bl_\be, -\b--\b-o\bou\but\bt  Write to file.\n"
+        "     plain -\b-x\bx text\n"
+        "\n"
+        "   _\bA_\br_\bg next\n"
+        "+\bo bullet\n"
+        "\tcaf\xc3\xa9\b\xc3\xa9 \xc3\xa9\n";
+    mw_document *d = document_from(raw, strlen(raw));
+    mw_line line; char text[MW_LINE_BYTES + 1];
+    assert(mw_document_styled(d) && mw_document_lines(d) == 7);
+    assert(mw_document_seek(d, 1));
+    assert(mw_document_next(d, &line, text) && !strcmp(text, "NAME"));
+    assert(line.indent == 0 && line.length == 4 && line.styled == 4 && line.offset == 0);
+    assert(line.flags == (MW_LINE_BOLD_START | MW_LINE_BOLD_ALL | MW_LINE_STYLED));
+    assert(mw_document_next(d, &line, text) && !strcmp(text, "     -o file, --out  Write to file."));
+    assert(line.indent == 5 && line.offset == 5 && line.flags == (MW_LINE_BOLD_START | MW_LINE_STYLED));
+    assert(line.styled == strlen("     -o file, --out")); /* The term ends before the description. */
+    assert(mw_document_next(d, &line, text) && !strcmp(text, "     plain -x text"));
+    assert(line.flags == MW_LINE_STYLED && line.styled == 0);
+    assert(mw_document_next(d, &line, text) && !*text && line.flags == MW_LINE_BLANK && line.length == 0);
+    assert(mw_document_next(d, &line, text) && !strcmp(text, "   Arg next"));
+    assert(line.flags == (MW_LINE_UNDER_START | MW_LINE_STYLED) && line.indent == 3 && line.styled == 6);
+    assert(mw_document_next(d, &line, text) && !strcmp(text, "o bullet") && line.flags == 0);
+    assert(mw_document_next(d, &line, text) && !strcmp(text, "        caf\xc3\xa9 \xc3\xa9"));
+    assert(line.indent == 8 && line.flags == MW_LINE_STYLED && line.styled == 0);
+    assert(!mw_document_next(d, &line, text));
+    /* Seeking, skipping text and reading past the end. */
+    assert(mw_document_seek(d, 6) && mw_document_next(d, &line, NULL) && line.length == 8);
+    assert(mw_document_next(d, NULL, text) && !strcmp(text, "        caf\xc3\xa9 \xc3\xa9"));
+    assert(mw_document_seek(d, 8) && !mw_document_next(d, &line, text));
+    assert(!mw_document_seek(d, 0));
+    cJSON *r = mw_document_excerpt(d, 2, 1); assert(r); cJSON_Delete(r);
+    assert(!mw_document_next(d, &line, text)); /* Other reads end a sequential pass. */
+    assert(mw_document_seek(d, 3) && mw_document_next(d, &line, text) && !strcmp(text, "     plain -x text"));
+    mw_document_free(d);
+    /* A plain page reports no style, and over-long lines are marked as split. */
+    char wide[5000]; memset(wide, 'y', sizeof(wide)); wide[sizeof(wide) - 1] = '\n';
+    d = document_from(wide, sizeof(wide));
+    assert(!mw_document_styled(d) && mw_document_lines(d) == 3 && mw_document_seek(d, 1));
+    assert(mw_document_next(d, &line, text) && line.length == MW_LINE_BYTES && !(line.flags & MW_LINE_SPLIT));
+    assert(mw_document_next(d, &line, text) && line.length == MW_LINE_BYTES && (line.flags & MW_LINE_SPLIT));
+    assert(mw_document_next(d, &line, text) && line.length == 903 && (line.flags & MW_LINE_SPLIT) && line.offset == 2 * MW_LINE_BYTES + 2);
+    mw_document_free(d);
+    puts("line style, indentation and sequential reading checks passed");
+}
+static void hidden(void) {
+    const uint32_t removed[] = {0x80, 0x9f, 0xad, 0x34f, 0x61c, 0x115f, 0x1160, 0x17b4, 0x180e, 0x200b, 0x200d,
+        0x200e, 0x200f, 0x202a, 0x202e, 0x2060, 0x2064, 0x2066, 0x2069, 0x206f, 0x3164, 0xfe00, 0xfe0f, 0xfeff,
+        0xffa0, 0xfff9, 0xfffb, 0x1bca0, 0x1d173, 0xe0000, 0xe0001, 0xe0041, 0xe007f, 0xe0100, 0xe01ef, 0xe0fff};
+    const uint32_t kept[] = {0x20, 0x7e, 0xa0, 0xe9, 0x2010, 0x2014, 0x2018, 0x201d, 0x2022, 0x2192, 0x2500,
+        0x3000, 0xfffd, 0xfffc, 0x1f600, 0xe1000, 0x10ffff};
+    for (size_t i = 0; i < sizeof(removed) / sizeof(removed[0]); i++) assert(mw_hidden(removed[i]));
+    for (size_t i = 0; i < sizeof(kept) / sizeof(kept[0]); i++) assert(!mw_hidden(kept[i]));
+    assert(mw_codepoint("A", 1) == 0x41 && mw_codepoint("\xc3\xa9", 2) == 0xe9);
+    assert(mw_codepoint("\xe2\x80\x8b", 3) == 0x200b && mw_codepoint("\xf3\xa0\x81\x81", 4) == 0xe0041);
+    /* "ignore" spelled in tag characters, a zero-width joiner and a right-to-left override. */
+    const char *raw = "safe\xf3\xa0\x81\xa9\xf3\xa0\x81\xa7\xf3\xa0\x81\xae\xf3\xa0\x81\xaf\xf3\xa0\x81\xb2\xf3\xa0\x81\xa5"
+                      " te\xe2\x80\x8dxt \xe2\x80\xae" "end caf\xc3\xa9\n";
+    mw_document *d = document_from(raw, strlen(raw));
+    char text[MW_LINE_BYTES + 1];
+    assert(mw_document_hidden(d) == 8 && mw_document_seek(d, 1));
+    assert(mw_document_next(d, NULL, text) && !strcmp(text, "safe text end caf\xc3\xa9"));
+    mw_document_free(d);
+    char *clean = mw_clean(raw, strlen(raw)); assert(clean && !strcmp(clean, "safe text end caf\xc3\xa9\n")); free(clean);
+    char section[17];
+    const char *path = "/usr/share/man/man3/SSL_read.3ssl.gz";
+    assert(mw_source_section(path, strlen(path), section) && !strcmp(section, "3ssl"));
+    path = "/usr/share/man/man1/printf.1"; assert(mw_source_section(path, strlen(path), section) && !strcmp(section, "1"));
+    path = "/opt/man/mann/format.ntcl.bz2"; assert(mw_source_section(path, strlen(path), section) && !strcmp(section, "ntcl"));
+    path = "/opt/man/man8/odd.name.zst"; assert(mw_source_section(path, strlen(path), section) && !strcmp(section, "8"));
+    path = "/opt/man/man1/git-commit.1.xz extra"; assert(mw_source_section(path, strlen(path) - 6, section) && !strcmp(section, "1"));
+    path = "/usr/share/man/cat1/ls.0"; assert(!mw_source_section(path, strlen(path), section) && !*section);
+    path = "/build/fake-man"; assert(!mw_source_section(path, strlen(path), section));
+    path = "plain"; assert(!mw_source_section(path, strlen(path), section));
+    path = ""; assert(!mw_source_section(path, 0, section));
+    puts("hidden character and source section checks passed");
+}
+static void digest_of(const char *data, size_t size, size_t repeat, const char *expected) {
+    mw_sha256 hash; char hex[65];
+    mw_sha256_init(&hash);
+    for (size_t i = 0; i < repeat; i++) mw_sha256_update(&hash, data, size);
+    mw_sha256_final(&hash, hex); assert(!strcmp(hex, expected));
+}
+static void digests(void) {
+    /* FIPS 180-4 examples, and every padding boundary against a second route. */
+    digest_of("", 0, 1, "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855");
+    digest_of("abc", 3, 1, "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad");
+    digest_of("abcdbcdecdefdefgefghfghighijhijkijkljklmklmnlmnomnopnopq", 56, 1,
+              "248d6a61d20638b8e5c026930c3e6039a33ce45964ff2167f6ecedd419db06c1");
+    digest_of("a", 1, 1000000, "cdc76e5c9914fb9281a1c7e284d73e67f1809a48a497200e046d39ccc7112cd0");
+    char block[200]; memset(block, 'q', sizeof(block));
+    for (size_t n = 0; n <= sizeof(block); n++) {
+        mw_sha256 whole, pieces; char a[65], b[65];
+        mw_sha256_init(&whole); mw_sha256_update(&whole, block, n); mw_sha256_final(&whole, a);
+        mw_sha256_init(&pieces);
+        for (size_t i = 0; i < n; i++) mw_sha256_update(&pieces, block + i, 1);
+        mw_sha256_final(&pieces, b); assert(!strcmp(a, b));
+    }
+    /* A document's digest covers exactly the text it stores. */
+    const char *raw = "N\bNAME\n  two\twords\n\033[1mlast\033[0m";
+    char *clean = mw_clean(raw, strlen(raw)); assert(clean);
+    mw_document *d = document_from(raw, strlen(raw));
+    mw_sha256 hash; char hex[65];
+    mw_sha256_init(&hash); mw_sha256_update(&hash, clean, strlen(clean)); mw_sha256_final(&hash, hex);
+    assert(!strcmp(hex, mw_document_digest(d)));
+    mw_document_free(d); free(clean);
+    puts("SHA-256 and text digest checks passed");
+}
+static void boundaries(void) {
+    mw_buffer b = {.limit = 1024};
+    char input[1025]; memset(input, 'a', sizeof(input));
+    assert(mw_append(&b, input, 1024)); assert(!mw_append(&b, input, 1));
+    assert(b.size == 1024 && b.data[1024] == 0); mw_buffer_free(&b);
+    size_t former_limit = 2097152;
+    char *large = mw_alloc(former_limit + 1); memset(large, 'x', former_limit);
+    char *clean = mw_clean(large, former_limit); assert(clean); assert(mw_utf8(clean, strlen(clean)));
+    check_pages(clean); free(clean);
+    /* Expanded tabs and replacement characters must also permit pagination. */
+    memset(large, '\t', 32768); clean = mw_clean(large, 32768); assert(clean);
+    check_pages(clean); free(clean);
+    memset(large, 255, 32768); clean = mw_clean(large, 32768); assert(clean);
+    check_pages(clean);
+    free(clean); free(large);
+    puts("buffer and page boundary checks passed");
+}
+static uint32_t random_word(uint32_t *state) { *state = *state * 1664525U + 1013904223U; return *state; }
+static void fuzz(void) {
+    uint32_t state = 0x426f756eU;
+    char data[4096];
+    for (size_t i = 0; i < 10000; i++) {
+        size_t n = random_word(&state) % sizeof(data);
+        for (size_t j = 0; j < n; j++) data[j] = (char)(random_word(&state) >> 24);
+        cJSON *json = mw_parse(data, n); cJSON_Delete(json);
+        char *clean = mw_clean(data, n); assert(clean);
+        assert(mw_utf8(clean, strlen(clean)) && !strchr(clean, '\b') && !strchr(clean, 27));
+        free(clean);
+        if (i < 128) check_document(data, n, i % 17 + 1);
+    }
+    puts("10000 deterministic byte-input cases passed");
+}
+int main(int argc, char **argv) {
+    const char *mode = argc > 1 ? argv[1] : "all";
+    if (!strcmp(mode, "parser") || !strcmp(mode, "all")) parser();
+    if (!strcmp(mode, "text") || !strcmp(mode, "all")) text_cases();
+    if (!strcmp(mode, "documents") || !strcmp(mode, "all")) documents();
+    if (!strcmp(mode, "styles") || !strcmp(mode, "all")) styles();
+    if (!strcmp(mode, "hidden") || !strcmp(mode, "all")) hidden();
+    if (!strcmp(mode, "digests") || !strcmp(mode, "all")) digests();
+    if (!strcmp(mode, "boundaries") || !strcmp(mode, "all")) boundaries();
+    if (!strcmp(mode, "fuzz") || !strcmp(mode, "all")) fuzz();
+    return 0;
+}

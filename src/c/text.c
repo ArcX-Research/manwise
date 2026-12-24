@@ -17,6 +17,56 @@ int mw_section(const char *s) {
     for (s++; *s; s++) if (!alnum_ascii((unsigned char)*s)) return 0;
     return 1;
 }
+/* The section a manual file belongs to, from its name: printf.3.gz is "3" and
+ * SSL_read.3ssl is "3ssl". A suffix that disagrees with the manN directory
+ * holding the file is not a section, so the directory decides. */
+int mw_source_section(const char *path, size_t length, char section[17]) {
+    static const char *const compression[] = {".gz", ".bz2", ".xz", ".Z", ".zst", ".lz", ".lzma", NULL};
+    char directory[17] = "";
+    for (size_t i = 0; compression[i]; i++) {
+        size_t n = strlen(compression[i]);
+        if (length > n && !strncmp(path + length - n, compression[i], n)) { length -= n; break; }
+    }
+    size_t slash = length, dot = length;
+    while (slash && path[slash - 1] != '/') slash--;
+    while (dot > slash && path[dot - 1] != '.') dot--;
+    size_t end = slash ? slash - 1 : 0, start = end;
+    while (start && path[start - 1] != '/') start--;
+    if (end - start > 3 && end - start <= 19 && !strncmp(path + start, "man", 3)) {
+        memcpy(directory, path + start + 3, end - start - 3); directory[end - start - 3] = '\0';
+        if (!mw_section(directory)) *directory = '\0';
+    }
+    if (dot > slash + 1 && length - dot <= 16) {
+        memcpy(section, path + dot, length - dot); section[length - dot] = '\0';
+        if (mw_section(section) && (!*directory || *section == *directory)) return 1;
+    }
+    memcpy(section, directory, sizeof(directory));
+    return *section != '\0';
+}
+/* The code point of one valid UTF-8 sequence. */
+uint32_t mw_codepoint(const char *data, size_t size) {
+    const unsigned char *s = (const unsigned char *)data;
+    if (size < 2) return size ? s[0] : 0;
+    uint32_t value = s[0] & (size == 2 ? 31U : size == 3 ? 15U : 7U);
+    for (size_t i = 1; i < size; i++) value = (value << 6) | (s[i] & 63U);
+    return value;
+}
+/* Characters a reader cannot see but a language model still receives: C1
+ * controls, bidirectional controls, zero-width and other default-ignorable
+ * characters, variation selectors and tag characters. They are removed from
+ * manual text so that it cannot carry hidden content. */
+int mw_hidden(uint32_t c) {
+    static const uint32_t ranges[][2] = {
+        {0x80, 0x9f}, {0xad, 0xad}, {0x34f, 0x34f}, {0x61c, 0x61c}, {0x115f, 0x1160},
+        {0x17b4, 0x17b5}, {0x180b, 0x180f}, {0x200b, 0x200f}, {0x202a, 0x202e},
+        {0x2060, 0x206f}, {0x3164, 0x3164}, {0xfe00, 0xfe0f}, {0xfeff, 0xfeff},
+        {0xffa0, 0xffa0}, {0xfff0, 0xfffb}, {0x1bca0, 0x1bca3}, {0x1d173, 0x1d17a},
+        {0xe0000, 0xe0fff}
+    };
+    for (size_t i = 0; i < sizeof(ranges) / sizeof(ranges[0]); i++)
+        if (c >= ranges[i][0] && c <= ranges[i][1]) return 1;
+    return 0;
+}
 
 static int clean_append(mw_buffer *b, size_t *column, const char *text, size_t size) {
     if (size > 2048 - *column) {
@@ -75,14 +125,7 @@ char *mw_clean(const char *data, size_t size) {
             if (!clean_append(&b, &column, "?", 1)) goto limit;
             continue;
         }
-        /* Suppress C1 and bidirectional formatting controls in agent output. */
-        if ((c == 0xc2 && (unsigned char)data[i] >= 0x80 && (unsigned char)data[i] <= 0x9f) ||
-            (bytes == 3 && c == 0xe2 && (unsigned char)data[i] == 0x80 &&
-             (unsigned char)data[i+1] >= 0xaa && (unsigned char)data[i+1] <= 0xae) ||
-            (bytes == 3 && c == 0xe2 && (unsigned char)data[i] == 0x81 &&
-             (unsigned char)data[i+1] >= 0xa6 && (unsigned char)data[i+1] <= 0xa9)) {
-            i += bytes - 1; continue;
-        }
+        if (bytes > 1 && mw_hidden(mw_codepoint(data + i - 1, bytes))) { i += bytes - 1; continue; }
         if (!clean_append(&b, &column, data + i - 1, bytes)) goto limit;
         i += bytes - 1;
     }

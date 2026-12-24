@@ -70,6 +70,17 @@ int mw_integer(const cJSON *v, long long min, long long max, long long *out) {
     if (errno || *end || result < min || result > max) return 0;
     *out = result; return 1;
 }
+int mw_valid_id(const cJSON *id) {
+    if (!id) return 0;
+    if (cJSON_IsString(id)) return strlen(id->valuestring) <= 256;
+    long long number;
+    return mw_integer(id, -9007199254740991LL, 9007199254740991LL, &number);
+}
+int mw_same_id(const cJSON *a, const cJSON *b) {
+    if (!mw_valid_id(a) || !mw_valid_id(b)) return 0;
+    if (cJSON_IsString(a) && cJSON_IsString(b)) return !strcmp(a->valuestring, b->valuestring);
+    return cJSON_IsNumber(a) && cJSON_IsNumber(b) && a->valuedouble == b->valuedouble;
+}
 
 int mw_utf8(const char *data, size_t size) {
     const unsigned char *s = (const unsigned char *)data;

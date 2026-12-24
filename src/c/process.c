@@ -53,7 +53,10 @@ int mw_spawn(mw_process *p, char *const *argv, double deadline) {
         char *const env[] = {
             "PATH=/usr/bin:/bin:/usr/sbin:/sbin", "LANG=C", "LC_ALL=C", "TERM=dumb",
             "MANPAGER=/bin/cat", "PAGER=/bin/cat", "MANWIDTH=100", "COLUMNS=100",
-            "GROFF_NO_SGR=1", "MAN_KEEP_FORMATTING=0", NULL
+            "GROFF_NO_SGR=1", "MAN_KEEP_FORMATTING=0",
+            /* man-db reads MANOPT; other viewers ignore it. Unbroken words
+             * keep options and phrases findable. */
+            "MANOPT=--no-hyphenation --no-justification", NULL
         };
         execve(MW_MAN, argv, env);
         _exit(127);

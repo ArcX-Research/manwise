@@ -1,126 +1,16 @@
 """Protocol, real manuals, and process-boundary regressions (standard library only)."""
+import hashlib
 import json
 import os
 from pathlib import Path
-import select
 import resource
 import signal
 import subprocess
-import sys
 import tempfile
-import time
+import threading
 import unittest
 
-BUILD = Path(sys.argv.pop(1) if len(sys.argv) > 1 else "build").resolve()
-MODERN = {
-    "io.modelcontextprotocol/protocolVersion": "2026-07-28",
-    "io.modelcontextprotocol/clientInfo": {"name": "manwise-tests", "version": "1"},
-    "io.modelcontextprotocol/clientCapabilities": {},
-}
-
-
-class Session:
-    def __init__(self, binary="test-server", args=(), env=None, modern=False, pass_fds=(), preexec_fn=None):
-        self.process = subprocess.Popen(
-            [str(BUILD / binary), *args], stdin=subprocess.PIPE,
-            stdout=subprocess.PIPE, stderr=subprocess.PIPE, bufsize=0, env=env, pass_fds=pass_fds,
-            preexec_fn=preexec_fn,
-        )
-        self.buffer = b""
-        self.counter = 0
-        self.modern = modern
-        if not modern:
-            result = self.call("initialize", {
-                "protocolVersion": "2025-11-25", "capabilities": {},
-                "clientInfo": {"name": "tests", "version": "1"},
-            })
-            assert result["result"]["protocolVersion"] == "2025-11-25", result
-            self.send({"jsonrpc": "2.0", "method": "notifications/initialized"})
-
-    def send_bytes(self, data):
-        while data:
-            n = os.write(self.process.stdin.fileno(), data)
-            data = data[n:]
-
-    def send(self, message):
-        self.send_bytes(json.dumps(message).encode() + b"\n")
-
-    def read(self, timeout=5):
-        deadline = time.monotonic() + timeout
-        while b"\n" not in self.buffer:
-            left = deadline - time.monotonic()
-            if left <= 0 or not select.select([self.process.stdout], [], [], left)[0]:
-                raise AssertionError("Timed out waiting for protocol response")
-            block = os.read(self.process.stdout.fileno(), 65536)
-            if not block:
-                raise AssertionError("Server closed: " + self.process.stderr.read().decode(errors="replace"))
-            self.buffer += block
-        line, self.buffer = self.buffer.split(b"\n", 1)
-        return json.loads(line)
-
-    def request(self, method, params=None):
-        self.counter += 1
-        params = dict(params or {})
-        if self.modern:
-            params["_meta"] = MODERN
-        self.send({"jsonrpc": "2.0", "id": self.counter, "method": method, "params": params})
-        return self.counter
-
-    def call(self, method, params=None):
-        identity = self.request(method, params)
-        result = self.read()
-        assert result["id"] == identity, result
-        return result
-
-    def tool(self, name, **args):
-        result = self.call("tools/call", {"name": name, "arguments": args})["result"]
-        assert json.loads(result["content"][0]["text"]) == result["structuredContent"]
-        return result
-
-    def close(self):
-        if self.process.stdin and not self.process.stdin.closed:
-            self.process.stdin.close()
-        try:
-            self.process.wait(timeout=4)
-        except subprocess.TimeoutExpired:
-            self.process.kill()
-            self.process.wait()
-            raise AssertionError("Server did not stop after EOF")
-        err = self.process.stderr.read().decode(errors="replace")
-        self.process.stdout.close()
-        self.process.stderr.close()
-        assert "Sanitizer" not in err and "runtime error:" not in err, err
-        return err
-
-    def __enter__(self):
-        return self
-
-    def __exit__(self, *_):
-        self.close()
-
-
-def wait_pids(directory):
-    path = Path(directory) / "pids"
-    deadline = time.monotonic() + 3
-    while time.monotonic() < deadline:
-        if path.exists() and len(path.read_text().split()) == 2:
-            return [int(p) for p in path.read_text().split()]
-        time.sleep(0.01)
-    raise AssertionError("Fixture did not start")
-
-
-def assert_stopped(case, pids):
-    deadline = time.monotonic() + 3
-    while time.monotonic() < deadline:
-        live = []
-        for pid in pids:
-            p = subprocess.run(["ps", "-o", "stat=", "-p", str(pid)], capture_output=True, text=True)
-            if p.stdout.strip() and not p.stdout.strip().startswith("Z"):
-                live.append(pid)
-        if not live:
-            return
-        time.sleep(0.02)
-    case.fail(f"Fixture processes still running: {live}")
+from harness import BUILD, MODERN, Session, assert_stopped, wait_pids
 
 
 class ProtocolTests(unittest.TestCase):
@@ -173,6 +63,12 @@ class ProtocolTests(unittest.TestCase):
                 self.assertTrue(s.tool("read_manual", topic="test", **fields)["isError"])
             for query in ["-x", ".*", "a|b", "a;id", "a\nb"]:
                 self.assertTrue(s.tool("search_manuals", query=query)["isError"])
+            unknown = s.tool("read_manual", topic="test", command="ls")["structuredContent"]
+            self.assertEqual(unknown["code"], "invalid_arguments")
+            self.assertIn('"command"', unknown["message"])
+            self.assertIn("limit", s.tool("read_manual", topic="test", limit=0)["structuredContent"]["message"])
+            missing = s.call("tools/call", {"name": "read_manual"})["result"]
+            self.assertEqual(missing["structuredContent"]["code"], "invalid_arguments")
 
     def test_ids_are_echoed_without_rounding(self):
         with Session() as s:
@@ -287,6 +183,41 @@ class ManualTests(unittest.TestCase):
             self.assertEqual(s.tool("search_manuals", query="absent")["structuredContent"]["status"], "no_matches")
             self.assertIn("a\\+b\\.c", s.tool("search_manuals", query="a+b.c")["structuredContent"]["text"])
 
+    def test_result_names_the_section_and_other_sections(self):
+        with tempfile.TemporaryDirectory() as d:
+            root = Path(d).resolve()
+            for section in ("1", "3"):
+                (root / ("man" + section)).mkdir()
+                (root / ("man" + section) / ("multi." + section)).write_text("fixture\n")
+            with Session(args=["--manpath", str(root)]) as s:
+                data = s.tool("read_manual", topic="multi")["structuredContent"]
+                self.assertEqual(data["source"], str(root / "man1/multi.1"))
+                self.assertEqual(data["section"], "1")
+                self.assertEqual(data["other_sections"], ["3"])
+                plain = s.tool("read_manual", topic="test")["structuredContent"]
+                self.assertNotIn("\n", plain["source"])
+                self.assertEqual(plain["other_sections"], [])
+                self.assertNotIn("section", plain)
+
+    def test_text_digest_matches_the_paginated_text(self):
+        with Session() as s:
+            start, collected, digests = 1, "", set()
+            while start:
+                data = s.tool("read_manual", topic="long", start_line=start, limit=7)["structuredContent"]
+                collected += data["text"]
+                digests.add(data["text_sha256"])
+                start = data["next_start_line"]
+            self.assertEqual(digests, {hashlib.sha256(collected.encode()).hexdigest()})
+            other = s.tool("read_manual", topic="test")["structuredContent"]
+            self.assertNotIn(other["text_sha256"], digests)
+
+    def test_hidden_characters_are_removed_and_counted(self):
+        with Session() as s:
+            data = s.tool("read_manual", topic="hidden")["structuredContent"]
+            self.assertEqual(data["text"], "visible text end\n")
+            self.assertEqual(data["hidden_characters_removed"], 4)
+            self.assertEqual(s.tool("read_manual", topic="test")["structuredContent"]["hidden_characters_removed"], 0)
+
     def test_long_lines_remain_readable(self):
         with Session() as s:
             start, collected = 1, ""
@@ -347,18 +278,37 @@ class ProcessTests(unittest.TestCase):
             with Session(pass_fds=(private.fileno(),)) as s:
                 self.assertFalse(s.tool("read_manual", topic="descriptors")["isError"])
 
-    def test_slow_client_cannot_grow_output_queue(self):
+    def test_stalled_client_is_dropped_with_a_bounded_queue(self):
         s = Session()
         try:
-            raw = b''.join(json.dumps({"jsonrpc": "2.0", "id": i, "method": "tools/list"}).encode() + b'\n' for i in range(400))
+            raw = b''.join(json.dumps({"jsonrpc": "2.0", "id": i, "method": "tools/list"}).encode() + b'\n' for i in range(4000))
             try:
                 s.send_bytes(raw)
             except BrokenPipeError:
                 pass
-            self.assertEqual(s.process.wait(timeout=4), 2)
+            self.assertEqual(s.process.wait(timeout=8), 2)
         finally:
             error = s.close()
         self.assertIn("output queue", error)
+
+    def test_request_bursts_wait_for_the_client(self):
+        """More replies than the queue could hold arrive intact when the client reads them."""
+        with Session() as s:
+            self.assertFalse(s.tool("read_manual", topic="flood")["isError"])
+            count = 400
+            requests = b''.join(json.dumps({"jsonrpc": "2.0", "id": 1000 + i, "method": "tools/call", "params": {
+                "name": "read_manual", "arguments": {"topic": "flood", "limit": 200}}}).encode() + b'\n' for i in range(count))
+            writer = threading.Thread(target=s.send_bytes, args=(requests,))
+            writer.start()
+            total = 0
+            for i in range(count):
+                reply = s.read(timeout=20)
+                self.assertEqual(reply["id"], 1000 + i)
+                self.assertTrue(reply["result"]["structuredContent"]["cache_hit"])
+                total += len(reply["result"]["content"][0]["text"])
+            writer.join()
+            self.assertGreater(total, 6291456)  # More than the server ever queues.
+            self.assertIn("result", s.call("ping"))
 
     def test_timeout_and_output_limits(self):
         with tempfile.TemporaryDirectory() as d, Session(args=["--timeout-ms", "1500", "--manpath", d]) as s:
@@ -370,17 +320,52 @@ class ProcessTests(unittest.TestCase):
                 self.assertEqual(s.tool("read_manual", topic=topic)["structuredContent"]["code"], "output_limit")
             self.assertFalse(s.tool("read_manual", topic="test")["isError"])
 
-    def test_cancel_and_busy(self):
+    def test_lookups_run_together_and_queue_in_order(self):
         with tempfile.TemporaryDirectory() as d, Session(args=["--manpath", d]) as s:
             s.tool("read_manual", topic="test")
-            identity = s.request("tools/call", {"name": "read_manual", "arguments": {"topic": "hang"}})
-            pids = wait_pids(d)
+            hung = [s.start("read_manual", topic=f"hang{n}") for n in range(4)]
+            pids = [wait_pids(d, f"pids-{n}") for n in range(4)]
+            # Cached pages answer while every viewer slot is busy; a new page waits its turn.
             self.assertTrue(s.tool("read_manual", topic="test")["structuredContent"]["cache_hit"])
-            self.assertEqual(s.tool("read_manual", topic="other")["structuredContent"]["code"], "busy")
-            s.send({"jsonrpc": "2.0", "method": "notifications/cancelled", "params": {"requestId": identity}})
+            waiting = s.start("read_manual", topic="other")
+            self.assertTrue(s.silent())
+            s.send({"jsonrpc": "2.0", "method": "notifications/cancelled", "params": {"requestId": hung[0]}})
+            reply = s.read()
+            self.assertEqual(reply["id"], waiting)
+            self.assertFalse(reply["result"]["isError"])
+            assert_stopped(self, pids[0])
+            for identity in hung[1:]:
+                s.send({"jsonrpc": "2.0", "method": "notifications/cancelled", "params": {"requestId": identity}})
             self.assertIn("result", s.call("ping"))
-            assert_stopped(self, pids)
-            self.assertFalse(s.tool("read_manual", topic="other")["isError"])
+            for pair in pids[1:]:
+                assert_stopped(self, pair)
+            self.assertFalse(s.tool("read_manual", topic="another")["isError"])
+
+    def test_too_many_calls_are_refused_not_queued_forever(self):
+        with tempfile.TemporaryDirectory() as d, Session(args=["--manpath", d]) as s:
+            calls = [s.start("read_manual", topic=f"hang{n}") for n in range(16)]
+            self.assertEqual(s.tool("read_manual", topic="test")["structuredContent"]["code"], "busy")
+            s.send({"jsonrpc": "2.0", "id": calls[0], "method": "ping"})
+            self.assertEqual(s.read()["error"]["code"], -32600)  # The ID is still in use.
+            for identity in calls:
+                s.send({"jsonrpc": "2.0", "method": "notifications/cancelled", "params": {"requestId": identity}})
+            self.assertFalse(s.tool("read_manual", topic="test")["isError"])
+
+    def test_calls_for_the_same_page_share_one_lookup(self):
+        with tempfile.TemporaryDirectory() as d, Session(args=["--manpath", d]) as s:
+            first, second, third = (s.message("tools/call", {"name": "read_manual", "arguments": {"topic": "cached"}}) for _ in range(3))
+            s.send_bytes(b''.join(json.dumps(m).encode() + b'\n' for m in (first, second, third)))
+            replies = [s.read() for _ in range(3)]
+            self.assertEqual([r["id"] for r in replies], [first["id"], second["id"], third["id"]])
+            self.assertEqual({r["result"]["structuredContent"]["text"] for r in replies}, {"render 1\n"})
+            self.assertEqual(Path(d, "count").read_text().strip(), "1")
+
+    def test_a_timeout_reaches_every_waiting_call(self):
+        with tempfile.TemporaryDirectory() as d, Session(args=["--timeout-ms", "600", "--manpath", d]) as s:
+            first = s.start("read_manual", topic="hang")
+            second = s.start("find_in_manual", topic="hang", query="x")
+            replies = {r["id"]: r["result"]["structuredContent"]["code"] for r in (s.read(), s.read())}
+            self.assertEqual(replies, {first: "timeout", second: "timeout"})
 
     def test_disconnect_stops_descendants(self):
         with tempfile.TemporaryDirectory() as d:

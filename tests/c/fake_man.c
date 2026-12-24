@@ -23,13 +23,17 @@ int main(int argc, char **argv) {
         printf("topic(1) - literal query %s\n", topic); return 0;
     }
     if (!strcmp(topic, "placeholder")) { puts("This system has been minimized; install manuals."); return 0; }
+    if (where && !strcmp(topic, "multi") && root) {
+        /* Two installed sections; the first is the one a viewer formats. */
+        printf("%s/man1/multi.1\n%s/man3/multi.3\n", root, root); return 0;
+    }
     if (where) { puts(argv[0]); return 0; }
-    if (!strcmp(topic, "hang")) {
+    if (!strncmp(topic, "hang", 4)) {
         pid_t child = fork();
         if (child < 0) return 2;
         if (!child) wait_forever();
         if (root) {
-            char path[9000]; int n = snprintf(path, sizeof(path), "%s/pids", root);
+            char path[9000]; int n = snprintf(path, sizeof(path), "%s/pids%s%s", root, topic[4] ? "-" : "", topic + 4);
             if (n < 0 || (size_t)n >= sizeof(path)) return 2;
             FILE *f = fopen(path, "w");
             if (!f) return 2;
@@ -49,13 +53,19 @@ int main(int argc, char **argv) {
         puts("\nNEEDLE-at-the-end"); return 0;
     }
     if (!strcmp(topic, "environment")) {
-        const char *keys[] = {"MANOPT", "MANPATH", "LD_PRELOAD", "NROFF", "SECRET", NULL};
+        const char *keys[] = {"MANPATH", "LD_PRELOAD", "NROFF", "SECRET", NULL};
+        const char *options = getenv("MANOPT");
         for (size_t i = 0; keys[i]; i++) if (getenv(keys[i])) return 2;
+        if (!options || strcmp(options, "--no-hyphenation --no-justification")) return 2;
         printf("ENVIRONMENT\nPAGER=%s\nPATH=%s\n", getenv("PAGER"), getenv("PATH")); return 0;
     }
     if (!strcmp(topic, "descriptors")) {
         for (int fd = 3; fd < 128; fd++) if (fcntl(fd, F_GETFD) >= 0) return 2;
         puts("Only standard descriptors are open."); return 0;
+    }
+    if (!strcmp(topic, "hidden")) {
+        /* Zero-width space, a bidi override, a tag character and a variation selector. */
+        fputs("vis\xe2\x80\x8bible \xe2\x80\xaetext\xf3\xa0\x81\x81 end\xef\xb8\x8f\n", stdout); return 0;
     }
     if (!strcmp(topic, "long")) { for (size_t i = 0; i < 50000; i++) putchar('x'); return 0; }
     if (!strcmp(topic, "cached") && root) {

@@ -4,15 +4,21 @@
 #include <stdlib.h>
 #include <string.h>
 
-/* Text and line offsets live in anonymous temporary files, not growing RAM
+#define BOLD 1U
+#define UNDER 2U
+
+/* Text and line records live in anonymous temporary files, not growing RAM
  * buffers. Only the unfinished line and at most one UTF-8 character are held
  * while the viewer is running. Closing/evicting a page releases both files. */
 struct mw_document {
     FILE *text, *index;
-    char line[2048], utf8[4];
-    size_t used, pending, expected, lines;
-    unsigned escape;
-    int finished;
+    char line[MW_LINE_BYTES], utf8[4], struck[4], digest[65];
+    unsigned char style[MW_LINE_BYTES];
+    size_t used, pending, expected, lines, struck_size, cursor;
+    uint64_t bytes, hidden;
+    mw_sha256 hash;
+    unsigned escape, struck_style;
+    int finished, split, styled, after_strike;
     const char *error;
 };
 
@@ -26,6 +32,7 @@ mw_document *mw_document_create(void) {
     if (!d) return NULL;
     d->text = temporary(); d->index = temporary();
     if (!d->text || !d->index) { mw_document_free(d); return NULL; }
+    mw_sha256_init(&d->hash);
     return d;
 }
 void mw_document_free(mw_document *d) {
@@ -36,22 +43,63 @@ void mw_document_free(mw_document *d) {
 }
 static int failed(mw_document *d, const char *error) { d->error = error; return 0; }
 static int commit(mw_document *d, int newline) {
-    off_t offset = ftello(d->text);
-    if (offset < 0 || d->lines >= MW_MAX_LINE ||
-        fwrite(&offset, sizeof(offset), 1, d->index) != 1 ||
+    mw_line record;
+    memset(&record, 0, sizeof(record));
+    size_t indent = 0, end = 0;
+    unsigned flags = d->split ? MW_LINE_SPLIT : 0U;
+    while (indent < d->used && d->line[indent] == ' ') indent++;
+    if (indent == d->used) flags |= MW_LINE_BLANK;
+    else {
+        int all = 1, any = 0, gap = 0;
+        for (size_t i = indent; i < d->used; i++) {
+            unsigned char c = (unsigned char)d->line[i];
+            if (c == ' ') { if (i + 1 < d->used && d->line[i+1] == ' ') gap = 1; continue; }
+            if (d->style[i] && !gap) end = i + 1;
+            if ((c & 0xc0U) == 0x80U) continue;
+            if (d->style[i]) any = 1;
+            if (!(d->style[i] & BOLD)) all = 0;
+        }
+        if (d->style[indent] & BOLD) flags |= MW_LINE_BOLD_START;
+        if (d->style[indent] & UNDER) flags |= MW_LINE_UNDER_START;
+        if (all) flags |= MW_LINE_BOLD_ALL;
+        if (any) { flags |= MW_LINE_STYLED; d->styled = 1; }
+        if (!d->style[indent]) end = 0;
+    }
+    record.offset = d->bytes; record.length = (uint16_t)d->used; record.indent = (uint16_t)indent;
+    record.styled = (uint16_t)end; record.flags = (uint16_t)flags;
+    if (d->lines >= MW_MAX_LINE ||
+        fwrite(&record, sizeof(record), 1, d->index) != 1 ||
         fwrite(d->line, 1, d->used, d->text) != d->used ||
         (newline && fputc('\n', d->text) == EOF)) return failed(d, "storage_error");
-    d->lines++; d->used = 0; return 1;
+    mw_sha256_update(&d->hash, d->line, d->used);
+    if (newline) mw_sha256_update(&d->hash, "\n", 1);
+    d->bytes += d->used + (newline ? 1U : 0U);
+    d->lines++; d->used = 0; d->split = 0; d->after_strike = 0;
+    return 1;
 }
-static int append(mw_document *d, const char *s, size_t n) {
-    if (n > sizeof(d->line) - d->used && !commit(d, 1)) return 0;
-    memcpy(d->line + d->used, s, n); d->used += n; return 1;
+static int append(mw_document *d, const char *s, size_t n, unsigned style) {
+    if (n > sizeof(d->line) - d->used) {
+        if (!commit(d, 1)) return 0;
+        d->split = 1;
+    }
+    memcpy(d->line + d->used, s, n); memset(d->style + d->used, (int)style, n);
+    d->used += n; return 1;
+}
+/* The viewer prints bold as X\bX and underline as _\bX. */
+static int visible(mw_document *d, const char *s, size_t n) {
+    unsigned style = 0;
+    if (d->after_strike) {
+        if (n == d->struck_size && !memcmp(s, d->struck, n)) style = d->struck_style | BOLD;
+        else if (d->struck_size == 1 && d->struck[0] == '_') style = d->struck_style | UNDER;
+        d->after_strike = 0;
+    }
+    return append(d, s, n, style);
 }
 static int character(mw_document *d, unsigned char c);
 static int invalid_utf8(mw_document *d) {
     char pending[4]; size_t n = d->pending;
     memcpy(pending, d->utf8, n); d->pending = d->expected = 0;
-    if (!append(d, "?", 1)) return 0;
+    if (!visible(d, "?", 1)) return 0;
     for (size_t i = 1; i < n; i++) if (!character(d, (unsigned char)pending[i])) return 0;
     return 1;
 }
@@ -61,13 +109,9 @@ static int character(mw_document *d, unsigned char c) {
         d->utf8[d->pending++] = (char)c;
         if (d->pending < d->expected) return 1;
         if (!mw_utf8(d->utf8, d->expected)) return invalid_utf8(d);
-        const unsigned char *u = (const unsigned char *)d->utf8;
-        int hidden = (u[0] == 0xc2 && u[1] >= 0x80 && u[1] <= 0x9f) ||
-            (d->expected == 3 && u[0] == 0xe2 &&
-             ((u[1] == 0x80 && u[2] >= 0xaa && u[2] <= 0xae) ||
-              (u[1] == 0x81 && u[2] >= 0xa6 && u[2] <= 0xa9)));
         size_t n = d->expected; d->pending = d->expected = 0;
-        return hidden || append(d, d->utf8, n);
+        if (mw_hidden(mw_codepoint(d->utf8, n))) { d->hidden++; return 1; }
+        return visible(d, d->utf8, n);
     }
     if (d->escape) {
         if (d->escape == 1) d->escape = c == '[' ? 2U : strchr("]P^_", c) && c ? 3U : 0U;
@@ -78,17 +122,24 @@ static int character(mw_document *d, unsigned char c) {
     }
     if (c == 27) { d->escape = 1; return 1; }
     if (c == '\b') {
+        d->after_strike = 0;
         if (d->used) {
+            size_t end = d->used;
             do { d->used--; } while (d->used && ((unsigned char)d->line[d->used] & 0xc0U) == 0x80U);
+            d->struck_size = end - d->used;
+            if (d->struck_size <= sizeof(d->struck)) {
+                memcpy(d->struck, d->line + d->used, d->struck_size);
+                d->struck_style = d->style[d->used]; d->after_strike = 1;
+            }
         }
         return 1;
     }
     if (c == '\n' || c == '\f') return commit(d, 1);
-    if (c == '\t') return append(d, "        ", 8 - d->used % 8);
+    if (c == '\t') { d->after_strike = 0; return append(d, "        ", 8 - d->used % 8, 0); }
     if (c < 32 || c == 127) return 1;
-    if (c < 128) { char v = (char)c; return append(d, &v, 1); }
+    if (c < 128) { char v = (char)c; return visible(d, &v, 1); }
     d->expected = c >= 0xc2 && c <= 0xdf ? 2U : c >= 0xe0 && c <= 0xef ? 3U : c >= 0xf0 && c <= 0xf4 ? 4U : 0U;
-    if (!d->expected) return append(d, "?", 1);
+    if (!d->expected) return visible(d, "?", 1);
     d->utf8[0] = (char)c; d->pending = 1; return 1;
 }
 int mw_document_feed(mw_document *d, const char *data, size_t size) {
@@ -101,24 +152,54 @@ int mw_document_finish(mw_document *d) {
     if (d->finished) return 1;
     while (d->pending) if (!invalid_utf8(d)) return 0;
     if ((d->used && !commit(d, 0)) || fflush(d->text) || fflush(d->index)) return failed(d, "storage_error");
+    mw_sha256_final(&d->hash, d->digest);
     d->finished = 1; return 1;
 }
 size_t mw_document_lines(const mw_document *d) { return d ? d->lines : 0; }
 const char *mw_document_error(const mw_document *d) { return d && d->error ? d->error : "storage_error"; }
-static int seek_line(mw_document *d, size_t line) {
-    off_t offset;
+int mw_document_styled(const mw_document *d) { return d && d->styled; }
+uint64_t mw_document_hidden(const mw_document *d) { return d ? d->hidden : 0; }
+const char *mw_document_digest(const mw_document *d) { return d && d->finished ? d->digest : ""; }
+
+static int record_at(mw_document *d, size_t line, mw_line *record) {
     if (!d->finished || line < 1 || line > d->lines ||
-        fseeko(d->index, (off_t)(line - 1) * (off_t)sizeof(offset), SEEK_SET) ||
-        fread(&offset, sizeof(offset), 1, d->index) != 1 ||
-        fseeko(d->text, offset, SEEK_SET)) return failed(d, "storage_error");
+        fseeko(d->index, (off_t)(line - 1) * (off_t)sizeof(*record), SEEK_SET) ||
+        fread(record, sizeof(*record), 1, d->index) != 1) return failed(d, "storage_error");
     return 1;
+}
+static int seek_line(mw_document *d, size_t line) {
+    mw_line record;
+    d->cursor = 0;
+    if (!record_at(d, line, &record) || fseeko(d->text, (off_t)record.offset, SEEK_SET)) return failed(d, "storage_error");
+    return 1;
+}
+int mw_document_seek(mw_document *d, size_t line) {
+    if (!d || !d->finished || line < 1) return 0;
+    d->cursor = 0;
+    if (line > d->lines) return 1; /* Nothing left to read. */
+    if (!seek_line(d, line) || fseeko(d->index, (off_t)(line - 1) * (off_t)sizeof(mw_line), SEEK_SET)) return failed(d, "storage_error");
+    d->cursor = line; return 1;
+}
+int mw_document_next(mw_document *d, mw_line *line, char *text) {
+    mw_line record;
+    if (!d || !d->cursor || d->cursor > d->lines) return 0;
+    if (fread(&record, sizeof(record), 1, d->index) != 1 || record.length > MW_LINE_BYTES) { d->cursor = 0; return failed(d, "storage_error"); }
+    if (text) {
+        /* Lines are stored in order, so the text position only moves when a
+         * caller skipped the text of earlier lines. */
+        if (ftello(d->text) != (off_t)record.offset && fseeko(d->text, (off_t)record.offset, SEEK_SET)) { d->cursor = 0; return failed(d, "storage_error"); }
+        if (fread(text, 1, record.length, d->text) != record.length) { d->cursor = 0; return failed(d, "storage_error"); }
+        text[record.length] = '\0';
+    }
+    if (line) *line = record;
+    d->cursor++; return 1;
 }
 cJSON *mw_document_excerpt(mw_document *d, size_t start, size_t count) {
     size_t taken = 0; mw_buffer b = {.limit = MW_EXCERPT};
     if (!start || !d->finished) return NULL;
     if (start <= d->lines && !seek_line(d, start)) return NULL;
     while (start <= d->lines && taken < count && taken <= d->lines - start) {
-        char line[2050];
+        char line[MW_LINE_BYTES + 2];
         if (!fgets(line, sizeof(line), d->text)) { failed(d, "storage_error"); mw_buffer_free(&b); return NULL; }
         if (!mw_append(&b, line, strlen(line))) break;
         taken++;
@@ -148,7 +229,7 @@ cJSON *mw_document_find(mw_document *d, const char *query, size_t start, size_t 
     if (!start || !d->finished || (start <= d->lines && !seek_line(d, start))) goto error;
     for (; line <= d->lines; line++) {
         if ((line - start) % 256 == 0 && mw_now() >= deadline) { failed(d, "timeout"); goto error; }
-        char text[2050];
+        char text[MW_LINE_BYTES + 2];
         if (!fgets(text, sizeof(text), d->text)) { failed(d, "storage_error"); goto error; }
         if (!contains(text, query)) continue;
         if (found == count) break;

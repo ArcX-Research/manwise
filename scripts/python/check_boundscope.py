@@ -18,8 +18,9 @@ def main():
         parser.error("Build ../boundscope with cargo build --locked, and install Clang first.")
     directory = ROOT / "build" / ("boundscope-" + time.strftime("%Y%m%d-%H%M%S"))
     directory.mkdir(parents=True, exist_ok=False)
-    headers = ["src/include/manwise.h", "vendor/cjson/cJSON.h"]
-    shared = ["src/c/json.c", "src/c/text.c", "src/c/document.c", "vendor/cjson/cJSON.c"]
+    headers = [str(p.relative_to(ROOT)) for p in sorted((ROOT / "src/include").glob("*.h"))] + ["vendor/cjson/cJSON.h"]
+    program = [str(p.relative_to(ROOT)) for p in sorted((ROOT / "src/c").glob("*.c"))] + ["vendor/cjson/cJSON.c"]
+    library = [path for path in program if path != "src/c/main.c"]
     limits = {"build_timeout_ms": 60000, "test_timeout_ms": 10000, "output_bytes": 262144}
     common = {"root": str(ROOT), "language": "c", "headers": headers,
               "include_dirs": ["src/include", "vendor/cjson"], "limits": limits}
@@ -29,11 +30,18 @@ def main():
                 "io.modelcontextprotocol/clientCapabilities": {}}
     discovery = request(1, "server/discover", {"_meta": metadata}) + request(2, "tools/list", {"_meta": metadata})
     invalid_tool = request(3, "tools/call", {"_meta": metadata, "name": "read_manual", "arguments": {"topic": "../ls"}})
+    # Each harness names its cases on its first line: /* cases: one two */
+    harnesses = []
+    for harness in sorted((ROOT / "tests/c").glob("check_*.c")):
+        first = harness.read_text().splitlines()[0]
+        if not first.startswith("/* cases:") or not first.endswith("*/"):
+            parser.error(f"{harness.name} must start with a /* cases: ... */ line")
+        harnesses.append(dict(common, id="manwise-" + harness.stem.removeprefix("check_"),
+                              sources=[str(harness.relative_to(ROOT)), *library],
+                              cases=[{"id": name, "args": [name], "stdin": ""} for name in first[9:-2].split()]))
     config = {"schema": "boundscope.targets.v1", "compiler": str(Path(options.compiler).resolve()), "targets": [
-        dict(common, id="manwise-core", sources=["tests/c/core.c", *shared], cases=[
-            {"id": name, "args": [name], "stdin": ""} for name in ["parser", "text", "documents", "boundaries", "fuzz"]
-        ]),
-        dict(common, id="manwise-protocol", sources=[str(p.relative_to(ROOT)) for p in sorted((ROOT / "src/c").glob("*.c"))] + ["vendor/cjson/cJSON.c"], cases=[
+        *harnesses,
+        dict(common, id="manwise-protocol", sources=program, cases=[
             {"id": "discovery", "args": [], "stdin": discovery},
             {"id": "rejected-inputs", "args": [], "stdin": discovery + invalid_tool + '{"a":1,"a":2}\n'},
             {"id": "fragment-at-eof", "args": [], "stdin": '{"jsonrpc":"2.0","id":1'},

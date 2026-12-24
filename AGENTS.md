@@ -4,6 +4,10 @@ Read [README.md](README.md). Use source and tests for implementation details.
 
 - Keep the CLI and MCP server in C11. Put implementations in `src/c/`, headers
   in `src/include/`, C harnesses in `tests/c/`, and Python tests in `tests/python/`.
+- Every `src/c/*.c` file is built in. A tool lives in its own `tool_*.c` and is
+  listed in the registry in `tools.c`. A C harness is `tests/c/check_*.c`, starts
+  with a `/* cases: one two */` line naming its modes, and runs them all for `all`.
+  A Python test module is `tests/python/test_*.py` and uses `harness.py`.
 - Tool calls select manual topics, never executables, flags or paths. Host
   configuration belongs in startup options; do not add arbitrary shell execution.
 - Bound input, output, memory and subprocess time. Preserve cancellation,

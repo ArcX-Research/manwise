@@ -8,7 +8,7 @@ import time
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "tests/python"))
-from test_server import Session  # noqa: E402
+from harness import Session  # noqa: E402
 
 
 def main():

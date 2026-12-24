@@ -12,17 +12,6 @@ static const char instructions[] =
     "Manwise does not execute the documented command. Human review still determines whether "
     "an action is appropriate.";
 
-static int valid_id(const cJSON *id) {
-    if (!id) return 0;
-    if (cJSON_IsString(id)) return strlen(id->valuestring) <= 256;
-    long long number;
-    return mw_integer(id, -9007199254740991LL, 9007199254740991LL, &number);
-}
-static int same_id(const cJSON *a, const cJSON *b) {
-    if (!valid_id(a) || !valid_id(b)) return 0;
-    if (cJSON_IsString(a) && cJSON_IsString(b)) return !strcmp(a->valuestring, b->valuestring);
-    return cJSON_IsNumber(a) && cJSON_IsNumber(b) && a->valuedouble == b->valuedouble;
-}
 static cJSON *server_info(void) {
     cJSON *r = cJSON_CreateObject(); mw_str(r, "name", "manwise"); mw_str(r, "version", MW_VERSION); return r;
 }
@@ -48,10 +37,10 @@ static void send_message(mw_server *s, cJSON *message) {
 static cJSON *envelope(const cJSON *id) {
     cJSON *r = cJSON_CreateObject(); mw_str(r, "jsonrpc", "2.0");
     cJSON *copy = NULL;
-    if (valid_id(id) && cJSON_IsNumber(id)) {
+    if (mw_valid_id(id) && cJSON_IsNumber(id)) {
         /* cJSON's compact number printer may round a large exact integer. */
         copy = cJSON_CreateRaw(id->valuestring);
-    } else copy = valid_id(id) ? cJSON_Duplicate(id, 1) : cJSON_CreateNull();
+    } else copy = mw_valid_id(id) ? cJSON_Duplicate(id, 1) : cJSON_CreateNull();
     mw_add(r, "id", copy); return r;
 }
 void mw_result(mw_server *s, const cJSON *id, int modern, cJSON *result) {
@@ -68,9 +57,17 @@ void mw_error(mw_server *s, const cJSON *id, int code, const char *message, cJSO
     mw_add(r, "error", error); send_message(s, r);
 }
 void mw_tool_result(mw_server *s, const cJSON *id, int modern, cJSON *data, int error) {
-    cJSON *r = cJSON_CreateObject(), *content = cJSON_CreateArray(), *item = cJSON_CreateObject();
     char *text = cJSON_PrintUnformatted(data);
     if (!text) mw_fatal("out of memory");
+    if (strlen(text) > MW_RESULT) {
+        /* Every tool bounds its own result; this keeps the reply queue bounded if one does not. */
+        free(text); cJSON_Delete(data);
+        data = cJSON_CreateObject(); error = 1;
+        mw_str(data, "status", "error"); mw_str(data, "code", "result_too_large");
+        mw_str(data, "message", "The result exceeded the reply size limit. Ask for fewer lines or matches.");
+        if (!(text = cJSON_PrintUnformatted(data))) mw_fatal("out of memory");
+    }
+    cJSON *r = cJSON_CreateObject(), *content = cJSON_CreateArray(), *item = cJSON_CreateObject();
     mw_str(item, "type", "text"); mw_str(item, "text", text); free(text);
     mw_push(content, item); mw_add(r, "content", content);
     mw_add(r, "structuredContent", data); mw_add(r, "isError", cJSON_CreateBool(error));
@@ -90,15 +87,15 @@ void mw_dispatch(mw_server *s, const char *data, size_t size) {
     const char *rpc = mw_string(mw_get(req, "jsonrpc")), *method = mw_string(mw_get(req, "method"));
     static const char *const keys[] = {"jsonrpc", "id", "method", "params", NULL};
     if (!mw_keys(req, keys) || !rpc || strcmp(rpc, "2.0") || !method || !*method ||
-        (id && !valid_id(id)) || (params && !cJSON_IsObject(params))) {
+        (id && !mw_valid_id(id)) || (params && !cJSON_IsObject(params))) {
         mw_error(s, id, -32600, "Invalid JSON-RPC request", NULL); goto done;
     }
     if (!id) {
         if (!strcmp(method, "notifications/initialized") && s->initialized) s->ready = 1;
-        if (!strcmp(method, "notifications/cancelled") && same_id(s->job.id, mw_get(params, "requestId"))) mw_manual_cancel(s);
+        if (!strcmp(method, "notifications/cancelled")) mw_engine_cancel(s, mw_get(params, "requestId"));
         goto done;
     }
-    if (same_id(id, s->job.id)) { mw_error(s, id, -32600, "Request ID is already active", NULL); goto done; }
+    if (mw_engine_active(s, id)) { mw_error(s, id, -32600, "Request ID is already active", NULL); goto done; }
     const cJSON *meta = mw_get(params, "_meta"), *version = mw_get(meta, "io.modelcontextprotocol/protocolVersion");
     int modern = version != NULL;
     if (modern) {
@@ -133,7 +130,7 @@ void mw_dispatch(mw_server *s, const char *data, size_t size) {
         cJSON *r = mw_tools();
         if (modern) { mw_str(r, "cacheScope", "private"); mw_num(r, "ttlMs", 0); }
         mw_result(s, id, modern, r);
-    } else if (!strcmp(method, "tools/call")) mw_manual_call(s, id, modern, params);
+    } else if (!strcmp(method, "tools/call")) mw_call_start(s, id, modern, params);
     else mw_error(s, id, -32601, "Method not found", NULL);
 done:
     cJSON_Delete(req);

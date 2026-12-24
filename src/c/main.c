@@ -8,7 +8,7 @@
 
 static mw_server server;
 static void cleanup(void) {
-    mw_manual_free(&server); mw_buffer_free(&server.output); free(server.manpath);
+    mw_engine_free(&server); mw_buffer_free(&server.output); free(server.manpath);
 }
 static const char help[] =
     "Manwise - System manuals for informed agents\n\n"
