@@ -3,6 +3,8 @@ import json
 import os
 from pathlib import Path
 import select
+import resource
+import signal
 import subprocess
 import sys
 import tempfile
@@ -18,10 +20,11 @@ MODERN = {
 
 
 class Session:
-    def __init__(self, binary="test-server", args=(), env=None, modern=False, pass_fds=()):
+    def __init__(self, binary="test-server", args=(), env=None, modern=False, pass_fds=(), preexec_fn=None):
         self.process = subprocess.Popen(
             [str(BUILD / binary), *args], stdin=subprocess.PIPE,
             stdout=subprocess.PIPE, stderr=subprocess.PIPE, bufsize=0, env=env, pass_fds=pass_fds,
+            preexec_fn=preexec_fn,
         )
         self.buffer = b""
         self.counter = 0
@@ -194,6 +197,56 @@ class ProtocolTests(unittest.TestCase):
 
 
 class ManualTests(unittest.TestCase):
+    def test_large_manuals_are_complete_and_paginated(self):
+        with Session() as s:
+            start, total_bytes = 1, 0
+            while start:
+                result = s.tool("read_manual", topic="flood", start_line=start, limit=200)
+                self.assertFalse(result["isError"], result)
+                data = result["structuredContent"]
+                self.assertLessEqual(len(data["text"].encode()), 24000)
+                total_bytes += len(data["text"].replace("\n", ""))
+                self.assertTrue(data["next_start_line"] is None or data["next_start_line"] > start)
+                start = data["next_start_line"]
+            self.assertEqual(total_bytes, 400 * 8192)
+            first = s.tool("read_manual", topic="large")["structuredContent"]
+            self.assertEqual(first["total_lines"], 16385)  # 32 MiB, then a final marker.
+            last = s.tool("read_manual", topic="large", start_line=16385)["structuredContent"]
+            self.assertEqual(last["text"], "NEEDLE-at-the-end\n")
+            self.assertIsNone(last["next_start_line"])
+            found = s.tool("find_in_manual", topic="large", query="needle", context=1)["structuredContent"]
+            self.assertEqual(found["matches"][0]["line"], 16385)
+            self.assertIn("NEEDLE-at-the-end", found["matches"][0]["text"])
+            self.assertIsNone(found["next_start_line"])
+            beyond = s.tool("read_manual", topic="large", start_line=16777218)["structuredContent"]
+            self.assertEqual(beyond["text"], "")
+            self.assertIsNone(beyond["next_start_line"])
+
+    def test_installed_topic_names_and_subsections(self):
+        with tempfile.TemporaryDirectory(prefix="manwise topic fixtures ") as d:
+            root = Path(d)
+            (root / "man1").mkdir()
+            (root / "man3").mkdir()
+            names = [("_private", "3"), ("Module::Example", "3"), ("[", "1"),
+                     ("wisecrypto", "1ssl")]
+            for topic, section in names:
+                path = root / ("man" + section[0]) / (topic + "." + section)
+                path.write_text(f'.TH FIXTURE {section}\n.SH NAME\n{topic} \\- installed topic fixture\n')
+            (root / "man1/wrongsection.1").write_text('.TH WRONG 1\n.SH NAME\nwrongsection \\- wrong section\n')
+            with Session(binary="manwise", args=["--manpath", d]) as s:
+                for topic, section in names:
+                    with self.subTest(topic=topic, section=section):
+                        result = s.tool("read_manual", topic=topic, section=section)
+                        self.assertFalse(result["isError"], result)
+                        data = result["structuredContent"]
+                        self.assertIn("installed topic fixture", data["text"])
+                        self.assertIn(topic + "." + section, data["source"])
+                        self.assertEqual(data["section"], section)
+                        found = s.tool("find_in_manual", topic=topic, section=section, query="fixture")
+                        self.assertFalse(found["isError"], found)
+                missing = s.tool("read_manual", topic="wrongsection", section="1ssl")
+                self.assertEqual(missing["structuredContent"]["code"], "not_found")
+
     def test_host_selected_manual_directory(self):
         with tempfile.TemporaryDirectory(prefix="manwise manuals ") as d:
             root = Path(d)
@@ -269,6 +322,26 @@ class ManualTests(unittest.TestCase):
 
 
 class ProcessTests(unittest.TestCase):
+    def test_temporary_storage_failure_is_explicit_and_releases_files(self):
+        def restrict_files():
+            resource.setrlimit(resource.RLIMIT_FSIZE, (4096, 4096))
+            resource.setrlimit(resource.RLIMIT_NOFILE, (32, 32))
+            signal.signal(signal.SIGXFSZ, signal.SIG_IGN)
+        with Session(preexec_fn=restrict_files) as s:
+            for _ in range(20):
+                result = s.tool("read_manual", topic="flood")
+                self.assertTrue(result["isError"])
+                self.assertEqual(result["structuredContent"]["code"], "storage_error")
+            self.assertFalse(s.tool("read_manual", topic="test")["isError"])
+
+    def test_eviction_releases_temporary_files(self):
+        def restrict_descriptors():
+            resource.setrlimit(resource.RLIMIT_NOFILE, (32, 32))
+        with Session(preexec_fn=restrict_descriptors) as s:
+            for n in range(32):
+                result = s.tool("read_manual", topic=f"page{n}")
+                self.assertFalse(result["isError"], result)
+
     def test_inherited_descriptors_are_closed(self):
         with tempfile.TemporaryFile() as private:
             with Session(pass_fds=(private.fileno(),)) as s:
@@ -293,7 +366,7 @@ class ProcessTests(unittest.TestCase):
             pids = wait_pids(d)
             self.assertEqual(s.read()["result"]["structuredContent"]["code"], "timeout")
             assert_stopped(self, pids)
-            for topic in ["flood", "errflood"]:
+            for topic in ["errflood"]:
                 self.assertEqual(s.tool("read_manual", topic=topic)["structuredContent"]["code"], "output_limit")
             self.assertFalse(s.tool("read_manual", topic="test")["isError"])
 

@@ -34,7 +34,7 @@ static int protect_descriptors(void) {
 int mw_spawn(mw_process *p, char *const *argv, double deadline) {
     int out[2], err[2];
     memset(p, 0, sizeof(*p)); p->out_fd = -1; p->err_fd = -1;
-    p->out.limit = MW_CAPTURE; p->err.limit = 16384;
+    p->out.limit = MW_SOURCE; p->err.limit = 16384;
     if (pipe(out)) return 0;
     if (pipe(err)) { close(out[0]); close(out[1]); return 0; }
     if (!protect_descriptors()) { close(out[0]); close(out[1]); close(err[0]); close(err[1]); return 0; }
@@ -77,12 +77,14 @@ void mw_process_stop(mw_process *p) {
     }
     close_fd(&p->out_fd); close_fd(&p->err_fd);
 }
-static int drain(int *fd, mw_buffer *b) {
+static int drain(int *fd, mw_buffer *b, mw_document *document) {
     if (*fd < 0) return 1;
     char chunk[8192];
     for (unsigned i = 0; i < 8; i++) {
         ssize_t n = read(*fd, chunk, sizeof(chunk));
-        if (n > 0) { if (!mw_append(b, chunk, (size_t)n)) return 0; }
+        if (n > 0) {
+            if (document ? !mw_document_feed(document, chunk, (size_t)n) : !mw_append(b, chunk, (size_t)n)) return 0;
+        }
         else if (!n) { close_fd(fd); break; }
         else if (errno == EAGAIN || errno == EWOULDBLOCK) break;
         else if (errno != EINTR) return 0;
@@ -91,7 +93,8 @@ static int drain(int *fd, mw_buffer *b) {
 }
 int mw_process_poll(mw_process *p) {
     if (!p->pid) return 1;
-    if (!drain(&p->out_fd, &p->out) || !drain(&p->err_fd, &p->err)) p->error = "output_limit";
+    if (!drain(&p->out_fd, &p->out, p->document)) p->error = p->document ? "storage_error" : "output_limit";
+    if (!drain(&p->err_fd, &p->err, NULL)) p->error = "output_limit";
     if (mw_now() >= p->deadline) p->error = "timeout";
     if (p->error) { mw_process_stop(p); return 1; }
     /* Keep the leader unreaped until both pipes close and its group is stopped. */
@@ -100,11 +103,14 @@ int mw_process_poll(mw_process *p) {
         if (waitid(P_PID, (id_t)p->pid, &info, WEXITED | WNOHANG | WNOWAIT) == 0 && info.si_pid) {
             kill(-p->pid, SIGKILL);
             while (waitpid(p->pid, &p->status, 0) < 0 && errno == EINTR) {}
-            p->pid = 0; return 1;
+            p->pid = 0;
+            if (p->document && !mw_document_finish(p->document)) p->error = "storage_error";
+            return 1;
         }
     }
     return 0;
 }
 void mw_process_free(mw_process *p) {
     mw_process_stop(p); mw_buffer_free(&p->out); mw_buffer_free(&p->err);
+    mw_document_free(p->document); p->document = NULL;
 }

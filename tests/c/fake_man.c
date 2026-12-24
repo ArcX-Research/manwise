@@ -43,6 +43,11 @@ int main(int argc, char **argv) {
         for (int i = 0; i < 400; i++) if (fwrite(chunk, 1, sizeof(chunk), f) != sizeof(chunk)) return 2;
         return 0;
     }
+    if (!strcmp(topic, "large")) {
+        char chunk[8192]; memset(chunk, 'x', sizeof(chunk));
+        for (int i = 0; i < 4096; i++) if (fwrite(chunk, 1, sizeof(chunk), stdout) != sizeof(chunk)) return 2;
+        puts("\nNEEDLE-at-the-end"); return 0;
+    }
     if (!strcmp(topic, "environment")) {
         const char *keys[] = {"MANOPT", "MANPATH", "LD_PRELOAD", "NROFF", "SECRET", NULL};
         for (size_t i = 0; keys[i]; i++) if (getenv(keys[i])) return 2;

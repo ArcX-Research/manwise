@@ -19,7 +19,7 @@ def main():
     directory = ROOT / "build" / ("boundscope-" + time.strftime("%Y%m%d-%H%M%S"))
     directory.mkdir(parents=True, exist_ok=False)
     headers = ["src/include/manwise.h", "vendor/cjson/cJSON.h"]
-    shared = ["src/c/json.c", "src/c/text.c", "vendor/cjson/cJSON.c"]
+    shared = ["src/c/json.c", "src/c/text.c", "src/c/document.c", "vendor/cjson/cJSON.c"]
     limits = {"build_timeout_ms": 60000, "test_timeout_ms": 10000, "output_bytes": 262144}
     common = {"root": str(ROOT), "language": "c", "headers": headers,
               "include_dirs": ["src/include", "vendor/cjson"], "limits": limits}
@@ -31,7 +31,7 @@ def main():
     invalid_tool = request(3, "tools/call", {"_meta": metadata, "name": "read_manual", "arguments": {"topic": "../ls"}})
     config = {"schema": "boundscope.targets.v1", "compiler": str(Path(options.compiler).resolve()), "targets": [
         dict(common, id="manwise-core", sources=["tests/c/core.c", *shared], cases=[
-            {"id": name, "args": [name], "stdin": ""} for name in ["parser", "text", "boundaries", "fuzz"]
+            {"id": name, "args": [name], "stdin": ""} for name in ["parser", "text", "documents", "boundaries", "fuzz"]
         ]),
         dict(common, id="manwise-protocol", sources=[str(p.relative_to(ROOT)) for p in sorted((ROOT / "src/c").glob("*.c"))] + ["vendor/cjson/cJSON.c"], cases=[
             {"id": "discovery", "args": [], "stdin": discovery},

@@ -16,6 +16,7 @@
 
 #include "cJSON.h"
 #include <stddef.h>
+#include <stdint.h>
 #include <sys/types.h>
 
 #define MW_VERSION "0.1.0"
@@ -26,23 +27,26 @@
 #endif
 #define MW_INPUT 65536U
 #define MW_QUEUE 1048576U
-#define MW_CAPTURE 2097152U
+#define MW_SOURCE 8192U
+#define MW_MAX_LINE 9007199254740991ULL /* Largest exact JSON integer. */
 #define MW_EXCERPT 24000U
 #define MW_CACHE_SLOTS 8U
 #define MW_CACHE_TTL 60000.0
 
 typedef struct { char *data; size_t size, capacity, limit; } mw_buffer;
+typedef struct mw_document mw_document;
 typedef struct {
     pid_t pid;
     int out_fd, err_fd, status;
     mw_buffer out, err;
+    mw_document *document;
     double deadline;
     const char *error;
 } mw_process;
 typedef struct {
     char topic[129], section[17];
-    char *text, *source;
-    size_t size;
+    char *source;
+    mw_document *document;
     double created, used;
 } mw_page;
 typedef struct {
@@ -53,7 +57,7 @@ typedef struct {
 typedef struct {
     mw_process process;
     cJSON *id;
-    int modern, phase;
+    int modern, phase, subsection_fallback;
     mw_request request;
     char *source;
     double deadline;
@@ -89,6 +93,15 @@ int mw_topic(const char *topic);
 int mw_section(const char *section);
 cJSON *mw_excerpt(const char *text, size_t start, size_t count);
 cJSON *mw_find(const char *text, const char *query, size_t start, size_t count, size_t context);
+
+mw_document *mw_document_create(void);
+void mw_document_free(mw_document *document);
+int mw_document_feed(mw_document *document, const char *data, size_t size);
+int mw_document_finish(mw_document *document);
+size_t mw_document_lines(const mw_document *document);
+const char *mw_document_error(const mw_document *document);
+cJSON *mw_document_excerpt(mw_document *document, size_t start, size_t count);
+cJSON *mw_document_find(mw_document *document, const char *query, size_t start, size_t count, size_t context, double deadline);
 
 int mw_spawn(mw_process *process, char *const *argv, double deadline);
 int mw_process_poll(mw_process *process);

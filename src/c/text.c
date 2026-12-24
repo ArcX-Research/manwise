@@ -6,8 +6,10 @@ static int alnum_ascii(unsigned char c) {
     return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9');
 }
 int mw_topic(const char *s) {
-    if (!s || !*s || strlen(s) > 128 || !alnum_ascii((unsigned char)*s)) return 0;
-    for (; *s; s++) if (!alnum_ascii((unsigned char)*s) && !strchr("_.+-", *s)) return 0;
+    if (!s || !*s || strlen(s) > 128) return 0;
+    if (!strcmp(s, "[")) return 1; /* The installed test(1) alias. */
+    if (!alnum_ascii((unsigned char)*s) && *s != '_') return 0;
+    for (; *s; s++) if (!alnum_ascii((unsigned char)*s) && !strchr("_.+:-", *s)) return 0;
     return 1;
 }
 int mw_section(const char *s) {
@@ -26,7 +28,9 @@ static int clean_append(mw_buffer *b, size_t *column, const char *text, size_t s
     return 1;
 }
 char *mw_clean(const char *data, size_t size) {
-    mw_buffer b = {.limit = MW_CAPTURE * 2U};
+    /* In-memory utility for bounded callers; the server streams into documents. */
+    if (size > (SIZE_MAX - 1) / 9) return NULL;
+    mw_buffer b = {.limit = size * 9 + 1};
     size_t column = 0;
     for (size_t i = 0; i < size;) {
         unsigned char c = (unsigned char)data[i++];

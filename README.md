@@ -96,6 +96,23 @@ folder's full path:
 Repeat `--manpath` for each folder you want to use. Only those folders will
 be searched.
 
+Manual names may include leading underscores (such as `_exit`), namespace
+separators (such as `Module::Name`), or the `[` command. Subsections such as
+`1ssl` and `3p` are checked against the installed source; another section is
+not silently substituted.
+
+There is no whole-manual byte limit. Large references such as `ffmpeg-all`
+are formatted into anonymous temporary files, with a disk-based line index.
+The complete manual stays available without loading it all into memory.
+Follow `next_start_line` to read it in full; individual replies remain bounded
+and paginated. Temporary files are released when a cached page is replaced or
+Manwise closes, including after cancellation and disconnects.
+
+The manual viewer still has a lookup deadline (five seconds by default; use
+`--timeout-ms 10000` for a slower formatter). Available temporary disk space
+also limits what can be read. A timeout or storage failure returns an error;
+partial manuals are never cached as complete pages.
+
 Manwise relies on your computer's tools for reading manuals. Use tools and
 manual files you trust.
 

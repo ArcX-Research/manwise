@@ -14,7 +14,7 @@ static void string_property(cJSON *props, const char *key, const char *descripti
     if (pattern) mw_str(p, "pattern", pattern);
     mw_add(props, key, p);
 }
-static void int_property(cJSON *props, const char *key, const char *description, int min, int max, int def) {
+static void int_property(cJSON *props, const char *key, const char *description, double min, double max, double def) {
     cJSON *p = property("integer", description);
     mw_num(p, "minimum", min); mw_num(p, "maximum", max); mw_num(p, "default", def); mw_add(props, key, p);
 }
@@ -33,7 +33,7 @@ cJSON *mw_tools(void) {
         mw_str(schema, "type", "object"); mw_add(schema, "properties", props);
         mw_add(schema, "required", required); mw_add(schema, "additionalProperties", cJSON_CreateFalse());
         if (i) {
-            string_property(props, "topic", "Manual name, not a command line or file path.", 128, "^[A-Za-z0-9][A-Za-z0-9_.+-]*$");
+            string_property(props, "topic", "Manual name, including underscore-prefixed APIs, namespaced topics or the [ command; not a command line or file path.", 128, "^([A-Za-z0-9_][A-Za-z0-9_.+:-]*|\\[)$");
             mw_push(required, cJSON_CreateString("topic"));
         }
         string_property(props, "section", "Optional manual section, e.g. 1, 3, 3ssl or n.", 16, "^[1-9nl][A-Za-z0-9]*$");
@@ -42,10 +42,10 @@ cJSON *mw_tools(void) {
                             i ? NULL : "^[A-Za-z0-9][A-Za-z0-9 _+.\\-]*$");
             mw_push(required, cJSON_CreateString("query"));
         }
-        int_property(props, "start_line", "First formatted line to read or search (one-based).", 1, 2097152, 1);
+        int_property(props, "start_line", "First formatted line to read or search (one-based).", 1, (double)MW_MAX_LINE, 1);
         int_property(props, "limit", i == 2 ? "Maximum matching lines." : "Maximum lines to return.", 1, i == 2 ? 20 : 200, i == 2 ? 5 : 80);
         if (i == 2) int_property(props, "context", "Lines before and after each match.", 0, 3, 2);
-        if (i) mw_add(props, "refresh", property("boolean", "Bypass the in-memory page cache; default false."));
+        if (i) mw_add(props, "refresh", property("boolean", "Bypass the temporary-file page cache; default false."));
         mw_add(tool, "inputSchema", schema);
         mw_add(hints, "readOnlyHint", cJSON_CreateTrue());
         mw_add(hints, "destructiveHint", cJSON_CreateFalse());
@@ -84,7 +84,7 @@ static int arguments(mw_request *r, const char *tool, const cJSON *args) {
     if (!searching && !mw_topic(topic)) return 0;
     if (mw_get(args, "section") && !mw_section(section)) return 0;
     if ((searching || finding) && !query_valid(query, searching)) return 0;
-    if (!number(args, "start_line", 1, 1, MW_CAPTURE, &r->start) ||
+    if (!number(args, "start_line", 1, 1, MW_MAX_LINE, &r->start) ||
         !number(args, "limit", finding ? 5 : 80, 1, finding ? 20 : 200, &r->count) ||
         !number(args, "context", 2, 0, 3, &r->context)) return 0;
     const cJSON *refresh = mw_get(args, "refresh");
@@ -109,8 +109,13 @@ static void metadata(cJSON *data, const mw_request *r, const mw_page *page, int 
     }
 }
 static void page_result(mw_server *s, const cJSON *id, int modern, const mw_request *r, mw_page *p, int cached) {
-    cJSON *data = !strcmp(r->tool, "find_in_manual") ? mw_find(p->text, r->query, r->start, r->count, r->context) :
-                  mw_excerpt(p->text, r->start, r->count);
+    cJSON *data = !strcmp(r->tool, "find_in_manual") ?
+        mw_document_find(p->document, r->query, r->start, r->count, r->context, mw_now() + s->timeout_ms) :
+        mw_document_excerpt(p->document, r->start, r->count);
+    if (!data) {
+        mw_tool_error(s, id, modern, mw_document_error(p->document), "Cannot read the temporary manual within the lookup deadline.");
+        return;
+    }
     mw_str(data, "status", "ok"); metadata(data, r, p, cached);
     p->used = mw_now(); mw_tool_result(s, id, modern, data, 0);
 }
@@ -118,11 +123,25 @@ static int start_process(mw_server *s, int phase) {
     mw_job *j = &s->job;
     char *argv[12]; size_t n = 0;
     char escaped[513]; size_t at = 0;
+    char base_section[2] = {j->request.section[0], '\0'};
     argv[n++] = MW_MAN;
     if (s->manpath) { argv[n++] = "-M"; argv[n++] = s->manpath; }
     if (phase == 0) argv[n++] = "-k";
     else if (phase == 1) argv[n++] = "-w";
-    if (*j->request.section) { argv[n++] = "-S"; argv[n++] = j->request.section; }
+    if (j->subsection_fallback && phase == 2) {
+        /* The selected path came from man -w and passed source/subsection checks. */
+        argv[n++] = j->source;
+        argv[n] = NULL;
+        j->phase = phase;
+        int started = mw_spawn(&j->process, argv, j->deadline);
+        if (started && !(j->process.document = mw_document_create())) j->process.error = "storage_error";
+        return started;
+    }
+    if (*j->request.section) {
+        argv[n++] = "-S";
+        argv[n++] = j->subsection_fallback ? base_section : j->request.section;
+    }
+    if (j->subsection_fallback) argv[n++] = "-a";
     if (phase == 0) {
         for (const char *p = j->request.query; *p; p++) {
             if (*p == '.' || *p == '+') escaped[at++] = '\\';
@@ -132,7 +151,9 @@ static int start_process(mw_server *s, int phase) {
     } else argv[n++] = j->request.topic;
     argv[n] = NULL;
     j->phase = phase;
-    return mw_spawn(&j->process, argv, j->deadline);
+    int started = mw_spawn(&j->process, argv, j->deadline);
+    if (started && phase != 1 && !(j->process.document = mw_document_create())) j->process.error = "storage_error";
+    return started;
 }
 void mw_manual_call(mw_server *s, const cJSON *id, int modern, const cJSON *params) {
     static const char *const keys[] = {"name", "arguments", "_meta", NULL};
@@ -148,7 +169,7 @@ void mw_manual_call(mw_server *s, const cJSON *id, int modern, const cJSON *para
     if (*r.topic && !r.refresh) {
         for (size_t i = 0; i < MW_CACHE_SLOTS; i++) {
             mw_page *p = &s->cache[i];
-            if (p->text && !strcmp(p->topic, r.topic) && !strcmp(p->section, r.section) && mw_now() - p->created < MW_CACHE_TTL) {
+            if (p->document && !strcmp(p->topic, r.topic) && !strcmp(p->section, r.section) && mw_now() - p->created < MW_CACHE_TTL) {
                 page_result(s, id, modern, &r, p, 1); return;
             }
         }
@@ -166,7 +187,7 @@ void mw_manual_cancel(mw_server *s) {
     mw_process_free(&s->job.process); cJSON_Delete(s->job.id); free(s->job.source);
     memset(&s->job, 0, sizeof(s->job));
 }
-static void page_free(mw_page *p) { free(p->text); free(p->source); memset(p, 0, sizeof(*p)); }
+static void page_free(mw_page *p) { mw_document_free(p->document); free(p->source); memset(p, 0, sizeof(*p)); }
 static int valid_sources(const char *text, size_t size) {
     if (!size || size > 8192 || memchr(text, '\0', size) || !mw_utf8(text, size)) return 0;
     char path[8193]; size_t used = 0, count = 0;
@@ -183,6 +204,29 @@ static int valid_sources(const char *text, size_t size) {
     }
     return count > 0;
 }
+static char *subsection_source(const char *sources, const char *section) {
+    /* Some man viewers search man3ssl instead of man3 for -S 3ssl. Search the
+       base section, then require the exact installed filename suffix. Never
+       silently substitute a different subsection or render an unverified path. */
+    for (const char *p = sources; *p;) {
+        const char *end = strchr(p, '\n');
+        size_t length = end ? (size_t)(end - p) : strlen(p), plain = length;
+        const char *compression[] = {".gz", ".bz2", ".xz", ".Z", ".zst", NULL};
+        for (size_t i = 0; compression[i]; i++) {
+            size_t n = strlen(compression[i]);
+            if (plain >= n && !strncmp(p + plain - n, compression[i], n)) { plain -= n; break; }
+        }
+        size_t n = strlen(section);
+        if (plain > n && p[plain - n - 1] == '.' && !strncmp(p + plain - n, section, n)) {
+            char *path = malloc(length + 1);
+            if (!path) mw_fatal("out of memory");
+            memcpy(path, p, length); path[length] = '\0'; return path;
+        }
+        if (!end) break;
+        p = end + 1;
+    }
+    return NULL;
+}
 void mw_manual_free(mw_server *s) {
     mw_manual_cancel(s);
     for (size_t i = 0; i < MW_CACHE_SLOTS; i++) page_free(&s->cache[i]);
@@ -194,10 +238,19 @@ void mw_manual_poll(mw_server *s) {
     int exitcode = WIFEXITED(p->status) ? WEXITSTATUS(p->status) : -1;
     const char *out = p->out.data ? p->out.data : "", *err = p->err.data ? p->err.data : "";
     if (p->error) {
-        mw_tool_error(s, j->id, j->modern, p->error, "Manual lookup exceeded its time or output limit; no partial page was cached.");
+        mw_tool_error(s, j->id, j->modern, p->error,
+            !strcmp(p->error, "storage_error") ? "Temporary manual storage failed; no partial page was cached." :
+            "Manual lookup exceeded its deadline or diagnostic/source metadata limit; no partial page was cached.");
     } else if (exitcode != 0) {
         int missing = !*out && (strstr(err, "No manual entry") || strstr(err, "No entry for"));
         int no_matches = !*out && (strstr(err, "nothing appropriate") || strstr(err, "no matches"));
+        if (missing && j->phase == 1 && j->request.section[1] && !j->subsection_fallback) {
+            j->subsection_fallback = 1;
+            mw_process_free(p);
+            if (start_process(s, 1)) return;
+            mw_tool_error(s, j->id, j->modern, "backend_unavailable", "Cannot start the installed manual viewer.");
+            mw_manual_cancel(s); return;
+        }
         if (j->phase == 0 && no_matches) {
             cJSON *data = mw_excerpt("", j->request.start, j->request.count);
             mw_str(data, "status", "no_matches");
@@ -206,7 +259,13 @@ void mw_manual_poll(mw_server *s) {
         } else mw_tool_error(s, j->id, j->modern, missing ? "not_found" : "backend_error",
             missing ? "No installed manual matched this topic and section." : "The manual viewer failed. Check that man and its formatter/index are installed.");
     } else if (j->phase == 1) {
-        j->source = valid_sources(out, p->out.size) ? mw_copy(out) : NULL;
+        int valid = valid_sources(out, p->out.size);
+        j->source = !valid ? NULL : j->subsection_fallback ?
+                    subsection_source(out, j->request.section) : mw_copy(out);
+        if (valid && j->subsection_fallback && !j->source) {
+            mw_tool_error(s, j->id, j->modern, "not_found", "No installed manual matched the requested subsection.");
+            mw_manual_cancel(s); return;
+        }
         if (!j->source || !*j->source) {
             mw_tool_error(s, j->id, j->modern, "backend_error", "man -w did not return installed manual file paths. Install or restore the system manual tools.");
         } else {
@@ -215,25 +274,26 @@ void mw_manual_poll(mw_server *s) {
             mw_tool_error(s, j->id, j->modern, "backend_unavailable", "Cannot start the installed manual viewer.");
         }
     } else {
-        char *text = mw_clean(out, p->out.size);
-        if (!text || strlen(text) > MW_CAPTURE) {
-            free(text); mw_tool_error(s, j->id, j->modern, "output_limit", "The formatted manual exceeded the page size limit.");
-        } else if (j->phase == 0) {
-            cJSON *data = mw_excerpt(text, j->request.start, j->request.count);
-            mw_str(data, "status", *text ? "ok" : "no_matches"); metadata(data, &j->request, NULL, 0);
-            mw_tool_result(s, j->id, j->modern, data, 0); free(text);
-        } else if (!*text) {
-            free(text); mw_tool_error(s, j->id, j->modern, "backend_error", "The manual viewer returned an empty page.");
+        if (j->phase == 0) {
+            cJSON *data = mw_document_excerpt(p->document, j->request.start, j->request.count);
+            if (!data) mw_tool_error(s, j->id, j->modern, "storage_error", "Cannot read the temporary search results.");
+            else {
+                mw_str(data, "status", mw_document_lines(p->document) ? "ok" : "no_matches");
+                metadata(data, &j->request, NULL, 0); mw_tool_result(s, j->id, j->modern, data, 0);
+            }
+        } else if (!mw_document_lines(p->document)) {
+            mw_tool_error(s, j->id, j->modern, "backend_error", "The manual viewer returned an empty page.");
         } else {
             size_t slot = 0;
             for (size_t i = 0; i < MW_CACHE_SLOTS; i++) {
-                if (!s->cache[i].text || (!strcmp(s->cache[i].topic, j->request.topic) && !strcmp(s->cache[i].section, j->request.section))) { slot = i; break; }
+                if (!s->cache[i].document || (!strcmp(s->cache[i].topic, j->request.topic) && !strcmp(s->cache[i].section, j->request.section))) { slot = i; break; }
                 if (s->cache[i].used < s->cache[slot].used) slot = i;
             }
             mw_page *page = &s->cache[slot]; page_free(page);
             strcpy(page->topic, j->request.topic); strcpy(page->section, j->request.section);
-            page->text = text; page->source = j->source; j->source = NULL;
-            page->created = mw_now(); page->size = strlen(text);
+            page->document = p->document; p->document = NULL;
+            page->source = j->source; j->source = NULL;
+            page->created = mw_now();
             page_result(s, j->id, j->modern, &j->request, page, 0);
         }
     }

@@ -18,7 +18,8 @@ static const char help[] =
     "serve          Run the local MCP server over stdio (default).\n"
     "client-config  Print connection JSON using this executable's absolute path.\n"
     "--manpath DIR  Search only these installed manual directories; repeat to add.\n"
-    "--timeout-ms N Set the whole lookup deadline (100-10000; default 5000).\n\n"
+    "--timeout-ms N Set the whole lookup deadline (100-10000; default 5000).\n"
+    "Manuals are streamed to temporary storage without a whole-page byte limit.\n\n"
     "Tools: search_manuals, read_manual, find_in_manual.\n"
     "Requires macOS or Linux with /usr/bin/man. No documented command is executed.\n";
 
