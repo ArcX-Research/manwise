@@ -63,6 +63,42 @@ class SourceTests(unittest.TestCase):
         # Some viewers name the link, others the file it points to.
         self.assertIn(data["source"], (str(self.root / "man1/wise.1"), str(store / "wise.1")))
         self.assertEqual(data["source_sha256"], hashlib.sha256(PAGE.encode()).hexdigest())
+        self.assertEqual(data["source_trust"], OWNER)
+
+    def test_own_link_may_leave_manual_directories_for_a_manual_of_that_section(self):
+        # Homebrew installs its own page this way: man1/brew.1 -> ../../../Homebrew/manpages/brew.1
+        (self.root / "pages").mkdir()
+        (self.root / "pages/wise.1").write_text(PAGE)
+        (self.root / "pages/wise.5").write_text(PAGE)
+        (self.root / "man1/wise.1").symlink_to("../pages/wise.1")
+        self.assertIn("a page for source checks", read(self.root)["structuredContent"]["text"])
+        (self.root / "man1/wise.1").unlink()
+        (self.root / "man1/wise.1").symlink_to("../pages/wise.5")  # Named as a manual of another section.
+        self.assertEqual(read(self.root)["structuredContent"]["code"], "unsafe_source")
+
+    def test_link_anyone_could_have_made_must_stay_in_manual_directories(self):
+        store = self.root / "store/man1"
+        store.mkdir(parents=True)
+        (store / "wise.1").write_text(PAGE)
+        (self.root / "pages").mkdir()
+        (self.root / "pages/wise.1").write_text("PRIVATE-NOTES\n")
+        (self.root / "man1/wise.1").symlink_to(store / "wise.1")
+        os.chmod(self.root / "man1", 0o777)
+        self.addCleanup(os.chmod, self.root / "man1", 0o755)
+        # The file is this user's, but anyone could have replaced the link to it.
+        self.assertEqual(read(self.root)["structuredContent"]["source_trust"], "shared")
+        (self.root / "man1/wise.1").unlink()
+        (self.root / "man1/wise.1").symlink_to("../pages/wise.1")
+        result = read(self.root)
+        self.assertEqual(result["structuredContent"]["code"], "unsafe_source")
+        self.assertNotIn("PRIVATE-NOTES", json.dumps(result))
+
+    def test_link_that_leads_nowhere_is_refused(self):
+        (self.root / "man1/wise.1").symlink_to("loop.1")
+        (self.root / "man1/loop.1").symlink_to("wise.1")
+        result = read(self.root)
+        # A viewer that cannot open the file reports that nothing was found.
+        self.assertIn(result["structuredContent"]["code"], ("unsafe_source", "not_found"))
 
     def test_trust_follows_who_can_replace_the_file(self):
         (self.root / "man1/wise.1").write_text(PAGE)
