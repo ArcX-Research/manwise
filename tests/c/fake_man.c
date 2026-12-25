@@ -1,4 +1,5 @@
 #include "manwise.h"
+#include <dirent.h>
 #include <fcntl.h>
 #include <signal.h>
 #include <stdio.h>
@@ -7,15 +8,68 @@
 #include <sys/wait.h>
 #include <unistd.h>
 
+#ifndef MW_FIXTURES
+#define MW_FIXTURES ""
+#endif
+#define FOUND 8
+
+/* Fixture pages are tests/fixtures/man<section>/<topic>.<section>. Each holds
+ * the text a viewer prints, with \fB before bold text, \fI before underlined
+ * text, \fX before both and \fR before plain text. They are printed with the
+ * overstrikes a viewer writes to a pipe. */
+static char found[FOUND][9000];
+static int by_name(const void *a, const void *b) { return strcmp(a, b); }
+static size_t fixtures(const char *topic, const char *sections) {
+    size_t count = 0, length = strlen(topic);
+    if (!*MW_FIXTURES || !length || strchr(topic, '/')) return 0;
+    for (const char *s = sections; *s && count < FOUND; s += *s == ':') {
+        size_t width = strcspn(s, ":"), first = count;
+        char directory[8192]; int used = snprintf(directory, sizeof(directory), "%s/man%c", MW_FIXTURES, *s);
+        DIR *d = used > 0 && (size_t)used < sizeof(directory) ? opendir(directory) : NULL;
+        for (struct dirent *e; d && count < FOUND && (e = readdir(d)); ) {
+            if (strncmp(e->d_name, topic, length) || e->d_name[length] != '.' || strncmp(e->d_name + length + 1, s, width)) continue;
+            used = snprintf(found[count], sizeof(found[count]), "%s/%s", directory, e->d_name);
+            if (used > 0 && (size_t)used < sizeof(found[count])) count++;
+        }
+        if (d) closedir(d);
+        qsort(found + first, count - first, sizeof(found[0]), by_name);
+        s += width;
+    }
+    return count;
+}
+static int render(const char *path) {
+    FILE *f = fopen(path, "r");
+    if (!f) return 0;
+    int c, style = 0;
+    while ((c = getc(f)) != EOF) {
+        if (c == '\\') {
+            int next = getc(f);
+            if (next == 'f') { int font = getc(f); style = font == 'B' ? 1 : font == 'I' ? 2 : font == 'X' ? 3 : 0; continue; }
+            if (next != '\\' && next != EOF) ungetc(next, f);
+        }
+        if (style && c > ' ' && c < 127) {
+            if (style & 2) { putchar('_'); putchar('\b'); }
+            if (style & 1) { putchar(c); putchar('\b'); }
+        }
+        putchar(c);
+    }
+    fclose(f); return 1;
+}
 static void wait_forever(void) { for (;;) pause(); }
 int main(int argc, char **argv) {
-    const char *root = NULL, *topic = argc > 1 ? argv[argc - 1] : "";
-    int where = 0, search = 0;
+    const char *root = NULL, *sections = "1:8:6:2:3:4:5:7:9", *topic = argc > 1 ? argv[argc - 1] : "";
+    int where = 0, search = 0, all = 0;
     for (int i = 1; i < argc; i++) {
         if (!strcmp(argv[i], "-M") && i + 1 < argc) root = argv[++i];
+        else if (!strcmp(argv[i], "-S") && i + 1 < argc) sections = argv[++i];
         else if (!strcmp(argv[i], "-w")) where = 1;
+        else if (!strcmp(argv[i], "-a")) all = 1;
         else if (!strcmp(argv[i], "-k")) search = 1;
     }
+    if (*MW_FIXTURES && !strncmp(topic, MW_FIXTURES "/", sizeof(MW_FIXTURES))) return render(topic) ? 0 : 2;
+    size_t pages = search ? 0 : fixtures(topic, sections);
+    if (pages && where) { for (size_t i = 0; i < (all ? pages : 1); i++) puts(found[i]); return 0; }
+    if (pages) return render(found[0]) ? 0 : 2;
     if (!strcmp(topic, "missing")) { fputs("No manual entry for missing\n", stderr); return 1; }
     if (!strcmp(topic, "broken")) { fputs("formatter failed\n", stderr); return 2; }
     if (search) {

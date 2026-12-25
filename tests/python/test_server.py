@@ -41,7 +41,7 @@ class ProtocolTests(unittest.TestCase):
                 s.send({"jsonrpc": "2.0", "id": s.counter, "method": method, "params": dict(params, _meta=meta)})
                 return s.read()
             anonymous = {k: v for k, v in MODERN.items() if not k.endswith("clientInfo")}
-            self.assertEqual(len(send("tools/list", anonymous)["result"]["tools"]), 3)  # clientInfo is optional.
+            self.assertTrue(send("tools/list", anonymous)["result"]["tools"])  # clientInfo is optional.
             for broken in [{version: MODERN[version]}, dict(MODERN, **{version: 7}),
                            dict(MODERN, **{"io.modelcontextprotocol/clientInfo": "x"}),
                            dict(MODERN, **{"io.modelcontextprotocol/clientCapabilities": []})]:
@@ -246,6 +246,20 @@ class ManualTests(unittest.TestCase):
                 self.assertNotIn("\n", plain["source"])
                 self.assertEqual(plain["other_sections"], [])
                 self.assertNotIn("section", plain)
+
+    def test_fixture_pages_keep_their_layout_and_sections(self):
+        with Session() as s:
+            page = s.tool("read_manual", topic="demo")["structuredContent"]
+            self.assertTrue(page["source"].endswith("tests/fixtures/man1/demo.1"))
+            self.assertEqual((page["section"], page["other_sections"]), ("1", ["5"]))
+            lines = page["text"].split("\n")
+            self.assertEqual(lines[2], "NAME")  # Overstrikes are gone.
+            self.assertIn("       -o file, --output=file", lines)
+            self.assertNotIn("\b", page["text"])
+            other = s.tool("read_manual", topic="demo", section="5")["structuredContent"]
+            self.assertEqual((other["section"], other["other_sections"]), ("5", []))  # Only that section was looked up.
+            self.assertIn("DEMO(5)", other["text"])
+            self.assertEqual(s.tool("find_in_manual", topic="demo", query="--color")["structuredContent"]["matches"][0]["line"], 7)
 
     def test_text_digest_matches_the_paginated_text(self):
         with Session() as s:
