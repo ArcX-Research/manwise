@@ -245,12 +245,13 @@ class ManualTests(unittest.TestCase):
                 plain = s.tool("read_manual", topic="test")["structuredContent"]
                 self.assertNotIn("\n", plain["source"])
                 self.assertEqual(plain["other_sections"], [])
-                self.assertNotIn("section", plain)
+                self.assertEqual(plain["section"], "1")
 
     def test_fixture_pages_keep_their_layout_and_sections(self):
         with Session() as s:
             page = s.tool("read_manual", topic="demo")["structuredContent"]
             self.assertTrue(page["source"].endswith("tests/fixtures/man1/demo.1"))
+            self.assertEqual(page["source_sha256"], hashlib.sha256(Path(page["source"]).read_bytes()).hexdigest())
             self.assertEqual((page["section"], page["other_sections"]), ("1", ["5"]))
             lines = page["text"].split("\n")
             self.assertEqual(lines[2], "NAME")  # Overstrikes are gone.

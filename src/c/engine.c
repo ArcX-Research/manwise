@@ -12,7 +12,7 @@
  * cache may replace any page between steps. */
 
 static void page_free(mw_page *p) {
-    mw_document_free(p->document); free(p->source); free(p->sources); memset(p, 0, sizeof(*p));
+    mw_document_free(p->document); mw_source_free(&p->source); free(p->sources); memset(p, 0, sizeof(*p));
 }
 static int same_page(const mw_page *p, const mw_want *w) {
     return p->document && !strcmp(p->topic, w->topic) && !strcmp(p->section, w->section);
@@ -72,26 +72,39 @@ static void deliver(mw_server *s, mw_call *c, const mw_supply *supply) {
 }
 
 static void fetch_free(mw_fetch *f) {
-    mw_process_free(&f->process); free(f->source); free(f->sources); memset(f, 0, sizeof(*f));
+    mw_process_free(&f->process); mw_source_free(&f->source); free(f->sources); memset(f, 0, sizeof(*f));
 }
+/* Phase 0 searches the index and phase 1 asks the viewer which files a topic
+ * names. Phase 2 formats the one file that passed the source checks: asking
+ * the viewer for the topic again could select another file, and the macOS
+ * viewer is a shell script that treats file names as shell text. */
 static int start_process(mw_server *s, mw_fetch *f, int phase) {
     char *argv[12]; size_t n = 0;
     char escaped[513]; size_t at = 0;
     char base_section[2] = {f->want.section[0], '\0'};
-    argv[n++] = MW_MAN;
-    if (s->manpath) { argv[n++] = "-M"; argv[n++] = s->manpath; }
+    const char *directory = "/";
     f->phase = phase;
-    if (phase == 2 && f->subsection_fallback) {
-        /* The selected path came from man -w and passed source/subsection checks. */
-        argv[n++] = f->source;
+    if (phase == 2) {
+        argv[n++] = MW_FORMATTER;
+#ifdef __APPLE__
+        /* mandoc resolves a page's own includes from the manual directory. */
+        argv[n++] = "-O"; argv[n++] = "width=" MW_WIDTH; directory = f->source.root;
+#else
+        if (s->manpath) { argv[n++] = "-M"; argv[n++] = s->manpath; }
+        argv[n++] = "-l";
+#endif
+        argv[n++] = "--"; argv[n++] = f->source.path;
     } else {
+        argv[n++] = MW_MAN;
+        if (s->manpath) { argv[n++] = "-M"; argv[n++] = s->manpath; }
         if (phase == 0) argv[n++] = "-k";
         /* -a lists every installed candidate; the first is the one man formats. */
-        else if (phase == 1) { argv[n++] = "-a"; argv[n++] = "-w"; }
+        else { argv[n++] = "-a"; argv[n++] = "-w"; }
         if (*f->want.section) {
             argv[n++] = "-S";
             argv[n++] = f->subsection_fallback ? base_section : f->want.section;
         }
+        argv[n++] = "--";
         if (phase == 0) {
             for (const char *p = f->want.query; *p; p++) {
                 if (*p == '.' || *p == '+') escaped[at++] = '\\';
@@ -101,7 +114,7 @@ static int start_process(mw_server *s, mw_fetch *f, int phase) {
         } else argv[n++] = f->want.topic;
     }
     argv[n] = NULL;
-    int started = mw_spawn(&f->process, argv, f->deadline);
+    int started = mw_spawn(&f->process, argv, directory, f->deadline);
     if (started && phase != 1 && !(f->process.document = mw_document_create())) f->process.error = "storage_error";
     return started;
 }
@@ -223,12 +236,23 @@ static void fetch_advance(mw_server *s, mw_fetch *f) {
         }
     } else if (f->phase == 1) {
         int valid = valid_sources(out, p->out.size);
-        f->source = valid ? chosen_source(out, f->subsection_fallback ? f->want.section : NULL) : NULL;
-        if (valid && !f->source) {
+        char *chosen = valid ? chosen_source(out, f->subsection_fallback ? f->want.section : NULL) : NULL;
+        const char *unsafe = chosen ? mw_source_inspect(chosen, &f->source) : NULL;
+        int found = chosen != NULL;
+        free(chosen);
+        if (valid && !found) {
             supply.code = "not_found"; supply.message = "No installed manual matched the requested subsection.";
-        } else if (!f->source) {
+        } else if (!found) {
             supply.code = "backend_error";
             supply.message = "man -w did not return installed manual file paths. Install or restore the system manual tools.";
+        } else if (unsafe) {
+            supply.code = unsafe;
+            supply.message = "The manual file for this topic was not formatted: its name has characters a shell would interpret, or "
+                "it is not a regular file in a man<section> directory. Tell the user; do not work around it.";
+        } else if (f->source.trust > s->trust) {
+            supply.code = "untrusted_source";
+            supply.message = "The manual file for this topic was not formatted: this server only serves manuals from more trusted "
+                "locations (see --source-trust). Tell the user; do not work around it.";
         } else {
             f->sources = mw_copy(out);
             mw_process_free(p);
@@ -244,7 +268,7 @@ static void fetch_advance(mw_server *s, mw_fetch *f) {
         snprintf(page->topic, sizeof(page->topic), "%s", f->want.topic);
         snprintf(page->section, sizeof(page->section), "%s", f->want.section);
         page->document = p->document; p->document = NULL;
-        page->source = f->source; f->source = NULL;
+        page->source = f->source; memset(&f->source, 0, sizeof(f->source));
         page->sources = f->sources; f->sources = NULL;
         page->created = page->used = mw_now();
         supply.page = page;

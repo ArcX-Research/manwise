@@ -31,7 +31,9 @@ static int protect_descriptors(void) {
     closedir(directory);
     return ok;
 }
-int mw_spawn(mw_process *p, char *const *argv, double deadline) {
+/* Runs argv[0] in its own process group, in the given directory, with a fixed
+ * environment and only the standard descriptors. */
+int mw_spawn(mw_process *p, char *const *argv, const char *directory, double deadline) {
     int out[2], err[2];
     memset(p, 0, sizeof(*p)); p->out_fd = -1; p->err_fd = -1;
     p->out.limit = MW_SOURCE; p->err.limit = 16384;
@@ -44,7 +46,7 @@ int mw_spawn(mw_process *p, char *const *argv, double deadline) {
         action.sa_handler = SIG_DFL; sigemptyset(&action.sa_mask);
         sigaction(SIGTERM, &action, NULL); sigaction(SIGINT, &action, NULL); sigaction(SIGPIPE, &action, NULL);
         sigset_t mask; sigemptyset(&mask); sigprocmask(SIG_SETMASK, &mask, NULL);
-        if (setpgid(0, 0) || chdir("/")) _exit(126);
+        if (setpgid(0, 0) || chdir(directory)) _exit(126);
         int nullfd = open("/dev/null", O_RDONLY);
         if (nullfd < 0 || dup2(nullfd, 0) < 0 || dup2(out[1], 1) < 0 || dup2(err[1], 2) < 0) _exit(126);
         if (nullfd > 2) close(nullfd);
@@ -52,13 +54,16 @@ int mw_spawn(mw_process *p, char *const *argv, double deadline) {
         if (setrlimit(RLIMIT_CORE, &core) || setrlimit(RLIMIT_CPU, &cpu)) _exit(126);
         char *const env[] = {
             "PATH=/usr/bin:/bin:/usr/sbin:/sbin", "LANG=C", "LC_ALL=C", "TERM=dumb",
-            "MANPAGER=/bin/cat", "PAGER=/bin/cat", "MANWIDTH=100", "COLUMNS=100",
-            "GROFF_NO_SGR=1", "MAN_KEEP_FORMATTING=0",
+            "MANPAGER=/bin/cat", "PAGER=/bin/cat", "MANWIDTH=" MW_WIDTH, "COLUMNS=" MW_WIDTH,
+            /* man-db keeps bold and underline in piped output only when
+             * MAN_KEEP_FORMATTING is set, and prints them as overstrikes
+             * when GROFF_NO_SGR is. */
+            "GROFF_NO_SGR=1", "MAN_KEEP_FORMATTING=1",
             /* man-db reads MANOPT; other viewers ignore it. Unbroken words
              * keep options and phrases findable. */
             "MANOPT=--no-hyphenation --no-justification", NULL
         };
-        execve(MW_MAN, argv, env);
+        execve(argv[0], argv, env);
         _exit(127);
     }
     close(out[1]); close(err[1]);
