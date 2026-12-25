@@ -13,13 +13,19 @@ static const char instructions[] =
     "an action is appropriate.";
 
 static cJSON *server_info(void) {
-    cJSON *r = cJSON_CreateObject(); mw_str(r, "name", "manwise"); mw_str(r, "version", MW_VERSION); return r;
+    cJSON *r = cJSON_CreateObject(); mw_str(r, "name", "manwise"); mw_str(r, "title", "Manwise"); mw_str(r, "version", MW_VERSION);
+    mw_str(r, "description", "Reads the manuals installed on this machine."); return r;
 }
 static cJSON *capabilities(void) {
     cJSON *r = cJSON_CreateObject(); mw_add(r, "tools", cJSON_CreateObject()); return r;
 }
+/* Versions served from per-request metadata. Handshake versions are chosen by initialize. */
 static cJSON *versions(void) {
-    cJSON *a = cJSON_CreateArray(); mw_push(a, cJSON_CreateString(MW_MODERN)); mw_push(a, cJSON_CreateString(MW_LEGACY)); return a;
+    cJSON *a = cJSON_CreateArray(); mw_push(a, cJSON_CreateString(MW_MODERN)); return a;
+}
+/* The lists a client may keep: they change only when the server is restarted. */
+static void cacheable(cJSON *result, int modern) {
+    if (modern) { mw_str(result, "cacheScope", "public"); mw_num(result, "ttlMs", 3600000); }
 }
 static void send_message(mw_server *s, cJSON *message) {
     char *text = cJSON_PrintUnformatted(message); cJSON_Delete(message);
@@ -80,6 +86,12 @@ void mw_tool_error(mw_server *s, const cJSON *id, int modern, const char *code, 
 static int client_info(const cJSON *v) {
     return cJSON_IsObject(v) && mw_string(mw_get(v, "name")) && mw_string(mw_get(v, "version"));
 }
+/* Handshake revisions whose messages this server already speaks, newest first. */
+static const char *handshake(const char *requested) {
+    static const char *const known[] = {MW_LEGACY, "2025-06-18"};
+    for (size_t i = 0; i < sizeof(known) / sizeof(*known); i++) if (!strcmp(requested, known[i])) return known[i];
+    return MW_LEGACY;
+}
 void mw_dispatch(mw_server *s, const char *data, size_t size) {
     cJSON *req = mw_parse(data, size);
     if (!req) { mw_error(s, NULL, -32700, "Invalid JSON", NULL); return; }
@@ -100,7 +112,8 @@ void mw_dispatch(mw_server *s, const char *data, size_t size) {
     int modern = version != NULL;
     if (modern) {
         const char *v = mw_string(version);
-        if (!v || !client_info(mw_get(meta, "io.modelcontextprotocol/clientInfo")) ||
+        const cJSON *client = mw_get(meta, "io.modelcontextprotocol/clientInfo");
+        if (!v || (client && !cJSON_IsObject(client)) ||
             !cJSON_IsObject(mw_get(meta, "io.modelcontextprotocol/clientCapabilities"))) {
             mw_error(s, id, -32602, "Required MCP request metadata is missing or invalid", NULL); goto done;
         }
@@ -114,7 +127,7 @@ void mw_dispatch(mw_server *s, const char *data, size_t size) {
             !cJSON_IsObject(mw_get(params, "capabilities"))) {
             mw_error(s, id, -32602, "Invalid initialization parameters", NULL); goto done;
         }
-        cJSON *r = cJSON_CreateObject(); mw_str(r, "protocolVersion", MW_LEGACY);
+        cJSON *r = cJSON_CreateObject(); mw_str(r, "protocolVersion", handshake(mw_string(mw_get(params, "protocolVersion"))));
         mw_add(r, "capabilities", capabilities()); mw_add(r, "serverInfo", server_info()); mw_str(r, "instructions", instructions);
         s->initialized = 1; mw_result(s, id, 0, r); goto done;
     } else if (!s->ready && strcmp(method, "ping")) {
@@ -122,13 +135,12 @@ void mw_dispatch(mw_server *s, const char *data, size_t size) {
     }
     if (!strcmp(method, "server/discover") && modern) {
         cJSON *r = cJSON_CreateObject(); mw_add(r, "supportedVersions", versions()); mw_add(r, "capabilities", capabilities());
-        mw_str(r, "instructions", instructions); mw_str(r, "cacheScope", "private"); mw_num(r, "ttlMs", 0);
+        mw_str(r, "instructions", instructions); cacheable(r, modern);
         mw_result(s, id, modern, r);
-    } else if (!strcmp(method, "ping")) mw_result(s, id, modern, cJSON_CreateObject());
+    } else if (!strcmp(method, "ping") && !modern) mw_result(s, id, modern, cJSON_CreateObject());
     else if (!strcmp(method, "tools/list")) {
         if (mw_get(params, "cursor")) { mw_error(s, id, -32602, "Unknown tools cursor", NULL); goto done; }
-        cJSON *r = mw_tools();
-        if (modern) { mw_str(r, "cacheScope", "private"); mw_num(r, "ttlMs", 0); }
+        cJSON *r = mw_tools(); cacheable(r, modern);
         mw_result(s, id, modern, r);
     } else if (!strcmp(method, "tools/call")) mw_call_start(s, id, modern, params);
     else mw_error(s, id, -32601, "Method not found", NULL);

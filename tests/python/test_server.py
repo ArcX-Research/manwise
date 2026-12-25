@@ -33,6 +33,54 @@ class ProtocolTests(unittest.TestCase):
             self.assertEqual(s.call("unknown")["error"]["code"], -32601)
             self.assertEqual(s.call("tools/list", {"cursor": "bad"})["error"]["code"], -32602)
 
+    def test_stateless_requests_follow_the_current_revision(self):
+        version = "io.modelcontextprotocol/protocolVersion"
+        with Session(modern=True) as s:
+            def send(method, meta, **params):
+                s.counter += 1
+                s.send({"jsonrpc": "2.0", "id": s.counter, "method": method, "params": dict(params, _meta=meta)})
+                return s.read()
+            anonymous = {k: v for k, v in MODERN.items() if not k.endswith("clientInfo")}
+            self.assertEqual(len(send("tools/list", anonymous)["result"]["tools"]), 3)  # clientInfo is optional.
+            for broken in [{version: MODERN[version]}, dict(MODERN, **{version: 7}),
+                           dict(MODERN, **{"io.modelcontextprotocol/clientInfo": "x"}),
+                           dict(MODERN, **{"io.modelcontextprotocol/clientCapabilities": []})]:
+                self.assertEqual(send("tools/list", broken)["error"]["code"], -32602, broken)
+            self.assertEqual(send("tools/list", {"io.modelcontextprotocol/clientCapabilities": {}})["error"]["code"], -32602)
+            # Methods the current revision removed are unknown when asked for in its terms.
+            for removed in ["initialize", "ping", "logging/setLevel", "resources/subscribe", "resources/unsubscribe"]:
+                self.assertEqual(s.call(removed)["error"]["code"], -32601, removed)
+            discovery = s.call("server/discover")["result"]
+            refused = send("server/discover", dict(MODERN, **{version: "2025-11-25"}))["error"]
+            self.assertEqual((refused["code"], refused["data"]["requested"]), (-32022, "2025-11-25"))
+            self.assertLessEqual(set(refused["data"]["supported"]), set(discovery["supportedVersions"]))
+            for result in (discovery, s.call("tools/list")["result"]):
+                self.assertEqual((result["resultType"], result["cacheScope"]), ("complete", "public"))
+                self.assertGreater(result["ttlMs"], 0)
+            # Members that belong to features this server does not offer are ignored.
+            extra = s.call("tools/call", {"name": "read_manual", "arguments": {"topic": "test", "limit": 1},
+                                           "task": {"ttl": 1000}, "inputResponses": {}, "requestState": "x"})["result"]
+            self.assertEqual((extra["isError"], extra["resultType"]), (False, "complete"))
+            self.assertNotIn("ttlMs", extra)
+
+    def test_handshake_versions(self):
+        for asked, answered in [("2025-11-25", "2025-11-25"), ("2025-06-18", "2025-06-18"),
+                                ("2024-11-05", "2025-11-25"), ("2026-07-28", "2025-11-25"), ("soon", "2025-11-25")]:
+            with self.subTest(asked=asked), Session(modern=True) as s:
+                s.modern = False
+                result = s.call("initialize", {"protocolVersion": asked, "capabilities": {},
+                                               "clientInfo": {"name": "tests", "version": "1"}})["result"]
+                self.assertEqual(result["protocolVersion"], answered)
+                self.assertEqual((result["serverInfo"]["name"], result["serverInfo"]["title"]), ("manwise", "Manwise"))
+                self.assertNotIn("resultType", result)
+                self.assertIn("result", s.call("ping"))  # Allowed before the handshake completes.
+                self.assertEqual(s.call("tools/list")["error"]["code"], -32602)
+                s.send({"jsonrpc": "2.0", "method": "notifications/initialized"})
+                listed = s.call("tools/list", {"task": {"ttl": 5}})["result"]
+                self.assertNotIn("cacheScope", listed)
+                self.assertFalse(s.call("tools/call", {"name": "read_manual", "arguments": {"topic": "test"},
+                                                       "task": {"ttl": 5}})["result"]["isError"])
+
     def test_reject_bad_json_and_recover(self):
         with Session() as s:
             invalid = [b'{', b'{"a":1,"a":2}', b'{"a":"\\u0000"}', b'{"a":01}',

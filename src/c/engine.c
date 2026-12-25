@@ -142,9 +142,9 @@ static void settle(mw_server *s) {
     }
 }
 void mw_call_start(mw_server *s, const cJSON *id, int modern, const cJSON *params) {
-    static const char *const keys[] = {"name", "arguments", "_meta", NULL};
+    /* Other members (task, inputResponses, requestState) belong to features this server does not offer. */
     const char *name = mw_string(mw_get(params, "name"));
-    if (!name || !mw_keys(params, keys)) { mw_error(s, id, -32602, "Invalid tool parameters", NULL); return; }
+    if (!name) { mw_error(s, id, -32602, "Invalid tool parameters", NULL); return; }
     const mw_tool *tool = mw_tool_named(name);
     if (!tool) { mw_error(s, id, -32602, "Unknown tool; call tools/list", NULL); return; }
     mw_call *c = NULL;
