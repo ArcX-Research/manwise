@@ -1,6 +1,8 @@
 .git
 build
+dist
 .venv
+venv
 local
 reports
 .cache
@@ -9,3 +11,17 @@ reports
 .DS_Store
 **/__pycache__
 **/*.pyc
+**/node_modules
+**/*.log
+.claude
+.codex
+.cursor
+.gemini
+.continue
+.windsurf
+.mcp.json
+.vscode
+.idea
+.zed
+compile_flags.txt
+compile_commands.json

@@ -1,5 +1,6 @@
 # Generated builds and local evidence
 /build/
+/dist/
 /reports/
 /local/
 *.o
@@ -7,20 +8,68 @@
 *.so
 *.dylib
 *.dSYM/
+*.mcpb
+*.log
+*.sarif
 
-# Python environments and caches
+# Coverage and crash output
+*.profraw
+*.profdata
+*.gcda
+*.gcno
+*.gcov
+/core
+/core.[0-9]*
+*.core
+vgcore.*
+
+# Python and Node environments and caches
 /.venv/
+/venv/
 /.cache/
 __pycache__/
 *.py[cod]
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+node_modules/
 
-# Private local settings; keep shareable templates
+# AI agent sessions, worktrees and per-user agent settings
+/.claude/
+/.codex/
+/.cursor/
+/.gemini/
+/.continue/
+/.windsurf/
+/.aider*
+/.mcp.json
+CLAUDE.local.md
+
+# Private local settings and keys; keep shareable templates
 /.env
 /.env.*
 !/.env.example
+.envrc
+.direnv/
+*.pem
+*.key
+*.p12
+*.pfx
 
 # Editor and OS files
 .DS_Store
+Thumbs.db
 *.swp
 *.swo
 *~
+*.orig
+*.rej
+*.bak
+.vscode/
+.idea/
+.zed/
+*.code-workspace
+/compile_flags.txt
+/compile_commands.json
+.clangd/
+.ccls-cache/
