@@ -4,14 +4,15 @@
 #include <stdlib.h>
 #include <string.h>
 
-#define BOLD 1U
-#define UNDER 2U
+#define BOLD MW_STYLE_BOLD
+#define UNDER MW_STYLE_UNDER
 
-/* Text and line records live in anonymous temporary files, not growing RAM
- * buffers. Only the unfinished line and at most one UTF-8 character are held
- * while the viewer is running. Closing/evicting a page releases both files. */
+/* Text, styles and line records live in anonymous temporary files, not growing
+ * RAM buffers. Only the unfinished line and at most one UTF-8 character are
+ * held while the viewer is running. Closing/evicting a page releases the
+ * files. The style file holds one byte per text byte, at the same offsets. */
 struct mw_document {
-    FILE *text, *index;
+    FILE *text, *index, *styles;
     char line[MW_LINE_BYTES], utf8[4], struck[4], digest[65];
     unsigned char style[MW_LINE_BYTES];
     size_t used, pending, expected, lines, struck_size, cursor;
@@ -30,8 +31,8 @@ static FILE *temporary(void) {
 mw_document *mw_document_create(void) {
     mw_document *d = calloc(1, sizeof(*d));
     if (!d) return NULL;
-    d->text = temporary(); d->index = temporary();
-    if (!d->text || !d->index) { mw_document_free(d); return NULL; }
+    d->text = temporary(); d->index = temporary(); d->styles = temporary();
+    if (!d->text || !d->index || !d->styles) { mw_document_free(d); return NULL; }
     mw_sha256_init(&d->hash);
     return d;
 }
@@ -39,6 +40,7 @@ void mw_document_free(mw_document *d) {
     if (!d) return;
     if (d->text) fclose(d->text);
     if (d->index) fclose(d->index);
+    if (d->styles) fclose(d->styles);
     free(d);
 }
 static int failed(mw_document *d, const char *error) { d->error = error; return 0; }
@@ -50,11 +52,14 @@ static int commit(mw_document *d, int newline) {
     while (indent < d->used && d->line[indent] == ' ') indent++;
     if (indent == d->used) flags |= MW_LINE_BLANK;
     else {
-        int all = 1, any = 0, gap = 0;
+        /* The leading run covers styled words and the punctuation between
+         * them. It ends at a plain letter or digit, or at a wider gap. */
+        int all = 1, any = 0, leading = 1;
         for (size_t i = indent; i < d->used; i++) {
             unsigned char c = (unsigned char)d->line[i];
-            if (c == ' ') { if (i + 1 < d->used && d->line[i+1] == ' ') gap = 1; continue; }
-            if (d->style[i] && !gap) end = i + 1;
+            if (c == ' ') { if (i + 1 < d->used && d->line[i+1] == ' ') leading = 0; continue; }
+            if (leading && d->style[i]) end = i + 1;
+            else if (c >= 128 || (c >= '0' && c <= '9') || ((c | 32U) >= 'a' && (c | 32U) <= 'z')) leading = 0;
             if ((c & 0xc0U) == 0x80U) continue;
             if (d->style[i]) any = 1;
             if (!(d->style[i] & BOLD)) all = 0;
@@ -69,8 +74,8 @@ static int commit(mw_document *d, int newline) {
     record.styled = (uint16_t)end; record.flags = (uint16_t)flags;
     if (d->lines >= MW_MAX_LINE ||
         fwrite(&record, sizeof(record), 1, d->index) != 1 ||
-        fwrite(d->line, 1, d->used, d->text) != d->used ||
-        (newline && fputc('\n', d->text) == EOF)) return failed(d, "storage_error");
+        fwrite(d->line, 1, d->used, d->text) != d->used || fwrite(d->style, 1, d->used, d->styles) != d->used ||
+        (newline && (fputc('\n', d->text) == EOF || fputc(0, d->styles) == EOF))) return failed(d, "storage_error");
     mw_sha256_update(&d->hash, d->line, d->used);
     if (newline) mw_sha256_update(&d->hash, "\n", 1);
     d->bytes += d->used + (newline ? 1U : 0U);
@@ -151,7 +156,7 @@ int mw_document_finish(mw_document *d) {
     if (!d || d->error) return 0;
     if (d->finished) return 1;
     while (d->pending) if (!invalid_utf8(d)) return 0;
-    if ((d->used && !commit(d, 0)) || fflush(d->text) || fflush(d->index)) return failed(d, "storage_error");
+    if ((d->used && !commit(d, 0)) || fflush(d->text) || fflush(d->index) || fflush(d->styles)) return failed(d, "storage_error");
     mw_sha256_final(&d->hash, d->digest);
     d->finished = 1; return 1;
 }
@@ -180,16 +185,19 @@ int mw_document_seek(mw_document *d, size_t line) {
     if (!seek_line(d, line) || fseeko(d->index, (off_t)(line - 1) * (off_t)sizeof(mw_line), SEEK_SET)) return failed(d, "storage_error");
     d->cursor = line; return 1;
 }
-int mw_document_next(mw_document *d, mw_line *line, char *text) {
+/* Lines are stored in order, so a file's position only moves when a caller
+ * skipped this part of earlier lines. */
+static int line_bytes(FILE *file, const mw_line *record, char *into) {
+    if (ftello(file) != (off_t)record->offset && fseeko(file, (off_t)record->offset, SEEK_SET)) return 0;
+    if (fread(into, 1, record->length, file) != record->length) return 0;
+    into[record->length] = '\0'; return 1;
+}
+int mw_document_next(mw_document *d, mw_line *line, char *text, unsigned char *style) {
     mw_line record;
     if (!d || !d->cursor || d->cursor > d->lines) return 0;
-    if (fread(&record, sizeof(record), 1, d->index) != 1 || record.length > MW_LINE_BYTES) { d->cursor = 0; return failed(d, "storage_error"); }
-    if (text) {
-        /* Lines are stored in order, so the text position only moves when a
-         * caller skipped the text of earlier lines. */
-        if (ftello(d->text) != (off_t)record.offset && fseeko(d->text, (off_t)record.offset, SEEK_SET)) { d->cursor = 0; return failed(d, "storage_error"); }
-        if (fread(text, 1, record.length, d->text) != record.length) { d->cursor = 0; return failed(d, "storage_error"); }
-        text[record.length] = '\0';
+    if (fread(&record, sizeof(record), 1, d->index) != 1 || record.length > MW_LINE_BYTES ||
+        (text && !line_bytes(d->text, &record, text)) || (style && !line_bytes(d->styles, &record, (char *)style))) {
+        d->cursor = 0; return failed(d, "storage_error");
     }
     if (line) *line = record;
     d->cursor++; return 1;

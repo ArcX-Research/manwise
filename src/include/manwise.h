@@ -50,6 +50,8 @@ typedef struct { uint32_t state[8]; uint64_t length; unsigned char block[64]; si
 
 /* One formatted line. Style comes from the viewer's bold and underline
  * overstrikes, which are removed from the stored text. */
+#define MW_STYLE_BOLD 1U       /* Per-byte styles, as the viewer printed them. */
+#define MW_STYLE_UNDER 2U
 #define MW_LINE_BLANK 1U
 #define MW_LINE_BOLD_START 2U  /* The first visible character is bold. */
 #define MW_LINE_BOLD_ALL 4U    /* Every visible character is bold. */
@@ -60,7 +62,7 @@ typedef struct {
     uint64_t offset;  /* Byte offset of the line in the stored text. */
     uint16_t length;  /* Bytes, excluding the newline. */
     uint16_t indent;  /* Leading spaces. */
-    uint16_t styled;  /* End of the leading styled run, or 0 when the line starts plain. */
+    uint16_t styled;  /* End of the leading styled run (a term), or 0 when the line starts plain. */
     uint16_t flags;
 } mw_line;
 
@@ -183,9 +185,10 @@ int mw_document_styled(const mw_document *document);
 uint64_t mw_document_hidden(const mw_document *document);
 const char *mw_document_digest(const mw_document *document);
 /* Sequential reading: seek to a one-based line, then take lines in order.
- * text may be NULL; otherwise it needs MW_LINE_BYTES + 1 bytes. */
+ * text and style may be NULL; otherwise each needs MW_LINE_BYTES + 1 bytes.
+ * style[i] holds the MW_STYLE bits of text[i]. */
 int mw_document_seek(mw_document *document, size_t line);
-int mw_document_next(mw_document *document, mw_line *line, char *text);
+int mw_document_next(mw_document *document, mw_line *line, char *text, unsigned char *style);
 cJSON *mw_document_excerpt(mw_document *document, size_t start, size_t count);
 cJSON *mw_document_find(mw_document *document, const char *query, size_t start, size_t count, size_t context, double deadline);
 

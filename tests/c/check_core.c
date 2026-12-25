@@ -103,37 +103,54 @@ static void styles(void) {
     mw_line line; char text[MW_LINE_BYTES + 1];
     assert(mw_document_styled(d) && mw_document_lines(d) == 7);
     assert(mw_document_seek(d, 1));
-    assert(mw_document_next(d, &line, text) && !strcmp(text, "NAME"));
+    assert(mw_document_next(d, &line, text, NULL) && !strcmp(text, "NAME"));
     assert(line.indent == 0 && line.length == 4 && line.styled == 4 && line.offset == 0);
     assert(line.flags == (MW_LINE_BOLD_START | MW_LINE_BOLD_ALL | MW_LINE_STYLED));
-    assert(mw_document_next(d, &line, text) && !strcmp(text, "     -o file, --out  Write to file."));
+    assert(mw_document_next(d, &line, text, NULL) && !strcmp(text, "     -o file, --out  Write to file."));
     assert(line.indent == 5 && line.offset == 5 && line.flags == (MW_LINE_BOLD_START | MW_LINE_STYLED));
     assert(line.styled == strlen("     -o file, --out")); /* The term ends before the description. */
-    assert(mw_document_next(d, &line, text) && !strcmp(text, "     plain -x text"));
+    assert(mw_document_next(d, &line, text, NULL) && !strcmp(text, "     plain -x text"));
     assert(line.flags == MW_LINE_STYLED && line.styled == 0);
-    assert(mw_document_next(d, &line, text) && !*text && line.flags == MW_LINE_BLANK && line.length == 0);
-    assert(mw_document_next(d, &line, text) && !strcmp(text, "   Arg next"));
+    assert(mw_document_next(d, &line, text, NULL) && !*text && line.flags == MW_LINE_BLANK && line.length == 0);
+    assert(mw_document_next(d, &line, text, NULL) && !strcmp(text, "   Arg next"));
     assert(line.flags == (MW_LINE_UNDER_START | MW_LINE_STYLED) && line.indent == 3 && line.styled == 6);
-    assert(mw_document_next(d, &line, text) && !strcmp(text, "o bullet") && line.flags == 0);
-    assert(mw_document_next(d, &line, text) && !strcmp(text, "        caf\xc3\xa9 \xc3\xa9"));
+    assert(mw_document_next(d, &line, text, NULL) && !strcmp(text, "o bullet") && line.flags == 0);
+    assert(mw_document_next(d, &line, text, NULL) && !strcmp(text, "        caf\xc3\xa9 \xc3\xa9"));
     assert(line.indent == 8 && line.flags == MW_LINE_STYLED && line.styled == 0);
-    assert(!mw_document_next(d, &line, text));
+    assert(!mw_document_next(d, &line, text, NULL));
     /* Seeking, skipping text and reading past the end. */
-    assert(mw_document_seek(d, 6) && mw_document_next(d, &line, NULL) && line.length == 8);
-    assert(mw_document_next(d, NULL, text) && !strcmp(text, "        caf\xc3\xa9 \xc3\xa9"));
-    assert(mw_document_seek(d, 8) && !mw_document_next(d, &line, text));
+    assert(mw_document_seek(d, 6) && mw_document_next(d, &line, NULL, NULL) && line.length == 8);
+    assert(mw_document_next(d, NULL, text, NULL) && !strcmp(text, "        caf\xc3\xa9 \xc3\xa9"));
+    assert(mw_document_seek(d, 8) && !mw_document_next(d, &line, text, NULL));
     assert(!mw_document_seek(d, 0));
     cJSON *r = mw_document_excerpt(d, 2, 1); assert(r); cJSON_Delete(r);
-    assert(!mw_document_next(d, &line, text)); /* Other reads end a sequential pass. */
-    assert(mw_document_seek(d, 3) && mw_document_next(d, &line, text) && !strcmp(text, "     plain -x text"));
+    assert(!mw_document_next(d, &line, text, NULL)); /* Other reads end a sequential pass. */
+    assert(mw_document_seek(d, 3) && mw_document_next(d, &line, text, NULL) && !strcmp(text, "     plain -x text"));
+    /* Each byte keeps the style it was printed with, whichever lines were skipped. */
+    unsigned char style[MW_LINE_BYTES + 1];
+    assert(mw_document_seek(d, 2) && mw_document_next(d, &line, text, style));
+    const char *expected = "     BB UUUU  BBBBB"; /* -o file, --out */
+    for (size_t i = 0; i < line.length; i++)
+        assert(style[i] == (i < strlen(expected) && expected[i] == 'B' ? MW_STYLE_BOLD : i < strlen(expected) && expected[i] == 'U' ? MW_STYLE_UNDER : 0));
+    assert(mw_document_seek(d, 7) && mw_document_next(d, NULL, NULL, style));
+    assert(!style[8] && !style[10] && style[11] == MW_STYLE_BOLD && style[12] == MW_STYLE_BOLD && !style[13] && !style[14]);
+    assert(mw_document_seek(d, 1) && mw_document_next(d, NULL, NULL, NULL) && mw_document_next(d, &line, NULL, style) && style[5] == MW_STYLE_BOLD);
+    mw_document_free(d);
+    /* A styled word after plain text does not extend the leading run, and both styles can apply. */
+    const char *mixed = "  -\b-a\ba then b\bbo\bol\bld\bd\n  _\bB\bB_\bo\bot\bth\bh\n";
+    d = document_from(mixed, strlen(mixed));
+    assert(mw_document_seek(d, 1) && mw_document_next(d, &line, text, style) && !strcmp(text, "  -a then bold"));
+    assert(line.styled == 4 && style[2] == MW_STYLE_BOLD && !style[5] && style[10] == MW_STYLE_BOLD);
+    assert(mw_document_next(d, &line, text, style) && !strcmp(text, "  Both"));
+    assert(style[2] == (MW_STYLE_BOLD | MW_STYLE_UNDER) && style[3] == style[2] && style[4] == MW_STYLE_BOLD && line.styled == 6);
     mw_document_free(d);
     /* A plain page reports no style, and over-long lines are marked as split. */
     char wide[5000]; memset(wide, 'y', sizeof(wide)); wide[sizeof(wide) - 1] = '\n';
     d = document_from(wide, sizeof(wide));
     assert(!mw_document_styled(d) && mw_document_lines(d) == 3 && mw_document_seek(d, 1));
-    assert(mw_document_next(d, &line, text) && line.length == MW_LINE_BYTES && !(line.flags & MW_LINE_SPLIT));
-    assert(mw_document_next(d, &line, text) && line.length == MW_LINE_BYTES && (line.flags & MW_LINE_SPLIT));
-    assert(mw_document_next(d, &line, text) && line.length == 903 && (line.flags & MW_LINE_SPLIT) && line.offset == 2 * MW_LINE_BYTES + 2);
+    assert(mw_document_next(d, &line, text, NULL) && line.length == MW_LINE_BYTES && !(line.flags & MW_LINE_SPLIT));
+    assert(mw_document_next(d, &line, text, NULL) && line.length == MW_LINE_BYTES && (line.flags & MW_LINE_SPLIT));
+    assert(mw_document_next(d, &line, text, NULL) && line.length == 903 && (line.flags & MW_LINE_SPLIT) && line.offset == 2 * MW_LINE_BYTES + 2);
     mw_document_free(d);
     puts("line style, indentation and sequential reading checks passed");
 }
@@ -153,7 +170,7 @@ static void hidden(void) {
     mw_document *d = document_from(raw, strlen(raw));
     char text[MW_LINE_BYTES + 1];
     assert(mw_document_hidden(d) == 8 && mw_document_seek(d, 1));
-    assert(mw_document_next(d, NULL, text) && !strcmp(text, "safe text end caf\xc3\xa9"));
+    assert(mw_document_next(d, NULL, text, NULL) && !strcmp(text, "safe text end caf\xc3\xa9"));
     mw_document_free(d);
     char *clean = mw_clean(raw, strlen(raw)); assert(clean && !strcmp(clean, "safe text end caf\xc3\xa9\n")); free(clean);
     char section[17];
