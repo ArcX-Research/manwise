@@ -13,9 +13,12 @@ static void cleanup(void) {
 static const char help[] =
     "Manwise - System manuals for informed agents\n\n"
     "Usage: manwise [serve] [--manpath DIR] [--timeout-ms N]\n"
+    "       manwise call TOOL ['{JSON arguments}'] [--manpath DIR] [--timeout-ms N]\n"
     "       manwise client-config [--manpath DIR] [--timeout-ms N]\n"
     "       manwise --help | --version\n\n"
     "serve          Run the local MCP server over stdio (default).\n"
+    "call           Run one tool and print its result as JSON, for scripts and\n"
+    "               hooks. Exits 0, or 1 when the tool reports an error.\n"
     "client-config  Print connection JSON using this executable's absolute path.\n"
     "--manpath DIR  Search only these installed manual directories; repeat to add.\n"
     "--timeout-ms N Set the whole lookup deadline (100-10000; default 5000).\n"
@@ -40,8 +43,9 @@ static char *executable_path(const char *arg) {
 int main(int argc, char **argv) {
     server.timeout_ms = 5000;
     if (atexit(cleanup)) return 2;
-    int config = argc > 1 && !strcmp(argv[1], "client-config");
-    int begin = argc > 1 && (config || !strcmp(argv[1], "serve")) ? 2 : 1;
+    int config = argc > 1 && !strcmp(argv[1], "client-config"), call = argc > 1 && !strcmp(argv[1], "call");
+    int begin = argc > 1 && (config || call || !strcmp(argv[1], "serve")) ? 2 : 1;
+    const char *positional[2] = {NULL, "{}"}; size_t positionals = 0;
     if (argc == 2 && !strcmp(argv[1], "--help")) { fputs(help, stdout); return 0; }
     if (argc == 2 && !strcmp(argv[1], "--version")) { puts("manwise " MW_VERSION); return 0; }
     mw_buffer path = {.limit = 8192};
@@ -61,9 +65,11 @@ int main(int argc, char **argv) {
             unsigned long n = strtoul(value, &end, 10);
             if (errno || !*value || *end || n < 100 || n > 10000) { mw_buffer_free(&path); mw_fatal("timeout must be 100-10000 milliseconds"); }
             server.timeout_ms = (unsigned)n;
-        } else { mw_buffer_free(&path); fputs(help, stderr); return 2; }
+        } else if (call && positionals < 2 && *argv[i] != '-') positional[positionals++] = argv[i];
+        else { mw_buffer_free(&path); fputs(help, stderr); return 2; }
     }
     server.manpath = path.data;
+    if (call && !positionals) { fputs(help, stderr); return 2; }
     if (config) {
         char *binary = executable_path(argv[0]); if (!binary) mw_fatal("cannot resolve executable path");
         cJSON *root = cJSON_CreateObject(), *servers = cJSON_CreateObject(), *entry = cJSON_CreateObject(), *args = cJSON_CreateArray();
@@ -75,5 +81,5 @@ int main(int argc, char **argv) {
         puts(text); free(text); cJSON_Delete(root); return 0;
     }
     if (access(MW_MAN, X_OK)) mw_fatal("install the system man command before starting Manwise");
-    return mw_serve(&server);
+    return call ? mw_call_once(&server, positional[0], positional[1]) : mw_serve(&server);
 }

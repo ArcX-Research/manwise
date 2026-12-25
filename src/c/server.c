@@ -5,6 +5,7 @@
 #include <signal.h>
 #include <stdio.h>
 #include <stdlib.h>
+#include <string.h>
 #include <unistd.h>
 
 static volatile sig_atomic_t stopped;
@@ -16,11 +17,53 @@ static int flush(mw_server *s) {
     if (s->sent == s->output.size) { s->sent = 0; s->output.size = 0; }
     return 1;
 }
-int mw_serve(mw_server *s) {
+static int signals(void) {
     struct sigaction action = {0}; action.sa_handler = stop_handler; sigemptyset(&action.sa_mask);
-    if (sigaction(SIGTERM, &action, NULL) || sigaction(SIGINT, &action, NULL)) return 2;
-    action.sa_handler = SIG_IGN; if (sigaction(SIGPIPE, &action, NULL)) return 2;
-    action.sa_handler = SIG_DFL; if (sigaction(SIGCHLD, &action, NULL)) return 2;
+    if (sigaction(SIGTERM, &action, NULL) || sigaction(SIGINT, &action, NULL)) return 0;
+    action.sa_handler = SIG_IGN; if (sigaction(SIGPIPE, &action, NULL)) return 0;
+    action.sa_handler = SIG_DFL; return !sigaction(SIGCHLD, &action, NULL);
+}
+/* Run one tool call the way a client would, print its structured result, and
+ * exit 0, or 1 when the tool reports an error. Used from scripts and hooks. */
+int mw_call_once(mw_server *s, const char *tool, const char *arguments) {
+    if (!signals()) return 2;
+    cJSON *parsed = mw_parse(arguments, strlen(arguments));
+    if (!cJSON_IsObject(parsed)) {
+        cJSON_Delete(parsed);
+        fprintf(stderr, "manwise: arguments must be one JSON object of at most %u bytes\n", MW_INPUT);
+        return 2;
+    }
+    cJSON *request = cJSON_CreateObject(), *params = cJSON_CreateObject();
+    mw_str(request, "jsonrpc", "2.0"); mw_str(request, "id", "call"); mw_str(request, "method", "tools/call");
+    mw_str(params, "name", tool); mw_add(params, "arguments", parsed); mw_add(request, "params", params);
+    char *text = cJSON_PrintUnformatted(request); cJSON_Delete(request);
+    if (!text) mw_fatal("out of memory");
+    s->output.limit = MW_QUEUE; s->initialized = s->ready = 1;
+    mw_dispatch(s, text, strlen(text)); free(text);
+    while (!s->output.size && !s->closing && !stopped) {
+        struct pollfd fds[2 * MW_FETCHES];
+        int descriptors[2 * MW_FETCHES];
+        size_t running = mw_engine_descriptors(s, descriptors, 2 * MW_FETCHES);
+        for (size_t i = 0; i < running; i++) fds[i] = (struct pollfd){descriptors[i], POLLIN, 0};
+        if (poll(fds, (nfds_t)running, 20) < 0 && errno != EINTR) break;
+        mw_engine_poll(s);
+    }
+    int status = 2;
+    cJSON *reply = s->output.size ? cJSON_ParseWithLength(s->output.data, s->output.size) : NULL;
+    const cJSON *result = mw_get(reply, "result"), *failure = mw_get(reply, "error");
+    const cJSON *data = mw_get(result, "structuredContent");
+    if (data) {
+        char *printed = cJSON_Print(data);
+        if (!printed) mw_fatal("out of memory");
+        status = puts(printed) == EOF || fflush(stdout) ? 2 : cJSON_IsTrue(mw_get(result, "isError")) ? 1 : 0;
+        free(printed);
+    } else if (failure) fprintf(stderr, "manwise: %s\n", mw_string(mw_get(failure, "message")) ? mw_string(mw_get(failure, "message")) : "request failed");
+    else if (stopped) fprintf(stderr, "manwise: interrupted\n");
+    cJSON_Delete(reply); mw_engine_free(s);
+    return status;
+}
+int mw_serve(mw_server *s) {
+    if (!signals()) return 2;
     int input_flags = fcntl(0, F_GETFL), output_flags = fcntl(1, F_GETFL);
     if (input_flags < 0 || output_flags < 0) return 2;
     if (fcntl(0, F_SETFL, input_flags | O_NONBLOCK) || fcntl(1, F_SETFL, output_flags | O_NONBLOCK)) return 2;
