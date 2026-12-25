@@ -277,9 +277,13 @@ class ManualTests(unittest.TestCase):
     def test_hidden_characters_are_removed_and_counted(self):
         with Session() as s:
             data = s.tool("read_manual", topic="hidden")["structuredContent"]
-            self.assertEqual(data["text"], "visible text end\n")
+            self.assertEqual(data["text"], "visible text end\nno break \ufffd\n")
             self.assertEqual(data["hidden_characters_removed"], 4)
-            self.assertEqual(s.tool("read_manual", topic="test")["structuredContent"]["hidden_characters_removed"], 0)
+            self.assertEqual(data["unknown_characters_replaced"], 1)
+            found = s.tool("find_in_manual", topic="hidden", query="no break")["structuredContent"]
+            self.assertEqual([m["line"] for m in found["matches"]], [2])
+            plain = s.tool("read_manual", topic="test")["structuredContent"]
+            self.assertEqual((plain["hidden_characters_removed"], plain["unknown_characters_replaced"]), (0, 0))
 
     def test_long_lines_remain_readable(self):
         with Session() as s:

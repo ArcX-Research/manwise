@@ -16,7 +16,7 @@ struct mw_document {
     char line[MW_LINE_BYTES], utf8[4], struck[4], digest[65];
     unsigned char style[MW_LINE_BYTES];
     size_t used, pending, expected, lines, struck_size, cursor;
-    uint64_t bytes, hidden;
+    uint64_t bytes, hidden, replaced;
     mw_sha256 hash;
     unsigned escape, struck_style;
     int finished, split, styled, after_strike;
@@ -115,7 +115,10 @@ static int character(mw_document *d, unsigned char c) {
         if (d->pending < d->expected) return 1;
         if (!mw_utf8(d->utf8, d->expected)) return invalid_utf8(d);
         size_t n = d->expected; d->pending = d->expected = 0;
-        if (mw_hidden(mw_codepoint(d->utf8, n))) { d->hidden++; return 1; }
+        int class = mw_char_class(mw_codepoint(d->utf8, n));
+        if (class == MW_CHAR_HIDDEN) { d->hidden++; return 1; }
+        if (class == MW_CHAR_SPACE) return character(d, ' ');
+        if (class == MW_CHAR_PRIVATE) { d->replaced++; return visible(d, "\xef\xbf\xbd", 3); }
         return visible(d, d->utf8, n);
     }
     if (d->escape) {
@@ -164,6 +167,7 @@ size_t mw_document_lines(const mw_document *d) { return d ? d->lines : 0; }
 const char *mw_document_error(const mw_document *d) { return d && d->error ? d->error : "storage_error"; }
 int mw_document_styled(const mw_document *d) { return d && d->styled; }
 uint64_t mw_document_hidden(const mw_document *d) { return d ? d->hidden : 0; }
+uint64_t mw_document_replaced(const mw_document *d) { return d ? d->replaced : 0; }
 const char *mw_document_digest(const mw_document *d) { return d && d->finished ? d->digest : ""; }
 
 static int record_at(mw_document *d, size_t line, mw_line *record) {

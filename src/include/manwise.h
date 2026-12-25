@@ -192,6 +192,12 @@ void mw_sha256_final(mw_sha256 *hash, char hex[65]);
 char *mw_clean(const char *data, size_t size);
 uint32_t mw_codepoint(const char *data, size_t size);
 int mw_hidden(uint32_t codepoint);
+/* What the manual text filter does with a character. */
+#define MW_CHAR_KEEP 0
+#define MW_CHAR_HIDDEN 1  /* Invisible: removed. */
+#define MW_CHAR_SPACE 2   /* A space of another width, or a line separator: becomes a space. */
+#define MW_CHAR_PRIVATE 3 /* Private-use, or not a character: becomes U+FFFD. */
+int mw_char_class(uint32_t codepoint);
 int mw_topic(const char *topic);
 int mw_section(const char *section);
 int mw_source_section(const char *path, size_t length, char section[17]);
@@ -213,6 +219,7 @@ size_t mw_document_lines(const mw_document *document);
 const char *mw_document_error(const mw_document *document);
 int mw_document_styled(const mw_document *document);
 uint64_t mw_document_hidden(const mw_document *document);
+uint64_t mw_document_replaced(const mw_document *document);
 const char *mw_document_digest(const mw_document *document);
 /* Sequential reading: seek to a one-based line, then take lines in order.
  * text and style may be NULL; otherwise each needs MW_LINE_BYTES + 1 bytes.

@@ -139,6 +139,7 @@ void mw_describe(cJSON *data, const mw_request *r, const mw_page *page, int cach
     mw_add(data, "other_sections", others);
     mw_str(data, "text_sha256", mw_document_digest(page->document));
     mw_num(data, "hidden_characters_removed", (double)mw_document_hidden(page->document));
+    mw_num(data, "unknown_characters_replaced", (double)mw_document_replaced(page->document));
     mw_add(data, "cache_hit", cJSON_CreateBool(cached));
     mw_num(data, "cache_age_ms", cached ? mw_now() - page->created : 0);
 }

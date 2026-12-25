@@ -68,6 +68,21 @@ int mw_hidden(uint32_t c) {
     return 0;
 }
 
+/* Two more kinds of character are rewritten, not removed. Spaces of unusual
+ * width, the blank braille pattern and the line and paragraph separators look
+ * like a space or a line break and would keep a phrase from being found, so
+ * each becomes one space. A private-use character means whatever the reader's
+ * font says and a noncharacter means nothing: each becomes U+FFFD, so the
+ * reader sees that something was there. */
+int mw_char_class(uint32_t c) {
+    if (mw_hidden(c)) return MW_CHAR_HIDDEN;
+    if (c == 0xa0 || (c >= 0x2000 && c <= 0x200a) || c == 0x2028 || c == 0x2029 || c == 0x202f || c == 0x205f || c == 0x2800)
+        return MW_CHAR_SPACE;
+    if ((c >= 0xe000 && c <= 0xf8ff) || c >= 0xf0000 || (c >= 0xfdd0 && c <= 0xfdef) || (c & 0xfffeU) == 0xfffeU)
+        return MW_CHAR_PRIVATE;
+    return MW_CHAR_KEEP;
+}
+
 static int clean_append(mw_buffer *b, size_t *column, const char *text, size_t size) {
     if (size > 2048 - *column) {
         if (!mw_append(b, "\n", 1)) return 0;
@@ -125,8 +140,11 @@ char *mw_clean(const char *data, size_t size) {
             if (!clean_append(&b, &column, "?", 1)) goto limit;
             continue;
         }
-        if (bytes > 1 && mw_hidden(mw_codepoint(data + i - 1, bytes))) { i += bytes - 1; continue; }
-        if (!clean_append(&b, &column, data + i - 1, bytes)) goto limit;
+        int class = bytes > 1 ? mw_char_class(mw_codepoint(data + i - 1, bytes)) : MW_CHAR_KEEP;
+        if (class == MW_CHAR_HIDDEN) { i += bytes - 1; continue; }
+        if (class == MW_CHAR_SPACE ? !clean_append(&b, &column, " ", 1)
+            : class == MW_CHAR_PRIVATE ? !clean_append(&b, &column, "\xef\xbf\xbd", 3)
+            : !clean_append(&b, &column, data + i - 1, bytes)) goto limit;
         i += bytes - 1;
     }
     if (!b.data) return mw_copy("");

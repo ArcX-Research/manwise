@@ -153,8 +153,10 @@ int main(int argc, char **argv) {
         puts("Only standard descriptors are open."); return 0;
     }
     if (!strcmp(topic, "hidden")) {
-        /* Zero-width space, a bidi override, a tag character and a variation selector. */
-        fputs("vis\xe2\x80\x8bible \xe2\x80\xaetext\xf3\xa0\x81\x81 end\xef\xb8\x8f\n", stdout); return 0;
+        /* Zero-width space, a bidi override, a tag character and a variation
+         * selector; then a no-break space and a private-use character. */
+        fputs("vis\xe2\x80\x8bible \xe2\x80\xaetext\xf3\xa0\x81\x81 end\xef\xb8\x8f\n", stdout);
+        fputs("no\xc2\xa0" "break \xef\xa3\xbf\n", stdout); return 0;
     }
     if (!strcmp(topic, "long")) { for (size_t i = 0; i < 50000; i++) putchar('x'); return 0; }
     if (!strcmp(topic, "cached") && root) {

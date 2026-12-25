@@ -173,6 +173,25 @@ static void hidden(void) {
     assert(mw_document_next(d, NULL, text, NULL) && !strcmp(text, "safe text end caf\xc3\xa9"));
     mw_document_free(d);
     char *clean = mw_clean(raw, strlen(raw)); assert(clean && !strcmp(clean, "safe text end caf\xc3\xa9\n")); free(clean);
+    const uint32_t spaces[] = {0xa0, 0x2000, 0x2003, 0x200a, 0x2028, 0x2029, 0x202f, 0x205f, 0x2800};
+    const uint32_t private[] = {0xe000, 0xf8ff, 0xfdd0, 0xfdef, 0xfffe, 0xffff, 0x1fffe, 0xf0000, 0xffffd, 0x100000, 0x10ffff};
+    const uint32_t plain[] = {0x20, 0x41, 0xe9, 0x1680, 0x2010, 0x2192, 0x27ff, 0x2801, 0x3000, 0xd7ff, 0xf900, 0xfdcf, 0xfdf0, 0xfffd, 0x1f600, 0xe1000, 0xefffd};
+    for (size_t i = 0; i < sizeof(spaces) / sizeof(spaces[0]); i++) assert(mw_char_class(spaces[i]) == MW_CHAR_SPACE);
+    for (size_t i = 0; i < sizeof(private) / sizeof(private[0]); i++) assert(mw_char_class(private[i]) == MW_CHAR_PRIVATE);
+    for (size_t i = 0; i < sizeof(plain) / sizeof(plain[0]); i++) assert(mw_char_class(plain[i]) == MW_CHAR_KEEP);
+    for (size_t i = 0; i < sizeof(removed) / sizeof(removed[0]); i++) assert(mw_char_class(removed[i]) == MW_CHAR_HIDDEN);
+    /* A no-break space, a private-use character, a line separator, a blank
+     * braille pattern and a noncharacter; then an underlined no-break space. */
+    raw = "git\xc2\xa0" "commit \xef\xa3\xbf" "one\xe2\x80\xa8two\xe2\xa0\x80\xf4\x8f\xbf\xbf _\b\xc2\xa0x\n";
+    d = document_from(raw, strlen(raw));
+    unsigned char style[MW_LINE_BYTES + 1];
+    assert(mw_document_hidden(d) == 0 && mw_document_replaced(d) == 2 && mw_document_seek(d, 1));
+    assert(mw_document_next(d, NULL, text, style) && !strcmp(text, "git commit \xef\xbf\xbd" "one two \xef\xbf\xbd  x"));
+    assert(style[3] == 0 && style[strlen(text) - 2] == MW_STYLE_UNDER);
+    cJSON *phrase = mw_document_find(d, "git commit", 1, 20, 0, mw_now() + 5000);
+    assert(phrase && cJSON_GetArraySize(cJSON_GetObjectItem(phrase, "matches")) == 1);
+    cJSON_Delete(phrase); mw_document_free(d);
+    clean = mw_clean(raw, strlen(raw)); assert(clean && !strcmp(clean, "git commit \xef\xbf\xbd" "one two \xef\xbf\xbd  x\n")); free(clean);
     char section[17];
     const char *path = "/usr/share/man/man3/SSL_read.3ssl.gz";
     assert(mw_source_section(path, strlen(path), section) && !strcmp(section, "3ssl"));
