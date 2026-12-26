@@ -97,14 +97,18 @@ class SourceTests(unittest.TestCase):
         stub = self.page("man3/wise.3type.gz", gzip.compress(b".so man7/types.7\n"))
         link = stub.with_name("reference.3type.gz")
         link.symlink_to("../man7/types.7.gz")
-        for entry, topic in ((stub, "wise"), (link, "reference")):
+        same = self.page("man3/types.3type.gz", stub.read_bytes())
+        other = self.page("man3type/alternate.3type.gz", stub.read_bytes())
+        # man-db prefers the full directory when both contain this subsection.
+        self.page("man3/alternate.3type.gz", stub.read_bytes())
+        for entry, topic in ((stub, "wise"), (link, "reference"), (same, "types"), (other, "alternate")):
             result = read(self.root, "--source-trust", "user", topic=topic, section="3type")
             self.assertFalse(result["isError"], result)
             page = result["structuredContent"]
             self.assertIn("alias target", page["text"])
             self.assertEqual((page["section"], page["source"]), ("3type", str(entry)))
             self.assertEqual(page["source_sha256"], digest(entry.read_bytes()))
-            if entry == stub:
+            if entry != link:
                 self.assertEqual(page["source_includes"], [{"source": str(target), "sha256": digest(target.read_bytes())}])
             else:
                 self.assertEqual(page["source_real"], str(target))

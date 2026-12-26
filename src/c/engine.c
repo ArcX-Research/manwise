@@ -263,7 +263,7 @@ static char *candidates(const mw_fetch *f, const char *out, size_t size) {
      * original entry in the same manual tree. A missing entry must never
      * turn a successful base-page lookup into a subsection match. */
     const char *section = f->want.section;
-    if (section[1] && !f->subsection_fallback && redirected(out, f->want.topic)) {
+    if (section[1] && !f->subsection_fallback) {
         static const char *const suffixes[] = {"", ".gz", ".bz2", ".xz", ".zst", ".Z", ".lzma", ".lz"};
         mw_buffer list = {.limit = MW_SOURCE};
         if (!mw_append(&list, out, size)) return mw_copy(out);
@@ -272,13 +272,18 @@ static char *candidates(const mw_fetch *f, const char *out, size_t size) {
             char reported[17];
             if (root && n <= MW_PATH && mw_source_section(p, n, reported) && strcmp(reported, section)) {
                 char path[MW_PATH + 1];
-                int dir = !strcmp(section, "tcl") ? 3 : 1;
-                for (size_t i = 0; i < sizeof(suffixes) / sizeof(*suffixes); i++) {
-                    int length = snprintf(path, sizeof(path), "%.*s%sman%.*s/%s.%s%s", (int)root, p,
-                                          root == 1 ? "" : "/", dir, section, f->want.topic, section, suffixes[i]);
-                    if (length <= 0 || (size_t)length >= sizeof(path) || (size_t)length + 1 > MW_SOURCE - list.size) break;
-                    if (list.data[list.size - 1] != '\n') mw_append(&list, "\n", 1);
-                    mw_append(&list, path, (size_t)length);
+                /* An alias may keep the topic while changing the section.
+                 * Numeric subsections can live in man3 or in man3type. */
+                int numeric = *section >= '0' && *section <= '9';
+                for (int variant = numeric; variant >= 0; variant--) {
+                    int dir = variant || !strcmp(section, "tcl") ? (int)strlen(section) : 1;
+                    for (size_t i = 0; i < sizeof(suffixes) / sizeof(*suffixes); i++) {
+                        int length = snprintf(path, sizeof(path), "%.*s%sman%.*s/%s.%s%s", (int)root, p,
+                                              root == 1 ? "" : "/", dir, section, f->want.topic, section, suffixes[i]);
+                        if (length <= 0 || (size_t)length >= sizeof(path) || (size_t)length + 1 > MW_SOURCE - list.size) break;
+                        if (list.data[list.size - 1] != '\n') mw_append(&list, "\n", 1);
+                        mw_append(&list, path, (size_t)length);
+                    }
                 }
             }
             p += n;
