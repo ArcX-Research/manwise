@@ -115,7 +115,7 @@ done
 endef
 FUZZ_CC ?= $(eval FUZZ_CC := $(shell $(FUZZ_PROBE)))$(FUZZ_CC)
 
-.PHONY: all test sanitize install clean boundscope test-sdk hardening-flags check-hardening fuzz analyze
+.PHONY: all test sanitize install package clean boundscope test-sdk hardening-flags check-hardening fuzz analyze
 all: $(BUILD)/manwise
 
 $(BUILD):
@@ -209,8 +209,12 @@ boundscope:
 test-sdk: $(BUILD)/manwise
 	$(PYTHON) tests/python/test_sdk.py "$(BUILD)/manwise"
 
-install: $(BUILD)/manwise
-	install -d "$(DESTDIR)$(PREFIX)/bin"
+package: $(BUILD)/manwise
+	$(PYTHON) scripts/python/package.py --binary "$(BUILD)/manwise" --output dist
+
+install: $(BUILD)/manwise man/manwise.1
+	install -d "$(DESTDIR)$(PREFIX)/bin" "$(DESTDIR)$(PREFIX)/share/man/man1"
+	install -m 644 man/manwise.1 "$(DESTDIR)$(PREFIX)/share/man/man1/manwise.1"
 	install -m 755 "$(BUILD)/manwise" "$(DESTDIR)$(PREFIX)/bin/manwise"
 
 clean:

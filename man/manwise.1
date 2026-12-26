@@ -1,0 +1,88 @@
+.TH MANWISE 1 "December 2026" "Manwise 0.2.0" "User Commands"
+.SH NAME
+manwise \- check command options and read installed system manuals
+.SH SYNOPSIS
+.B manwise
+.RB [ serve ]
+.RI [ options ]
+.br
+.B manwise call
+.I tool
+.RI [ json ]
+.RI [ options ]
+.br
+.B manwise client-config
+.RB [ \-\-ssh
+.IR host ]
+.RI [ options ]
+.br
+.B manwise doctor
+.RI [ options ]
+.br
+.B manwise hook \-\-client
+.I name
+.RI [ options ]
+.br
+.B manwise audit-verify
+.I file
+.SH DESCRIPTION
+Manwise gives an AI agent read access to the manuals installed on the
+server host. The default mode speaks MCP over standard input and output.
+.B call
+prints one tool reply as JSON.
+Use
+.BR search_manuals ,
+.BR outline_manual ,
+.BR lookup_options ,
+.BR read_manual ,
+.BR find_in_manual
+or
+.BR check_command .
+The last compares a proposed command line with manual entries without
+executing it. A missing entry cannot establish that the program rejects
+the option.
+.SH OPTIONS
+.TP
+.BI \-\-manpath " directory"
+Use only this absolute manual directory. Repeat for more directories.
+.TP
+.BI \-\-source\-trust " level"
+Accept system, user or any sources. The default is any.
+The label describes ownership and mode bits along a path.
+.TP
+.BI \-\-sandbox " mode"
+Try available restrictions (auto), insist on full confinement of the loader
+and formatter and at least write restrictions on the resolver (require),
+or disable confinement (off).
+Use doctor to see what this host supports.
+.TP
+.BI \-\-timeout\-ms " milliseconds"
+Set a whole call deadline from 100 to 10000. The default is 5000.
+.TP
+.BI \-\-audit\-log " file"
+Append call records to an absolute path. Keep the final digest separately.
+Use audit-verify to inspect the chain.
+.TP
+.BI \-\-ssh " host"
+Generate client settings for a trusted SSH destination running manwise.
+.TP
+.BI \-\-client " name"
+For hook, read one failure event on standard input and print advisory
+feedback when an option is missing. Clients are claude-code, codex and gemini.
+.TP
+.B \-\-version
+Print the version.
+.TP
+.B \-\-help
+Print command usage.
+.SH EXAMPLES
+.nf
+manwise call lookup_options '{"topic":"curl","names":["\-\-max\-time"]}'
+manwise call check_command '{"command":"curl \-\-max\-time 10"}'
+manwise doctor \-\-sandbox require
+.fi
+.SH EXIT STATUS
+A single call exits 0 for a tool answer, 1 for a tool error, and 2 for
+misuse or startup failure. A hook gives no permission decisions.
+.SH SEE ALSO
+.BR man (1)
