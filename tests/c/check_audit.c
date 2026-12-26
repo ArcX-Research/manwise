@@ -25,6 +25,7 @@
 #define NOT_ANNOUNCED "the call was not announced to it; a tool call was refused"
 #define CHANGED "the next line's prev is not this line's digest"
 #define REMOVED "records were removed from the file or changed"
+#define NOT_VALID "the line is not a valid record"
 
 /* A result as a tool builds it: the manual's text, and where it came from. */
 static const char served[] = "{\"text\":\"MANUAL TEXT\",\"start_line\":1,\"status\":\"ok\",\"os\":\"Any\",\"topic\":\"demo\",\"section\":\"1\","
@@ -530,14 +531,14 @@ static void damage(void) {
     memcpy(copy, base, size + 1); spot = strstr(copy, "\"seq\":3"); assert(spot); spot[6] = '8';
     damaged(copy, size, 3, "seq is not the line number");
     memcpy(copy, base, size + 1); spot = strstr(copy, "\"seq\":3"); assert(spot); spot[-1] = '[';
-    damaged(copy, size, 3, "the line is not a valid record");
+    damaged(copy, size, 3, NOT_VALID);
     /* Lines removed, reordered, repeated or inserted. */
     used = arrange(copy, base, size, (size_t[]){1, 2, 4, 5, 6}, 5); damaged(copy, used, 3, "seq is not the line number");
     used = arrange(copy, base, size, (size_t[]){2, 3, 4, 5, 6}, 5); damaged(copy, used, 1, "seq is not the line number");
     used = arrange(copy, base, size, (size_t[]){1, 3, 2, 4, 5, 6}, 6); damaged(copy, used, 2, "seq is not the line number");
     used = arrange(copy, base, size, (size_t[]){1, 2, 2, 3, 4, 5, 6}, 7); damaged(copy, used, 3, "seq is not the line number");
     used = arrange(copy, base, size, (size_t[]){1, 2}, 2); copy[used++] = '\n';
-    used += arrange(copy + used, base, size, (size_t[]){3, 4, 5, 6}, 4); damaged(copy, used, 3, "the line is not a valid record");
+    used += arrange(copy + used, base, size, (size_t[]){3, 4, 5, 6}, 4); damaged(copy, used, 3, NOT_VALID);
     /* The file cut inside a line, or only short of its last newline. */
     assert(line_at(base, size, 6, &length));
     damaged(base, size - length / 2, 6, "the file ends before the line's newline");
@@ -549,12 +550,12 @@ static void damage(void) {
         used = arrange(copy, base, size, (size_t[]){1, 2}, 2);
         memset(copy + used, 'x', fills[i]); used += fills[i]; copy[used++] = '\n';
         used += arrange(copy + used, base, size, (size_t[]){3}, 1);
-        damaged(copy, used, 3, i ? "the line is longer than a record" : "the line is not a valid record");
+        damaged(copy, used, 3, i ? "the line is longer than a record" : NOT_VALID);
     }
-    /* Line endings rewritten: each line still parses, but is no longer the bytes that were chained. */
+    /* Line endings rewritten: no line ends with its closing brace any more. */
     used = 0;
     for (size_t i = 0; i < size; i++) { if (base[i] == '\n') copy[used++] = '\r'; copy[used++] = base[i]; }
-    damaged(copy, used, 1, CHANGED);
+    damaged(copy, used, 1, NOT_VALID);
     /* Lines that are not records. */
     const char *const first[] = {
         "[]", "{}", "7", "", " ", "{\"seq\":1}", "{\"seq\":1,\"time\":\"" STAMP "\"}",
@@ -581,15 +582,25 @@ static void damage(void) {
         "{\"seq\":1,\"time\":\"" STAMP "\",\"prev\":\"" MW_AUDIT_FIRST "\"", NULL};
     for (size_t i = 0; first[i]; i++) {
         used = (size_t)snprintf(copy, sizeof(copy), "%s\n", first[i]);
-        damaged(copy, used, 1, "the line is not a valid record");
+        damaged(copy, used, 1, NOT_VALID);
     }
     used = (size_t)snprintf(copy, sizeof(copy), "{\"seq\":1,\"time\":\"" STAMP "\",\"prev\":\"" MW_AUDIT_FIRST "\"}\n");
     put_file(copy, used); assert(mw_audit_check(path, &report) == 0 && report.records == 1);
-    copy[20] = '\0'; damaged(copy, used, 1, "the line is not a valid record"); /* A NUL byte. */
+    copy[20] = '\0'; damaged(copy, used, 1, NOT_VALID); /* A NUL byte. */
     used = (size_t)snprintf(copy, sizeof(copy), "{\"seq\":2,\"time\":\"" STAMP "\",\"prev\":\"" MW_AUDIT_FIRST "\"}\n");
     damaged(copy, used, 1, "seq is not the line number");
-    used = (size_t)snprintf(copy, sizeof(copy), " {\"prev\":\"" MW_AUDIT_FIRST "\", \"time\":\"" STAMP "\", \"seq\":1} \n");
+    used = (size_t)snprintf(copy, sizeof(copy), "{ \"prev\":\"" MW_AUDIT_FIRST "\", \"time\":\"" STAMP "\", \"seq\":1 }\n");
     put_file(copy, used); assert(mw_audit_check(path, &report) == 0 && report.records == 1); /* Spacing and member order are free. */
+    /* Nothing may surround the object, though: not white space, and not a byte-order mark. */
+    const char *const ahead[] = {" ", "", "\t", "", "\xef\xbb\xbf"}, *const behind[] = {"", " ", "", "\r", ""};
+    for (size_t i = 0; i < sizeof(ahead) / sizeof(ahead[0]); i++) {
+        used = (size_t)snprintf(copy, sizeof(copy), "%s{\"seq\":1,\"time\":\"" STAMP "\",\"prev\":\"" MW_AUDIT_FIRST "\"}%s\n", ahead[i], behind[i]);
+        damaged(copy, used, 1, NOT_VALID);
+    }
+    memcpy(copy, base, size); assert(line_at(base, size, 3, &length));
+    used = (size_t)(line_at(base, size, 3, &length) - base);
+    memmove(copy + used + 1, copy + used, size - used); copy[used] = ' ';
+    damaged(copy, size + 1, 3, NOT_VALID);
 
     /* What the chain alone cannot show. No line follows the last one, so an edit to it is
      * not seen. Whole lines cut from the end leave a shorter chain that is intact, and a file
@@ -637,6 +648,10 @@ static void tails(void) {
         {"{\"seq\":\"4\",\"time\":\"" STAMP "\",\"prev\":\"" HEX_A "\"}\n", 0, NOT_A_RECORD},
         {"{\"seq\":4,\"time\":\"today\",\"prev\":\"" HEX_A "\"}\n", 0, NOT_A_RECORD},
         {"{\"seq\":4,\"time\":\"" STAMP "\",\"prev\":\"" HEX_A "\"}\n\n", 0, NOT_A_RECORD},
+        {" {\"seq\":4,\"time\":\"" STAMP "\",\"prev\":\"" HEX_A "\"}\n", 0, NOT_A_RECORD},
+        {"{\"seq\":4,\"time\":\"" STAMP "\",\"prev\":\"" HEX_A "\"} \n", 0, NOT_A_RECORD},
+        {"{\"seq\":4,\"time\":\"" STAMP "\",\"prev\":\"" HEX_A "\"}\r\n", 0, NOT_A_RECORD},
+        {"\xef\xbb\xbf{\"seq\":4,\"time\":\"" STAMP "\",\"prev\":\"" HEX_A "\"}\n", 0, NOT_A_RECORD},
         {"{\"seq\":4,\"time\":\"" STAMP "\",\"prev\":\"" HEX_A "\"}\n{\"seq\":5,", 0, INCOMPLETE},
     };
     for (size_t i = 0; i < sizeof(broken) / sizeof(broken[0]); i++) {

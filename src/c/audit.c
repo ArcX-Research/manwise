@@ -71,7 +71,8 @@ static int time_shaped(const char *text) {
 }
 /* A record is one strict JSON object with a seq, a time and a prev. */
 static int record_fields(const char *line, size_t size, uint64_t *seq, char prev[65]) {
-    cJSON *record = mw_parse(line, size);
+    /* Nothing may surround the object: the parser alone lets white space and a byte-order mark pass. */
+    cJSON *record = size && line[0] == '{' && line[size - 1] == '}' ? mw_parse(line, size) : NULL;
     const char *stamp = mw_string(mw_get(record, "time")), *before = mw_string(mw_get(record, "prev"));
     long long number = 0;
     int valid = cJSON_IsObject(record) && mw_integer(mw_get(record, "seq"), 1, (long long)MW_MAX_LINE, &number) &&
