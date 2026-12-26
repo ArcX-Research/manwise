@@ -36,8 +36,9 @@ PACKED = {
 }
 
 # Replaces the manual while lookups run: in turn the entry, or the section directory itself.
+# Each state lasts a few milliseconds, so that a lookup meets several and still sometimes one alone.
 FLIP = r"""
-import os, sys
+import os, sys, time
 root, mode = sys.argv[1], sys.argv[2]
 staged, turn = os.path.join(root, "staging", "next"), 0
 while not os.path.exists(os.path.join(root, "stop")):
@@ -50,6 +51,7 @@ while not os.path.exists(os.path.join(root, "stop")):
     else:
         os.symlink("real1" if turn % 2 else "decoy", staged)
     os.replace(staged, os.path.join(root, "man1", "wise.1") if mode == "entry" else os.path.join(root, "man1"))
+    time.sleep(0.003)
 """
 
 
