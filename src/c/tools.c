@@ -4,7 +4,7 @@
 #include <sys/utsname.h>
 
 /* The tool registry, and the schema and argument helpers tools share. */
-static const mw_tool *const registry[] = {&mw_search_tool, &mw_read_tool, &mw_find_tool};
+static const mw_tool *const registry[] = {&mw_search_tool, &mw_read_tool, &mw_find_tool, &mw_outline_tool, &mw_lookup_tool};
 #define TOOLS (sizeof(registry) / sizeof(registry[0]))
 
 const mw_tool *mw_tool_named(const char *name) {
@@ -106,6 +106,26 @@ int mw_arg_flag(mw_server *s, mw_call *c, const cJSON *args, const char *key, in
     if (!value) return 1;
     if (!cJSON_IsBool(value)) return invalid(s, c, key, "must be true or false.");
     *out = cJSON_IsTrue(value); return 1;
+}
+/* An optional array of 1 to max strings, each 1 to bytes bytes of text on one
+ * line. The strings stay owned by the arguments; *count is 0 when it is absent. */
+int mw_arg_strings(mw_server *s, mw_call *c, const cJSON *args, const char *key, size_t max, size_t bytes, const char **out, size_t *count) {
+    const cJSON *value = mw_get(args, key);
+    char problem[160];
+    *count = 0;
+    if (!value) return 1;
+    snprintf(problem, sizeof(problem), "must be an array of 1 to %llu strings, each 1 to %llu bytes of UTF-8 text without control characters.",
+             (unsigned long long)max, (unsigned long long)bytes);
+    for (const cJSON *v = cJSON_IsArray(value) ? value->child : NULL; v; v = v->next) {
+        const unsigned char *text = (const unsigned char *)mw_string(v);
+        size_t n = text ? strlen((const char *)text) : 0;
+        int valid = n && n <= bytes && *count < max && mw_utf8((const char *)text, n);
+        for (size_t i = 0; valid && i < n; i++)
+            if (text[i] < 32 || text[i] == 127 || (text[i] == 0xc2 && text[i + 1] < 0xa0)) valid = 0;
+        if (!valid) return invalid(s, c, key, problem);
+        out[(*count)++] = (const char *)text;
+    }
+    return *count ? 1 : invalid(s, c, key, problem);
 }
 
 /* Where a result came from, so the reader can judge whether it applies. */

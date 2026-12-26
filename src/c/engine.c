@@ -1,5 +1,6 @@
 #include "manwise.h"
 #include "audit.h"
+#include "structure.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -13,6 +14,7 @@
  * cache may replace any page between steps. */
 
 static void page_free(mw_page *p) {
+    mw_structure_free(p->structure);
     mw_document_free(p->document); mw_source_free(&p->source); free(p->sources); memset(p, 0, sizeof(*p));
 }
 static int same_page(const mw_page *p, const mw_want *w) {

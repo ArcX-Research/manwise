@@ -1,0 +1,102 @@
+FETCHIT(1)                       Fetchit Manual                       FETCHIT(1)
+
+\fBNAME\fR
+       fetchit - transfer files from a server
+
+\fBSYNOPSIS\fR
+       \fBfetchit\fR [\fB-sv\fR] [\fB-o\fR \fIfile\fR] [\fB--color\fR[=\fIwhen\fR]] [\fB-r\fR \fIcount\fR] \fIurl\fR ...
+       \fBfetchit\fR \fIcommand\fR [\fIargument\fR ...]
+
+\fBDESCRIPTION\fR
+       \fBfetchit\fR asks a server for each \fIurl\fR and writes what it sends. Options
+       may stand in any order. An existing file is replaced unless \fB--no-\fR
+       \fBclobber\fR is set in the configuration file; the short form \fB-n\fR that
+       older versions accepted is gone.
+
+\fBOPTIONS\fR
+       \fB-m\fR, \fB--max-time\fR <\fIseconds\fR>
+              Give up when the whole transfer has taken this many seconds.
+              A fraction such as 2.5 is allowed.
+
+              The limit covers every retry. To bound only the time it takes to
+              reach the server, see \fB--connect-timeout\fR in the configuration file.
+
+       \fB-o\fR \fIfile\fR, \fB--output\fR=\fIfile\fR
+              Write to \fIfile\fR instead of standard output. The text "\fB-\fR" names
+              standard output, and a back\\slash in \fIfile\fR is kept as it is.
+
+       \fB-r\fR     Try again when a transfer fails.
+
+       \fB--color\fR[=\fIwhen\fR]
+              Colour the progress line. \fIwhen\fR is one of:
+
+              \fBalways\fR
+                     Colour it wherever it is written.
+
+              \fBnever\fR  Leave it plain.
+
+              \fB-x\fR     The same as \fBnever\fR, kept for old scripts.
+
+       \fB-s\fR, \fB--silent\fR
+              Print no progress line.
+
+       \fB--[no-]verify\fR
+              Check the name in the certificate that the server presents. This
+              is the default.
+
+       \fB-I\fR\fIdirectory\fR
+              Look for certificates in \fIdirectory\fR.
+
+       \fB-p\fR \fIport\fR
+
+       \fB--port\fR=\fIport\fR
+              Connect to \fIport\fR and not to the port that the scheme implies.
+
+       \fB-\fR\fInumber\fR
+              Keep \fInumber\fR partial files from earlier attempts.
+
+       \fB-v\fR     Print each request as it is sent.
+
+       \fB--trace\fR \fIfile\fR
+       \fB--trace-time\fR
+
+   \fBProxy options\fR
+       \fB--proxy\fR <\fIhost\fR[:\fIport\fR]>
+              Send every request through this proxy.
+
+       \fB--proxy-user\fR <\fIname\fR>
+       \fB--proxy-password\fR <\fIsecret\fR>
+              What to sign in to the proxy with.
+
+\fBCOMMANDS\fR
+       \fBget\fR [\fB-fq\fR] \fIurl\fR
+              Fetch one \fIurl\fR and print where it was stored.
+
+       \fBremove\fR, \fBrm\fR \fIurl\fR
+              Forget what was stored for \fIurl\fR.
+
+       \fBstatus\fR
+              Print the transfers that are running.
+
+\fBENVIRONMENT\fR
+       \fBFETCHIT_HOME\fR
+              Where the configuration file and partial files are kept.
+
+       \fBNO_COLOR\fR
+              When set, the progress line is never coloured.
+
+\fBEXIT STATUS\fR
+       \fB0\fR      Every transfer succeeded.
+
+       \fB1\fR      A transfer failed.
+
+\fBEXAMPLES\fR
+       Fetch a page without a progress line, following redirects as the old
+       \fB-L\fR option did:
+
+              fetchit -s -L https://example.org/
+
+\fBSEE ALSO\fR
+       \fBlistit\fR(1)
+
+Fetchit 1.0                        2026-12-25                         FETCHIT(1)

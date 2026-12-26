@@ -35,7 +35,7 @@ static const char help[] =
     "               served, to this file (absolute path). A call that cannot be\n"
     "               recorded is refused.\n"
     "Manuals are streamed to temporary storage without a whole-page byte limit.\n\n"
-    "Tools: search_manuals, read_manual, find_in_manual.\n"
+    "Tools: search_manuals, read_manual, find_in_manual, outline_manual, lookup_options.\n"
     "Requires macOS or Linux with /usr/bin/man. No documented command is executed.\n";
 
 static char *executable_path(const char *arg) {
