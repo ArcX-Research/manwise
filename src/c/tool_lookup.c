@@ -169,8 +169,48 @@ static cJSON *mention(reply *r, size_t line, int example, size_t *share) {
     *share -= cost;
     return entry;
 }
+/* One of the places found for a part, within the room it is given; *room is
+ * reduced by what the entry takes. */
+static cJSON *place(reply *r, const mw_word_part *part, size_t i, size_t *room) {
+    return part->found == MW_FOUND_DEFINED ? definition(r, part, part->hits[i], room) :
+        part->found == MW_FOUND_LISTED ? listing(r, part->hits[i], room) : mention(r, part->hits[i], part->example[i], room);
+}
+/* A word shows up to SHOWN places for one option, or one for each letter of a
+ * cluster. Place k of a word is place *i of the part returned. */
+static size_t places(const mw_word *word) {
+    if (word->count != 1) return word->count;
+    return word->parts[0].count < SHOWN ? word->parts[0].count : SHOWN;
+}
+static const mw_word_part *placed(const mw_word *word, size_t k, size_t *i) {
+    *i = word->count == 1 ? k : 0;
+    return &word->parts[word->count == 1 ? 0 : k];
+}
+/* What each place of a word takes when it is given whole. */
+static void measure(reply *r, const mw_word *word, size_t need[MW_WORD_PARTS]) {
+    reply probe = *r;
+    for (size_t k = 0, count = places(word); k < count; k++) {
+        size_t i, room = MW_EXCERPT;
+        const mw_word_part *part = placed(word, k, &i);
+        if (i < part->count) cJSON_Delete(place(&probe, part, i, &room));
+        need[k] = MW_EXCERPT - room;
+    }
+    if (probe.failed) r->failed = 1;
+}
+/* Share out the room that is left: the smallest needs are met in full and
+ * the others get equal parts of the rest, whatever order they come in. */
+static void share_out(const size_t *need, size_t *room, size_t count, size_t left) {
+    _Static_assert(NAMES <= MW_WORD_PARTS, "one size serves the names of a call and the places of a name");
+    unsigned char settled[MW_WORD_PARTS] = {0};
+    for (size_t done = 0; done < count; done++) {
+        size_t least = count;
+        for (size_t i = 0; i < count; i++) if (!settled[i] && (least == count || need[i] < need[least])) least = i;
+        size_t each = left / (count - done);
+        room[least] = need[least] < each ? need[least] : each;
+        left -= room[least]; settled[least] = 1;
+    }
+}
 /* What the manual holds for one option of a word, strongest evidence first. */
-static void fill(reply *r, cJSON *into, const mw_word_part *part, const char *word, size_t shown, size_t *share) {
+static void fill(reply *r, cJSON *into, const mw_word_part *part, const char *word, size_t shown, const size_t *rooms) {
     static const char *const lists[] = {"suggestions", "mentions", "listings", "definitions"};
     static const char *const more[] = {NULL, "more_mentions", "more_listings", "more_definitions"};
     cJSON *list = cJSON_CreateArray();
@@ -179,10 +219,8 @@ static void fill(reply *r, cJSON *into, const mw_word_part *part, const char *wo
     if (part->has_value) mw_str(into, "value", word + part->value_offset);
     if (*part->candidate) mw_str(into, "candidate", part->candidate);
     for (size_t i = 0; i < count; i++) {
-        size_t each = *share / (count - i), left = each;
-        cJSON *entry = part->found == MW_FOUND_DEFINED ? definition(r, part, part->hits[i], &left) :
-            part->found == MW_FOUND_LISTED ? listing(r, part->hits[i], &left) : mention(r, part->hits[i], part->example[i], &left);
-        *share -= each - left;
+        size_t room = rooms[i];
+        cJSON *entry = place(r, part, i, &room);
         if (entry) { mw_push(list, entry); given++; }
     }
     if (part->found == MW_FOUND_ABSENT) {
@@ -204,7 +242,7 @@ static size_t frame(const mw_word *word, const char *asked) {
     }
     return cost;
 }
-static cJSON *answer(reply *r, const char *asked, const mw_word *word, size_t *share) {
+static cJSON *answer(reply *r, const char *asked, const mw_word *word, const size_t *rooms) {
     cJSON *entry = cJSON_CreateObject();
     mw_str(entry, "name", asked);
     mw_str(entry, "kind", word_kinds[word->kind]);
@@ -212,7 +250,7 @@ static cJSON *answer(reply *r, const char *asked, const mw_word *word, size_t *s
         mw_str(entry, "found", levels[MW_FOUND_ABSENT]);
     } else if (word->count == 1) {
         if (strcmp(word->parts[0].name, asked)) mw_str(entry, "option", word->parts[0].name);
-        fill(r, entry, &word->parts[0], asked, SHOWN, share);
+        fill(r, entry, &word->parts[0], asked, SHOWN, rooms);
     } else {
         /* A cluster is as well documented as its least documented letter. */
         cJSON *parts = cJSON_CreateArray();
@@ -221,10 +259,8 @@ static cJSON *answer(reply *r, const char *asked, const mw_word *word, size_t *s
         mw_str(entry, "found", levels[weakest]);
         for (size_t i = 0; i < word->count; i++) {
             cJSON *part = cJSON_CreateObject();
-            size_t each = *share / (word->count - i), left = each;
             mw_str(part, "option", word->parts[i].name);
-            fill(r, part, &word->parts[i], asked, 1, &left);
-            *share -= each - left;
+            fill(r, part, &word->parts[i], asked, 1, &rooms[i]);
             mw_push(parts, part);
         }
         mw_add(entry, "parts", parts);
@@ -233,22 +269,26 @@ static cJSON *answer(reply *r, const char *asked, const mw_word *word, size_t *s
     if (word->next != MW_NEXT_NOTHING) mw_str(entry, "next_word", word->next == MW_NEXT_ARGUMENT ? "argument" : "optional_argument");
     return entry;
 }
-/* Every name asked for, in order. The room is shared out as it goes: each name
- * may use an equal part of what is left, and what one does not use the later
- * ones may. */
+/* Every name asked for, in order. The room of one reply is shared between the
+ * names, and a name's part between the places shown for it, so that one long
+ * entry cannot crowd out the others. */
 static cJSON *looked_up(mw_server *s, reply *r, const lookup *asked, const char **error) {
     const char *names[NAMES];
     mw_word *words = mw_alloc(asked->count * sizeof(*words));
     cJSON *data = NULL, *results = cJSON_CreateArray();
-    size_t left = MW_EXCERPT, frames = 0;
+    size_t left = MW_EXCERPT, frames = 0, need[NAMES][MW_WORD_PARTS], rooms[NAMES][MW_WORD_PARTS], wanted[NAMES], given[NAMES];
     for (size_t i = 0; i < asked->count; i++) names[i] = asked->names[i];
     if (!mw_structure_interpret(r->st, r->d, names, asked->count, words, mw_now() + s->timeout_ms, error)) goto done;
-    for (size_t i = 0; i < asked->count; i++) frames += frame(&words[i], names[i]);
-    left = left > frames ? left - frames : 0;
     for (size_t i = 0; i < asked->count; i++) {
-        size_t each = left / (asked->count - i), share = each;
-        mw_push(results, answer(r, names[i], &words[i], &share));
-        left -= each - share;
+        frames += frame(&words[i], names[i]);
+        measure(r, &words[i], need[i]);
+        wanted[i] = 0;
+        for (size_t k = 0; k < places(&words[i]); k++) wanted[i] += need[i][k];
+    }
+    share_out(wanted, given, asked->count, left > frames ? left - frames : 0);
+    for (size_t i = 0; i < asked->count; i++) {
+        share_out(need[i], rooms[i], places(&words[i]), given[i]);
+        mw_push(results, answer(r, names[i], &words[i], rooms[i]));
     }
     if (r->failed) { *error = mw_document_error(r->d); goto done; }
     data = cJSON_CreateObject();

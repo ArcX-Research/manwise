@@ -64,13 +64,24 @@ static void begin(mw_server *s, mw_call *c, const cJSON *args) {
 /* The lines a heading owns, after the heading itself: joined into one line
  * for the name, or one entry each for the synopsis. */
 static int owned(mw_document *d, const mw_structure *st, size_t heading, size_t lines, size_t bytes, cJSON *into, const char *key, int *cut) {
-    mw_heading h;
+    mw_heading h, below;
     mw_buffer text = {.limit = bytes};
     size_t taken = 0, budget = bytes;
     cJSON *list = key ? NULL : into;
     if (!mw_structure_heading(st, heading, &h)) { if (key) mw_add(into, key, cJSON_CreateNull()); return 1; }
-    if (!mw_page_text(d, h.line + 1, h.end_line, SIZE_MAX, lines, &budget, &text, &taken)) { mw_buffer_free(&text); return 0; }
-    *cut = h.end_line > h.line && taken < h.end_line - h.line;
+    /* A subsection's lines are its own (some pages hang every part under
+     * NAME), and the blank lines before it say nothing. */
+    size_t last = h.end_line;
+    if (mw_structure_heading(st, heading + 1, &below) && below.line <= h.end_line) {
+        mw_line record;
+        last = below.line - 1;
+        for (size_t back = 0; back < 64 && last > h.line; back++, last--) {
+            if (!mw_document_seek(d, last) || !mw_document_next(d, &record, NULL, NULL)) return 0;
+            if (!(record.flags & MW_LINE_BLANK)) break;
+        }
+    }
+    if (!mw_page_text(d, h.line + 1, last, SIZE_MAX, lines, &budget, &text, &taken)) { mw_buffer_free(&text); return 0; }
+    *cut = last > h.line && taken < last - h.line;
     for (char *line = text.data, *end; line && (end = strchr(line, '\n')); line = end + 1) {
         *end = '\0';
         if (!*line) continue;
