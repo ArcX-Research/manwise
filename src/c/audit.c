@@ -32,6 +32,8 @@ typedef struct {
 struct mw_audit {
     int fd;
     char *path;
+    uint64_t seq;    /* Of the last record this server wrote; 0 before its first. */
+    char digest[65]; /* Of that record's line. */
     uint64_t recorded, unrecorded, order;
     audit_call calls[ENTRIES];
 };
@@ -155,7 +157,7 @@ static const char *read_tail(const mw_audit *a, off_t size, uint64_t *seq, char 
     return NULL;
 }
 /* With the file locked: chain the record to the last line and make it durable. */
-static const char *append_locked(const mw_audit *a, const char *members) {
+static const char *append_locked(mw_audit *a, const char *members) {
     char line[MW_AUDIT_RECORD + 1], stamp[32], prev[65], unused[65];
     struct stat st;
     uint64_t seq, written;
@@ -164,6 +166,9 @@ static const char *append_locked(const mw_audit *a, const char *members) {
     /* An open file with no name left was deleted or replaced; a record written to it would be lost with it. */
     if (!st.st_nlink) return "the file was deleted or replaced";
     if ((problem = read_tail(a, st.st_size, &seq, prev))) return problem;
+    /* Nothing is removed from a log, so it ends with the record this server wrote last or with
+     * a later one. Otherwise records are gone, and continuing would hide that they ever existed. */
+    if (seq < a->seq || (seq == a->seq && seq && strcmp(prev, a->digest))) return "records were removed from the file or changed";
     if (seq >= MW_MAX_LINE) return "its sequence numbers are used up";
     if (!timestamp(stamp)) return "the system clock is out of range";
     int length = snprintf(line, sizeof(line), "{\"seq\":%llu,\"time\":\"%s\",\"prev\":\"%s\",%s\n",
@@ -181,9 +186,10 @@ static const char *append_locked(const mw_audit *a, const char *members) {
         do synced = fsync(a->fd); while (synced && errno == EINTR);
         if (synced) problem = "the record could not be synced to disk";
     }
+    if (!problem) { a->seq = written; digest_of(line, (size_t)length - 1, a->digest); return NULL; }
     /* The lock is still held, so everything after the old end belongs to this record.
      * Taking it back leaves the file ending with the record it ended with before. */
-    if (problem) while (ftruncate(a->fd, st.st_size) && errno == EINTR) {}
+    while (ftruncate(a->fd, st.st_size) && errno == EINTR) {}
     return problem;
 }
 const char *mw_audit_append(mw_audit *a, const cJSON *record) {

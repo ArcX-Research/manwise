@@ -24,6 +24,7 @@
 #define TOO_LONG "its last line is longer than a record"
 #define NOT_ANNOUNCED "the call was not announced to it; a tool call was refused"
 #define CHANGED "the next line's prev is not this line's digest"
+#define REMOVED "records were removed from the file or changed"
 
 /* A result as a tool builds it: the manual's text, and where it came from. */
 static const char served[] = "{\"text\":\"MANUAL TEXT\",\"start_line\":1,\"status\":\"ok\",\"os\":\"Any\",\"topic\":\"demo\",\"section\":\"1\","
@@ -184,6 +185,11 @@ static mw_audit *open_log(void) {
 static const char *try_note(mw_audit *a) {
     cJSON *r = note(0); const char *problem = mw_audit_append(a, r);
     cJSON_Delete(r); return problem;
+}
+/* An append by a server that has written nothing yet, as one that has just started. */
+static const char *new_note(void) {
+    mw_audit *a = open_log(); const char *problem = try_note(a);
+    mw_audit_free(a); return problem;
 }
 /* A record written by hand, padded to exactly the given length when one is asked for. */
 static size_t record_line(char *out, size_t capacity, unsigned long long seq, const char *prev, size_t length) {
@@ -598,19 +604,15 @@ static void tails(void) {
     mw_audit_report report;
     struct stat st;
     char prev[65], digest[65];
-    size_t length, used;
+    size_t size, length, used;
     unlink(path);
     /* A new file is private to its owner, and an empty one starts the chain. */
     mode_t mask = umask(0);
-    mw_audit *a = open_log();
-    assert(!stat(path, &st) && (st.st_mode & 0777) == 0600 && !st.st_size);
+    assert(!new_note() && !stat(path, &st) && (st.st_mode & 0777) == 0600);
     umask(mask);
-    assert(!try_note(a));
     cJSON *r = record_at(1); assert(integer(r, "seq") == 1 && is(r, "prev", MW_AUDIT_FIRST)); cJSON_Delete(r);
     put_file("", 0);
-    assert(!try_note(a)); /* Emptied in place: the chain starts again. */
-    r = record_at(1); assert(integer(r, "seq") == 1 && is(r, "prev", MW_AUDIT_FIRST)); cJSON_Delete(r);
-    assert(assert_chain() == 1);
+    assert(!new_note() && assert_chain() == 1);
 
     /* A tail that is not one whole record stops the append and is left alone. */
     length = record_line(line, sizeof(line), 1, MW_AUDIT_FIRST, 0);
@@ -626,9 +628,9 @@ static void tails(void) {
         {"{\"seq\":4,\"time\":\"" STAMP "\",\"prev\":\"" HEX_A "\"}\n{\"seq\":5,", 0, INCOMPLETE},
     };
     for (size_t i = 0; i < sizeof(broken) / sizeof(broken[0]); i++) {
-        size_t size = broken[i].size ? broken[i].size : strlen(broken[i].bytes);
+        size = broken[i].size ? broken[i].size : strlen(broken[i].bytes);
         put_file(broken[i].bytes, size);
-        const char *problem = try_note(a);
+        const char *problem = new_note();
         if (!problem || strcmp(problem, broken[i].problem)) fprintf(stderr, "tail %zu: %s\n", i, problem ? problem : "appended");
         assert(problem && !strcmp(problem, broken[i].problem));
         assert_unchanged(broken[i].bytes, size);
@@ -636,10 +638,10 @@ static void tails(void) {
     /* The same after a whole record: only the last line is at fault. */
     memcpy(file, line, length); file[length] = '\n'; sha(line, length, prev);
     used = length + 1 + record_line(file + length + 1, sizeof(file) - length - 1, 2, prev, 0);
-    put_file(file, used); assert(!strcmp(try_note(a), INCOMPLETE)); assert_unchanged(file, used);
-    put_file(file, used - 9); assert(!strcmp(try_note(a), INCOMPLETE)); assert_unchanged(file, used - 9);
+    put_file(file, used); assert(!strcmp(new_note(), INCOMPLETE)); assert_unchanged(file, used);
+    put_file(file, used - 9); assert(!strcmp(new_note(), INCOMPLETE)); assert_unchanged(file, used - 9);
     file[used++] = '\n'; put_file(file, used);
-    assert(!try_note(a) && assert_chain() == 3);
+    assert(!new_note() && assert_chain() == 3);
 
     /* The last line may be as long as a record may be; one byte longer and it is refused.
      * Alone it starts the window that is read, and after other lines it starts inside it. */
@@ -654,7 +656,7 @@ static void tails(void) {
             length = record_line(file + used, sizeof(file) - used, seq, prev, MW_AUDIT_RECORD - 1 + longer);
             assert(length == MW_AUDIT_RECORD - 1 + longer); sha(file + used, length, digest); used += length; file[used++] = '\n';
             put_file(file, used);
-            const char *problem = try_note(a);
+            const char *problem = new_note();
             if (longer) { assert(problem && !strcmp(problem, TOO_LONG)); assert_unchanged(file, used); continue; }
             assert(!problem);
             r = last_record(); assert((unsigned long long)integer(r, "seq") == seq + 1 && is(r, "prev", digest)); cJSON_Delete(r);
@@ -669,7 +671,7 @@ static void tails(void) {
         sha(file + used, length, digest); used += length; file[used++] = '\n';
         assert(used == total);
         put_file(file, used);
-        assert(!try_note(a));
+        assert(!new_note());
         r = last_record(); assert(integer(r, "seq") == 3 && is(r, "prev", digest)); cJSON_Delete(r);
         assert(assert_chain() == 3);
     }
@@ -679,18 +681,35 @@ static void tails(void) {
         if (before) file[used++] = '\n';
         memset(file + used, 'z', 2 * MW_AUDIT_RECORD + 5); used += 2 * MW_AUDIT_RECORD + 5; file[used++] = '\n';
         put_file(file, used);
-        assert(!strcmp(try_note(a), TOO_LONG)); assert_unchanged(file, used);
+        assert(!strcmp(new_note(), TOO_LONG)); assert_unchanged(file, used);
     }
     /* Only the last line is read: what precedes it is for audit-verify to judge. */
     used = (size_t)snprintf(file, sizeof(file), "not a record\n\n");
     length = record_line(file + used, sizeof(file) - used, 41, HEX_B, 0); sha(file + used, length, digest);
     used += length; file[used++] = '\n';
     put_file(file, used);
-    assert(!try_note(a));
+    assert(!new_note());
     r = last_record(); assert(integer(r, "seq") == 42 && is(r, "prev", digest)); cJSON_Delete(r);
     assert(mw_audit_check(path, &report) == 1 && report.line == 1);
-    mw_audit_free(a);
-    puts("tail checks passed: empty, unterminated, invalid and over-long last lines");
+
+    /* A server that has written knows how the file must end: with its last record, or with
+     * a later one. It does not go on after a file from which records were taken or changed. */
+    unlink(path);
+    mw_audit *a = open_log(), *b = open_log();
+    append_notes(a, 3);
+    char *data = get_file(&size); assert(line_at(data, size, 3, &length) && size < sizeof(file));
+    put_file(data, size - length - 1); /* Without its last record. */
+    assert(!strcmp(try_note(a), REMOVED)); assert_unchanged(data, size - length - 1);
+    memcpy(file, data, size + 1); *strstr(file, "line 3") = 'L'; put_file(file, size); /* With that record edited. */
+    assert(!strcmp(try_note(a), REMOVED)); assert_unchanged(file, size);
+    put_file(data, size); /* As it was: the server goes on, and the records of others may follow its own. */
+    assert(!try_note(a) && !try_note(b) && !try_note(b) && !try_note(a) && assert_chain() == 7);
+    /* Emptied, the file starts a chain for a server that has not written to it, and only for that one. */
+    put_file("", 0);
+    assert(!strcmp(try_note(a), REMOVED) && !strcmp(try_note(b), REMOVED) && !new_note() && !strcmp(try_note(a), REMOVED));
+    assert(assert_chain() == 1);
+    free(data); mw_audit_free(a); mw_audit_free(b);
+    puts("tail checks passed: empty, unterminated, invalid, over-long and removed last lines");
 }
 
 /* The one reply queued for the client: its outcome, and manual text only with a result. */
@@ -891,14 +910,13 @@ static void fuzz(void) {
         assert(mw_audit_check(path, &report) == (used ? 1 : 0) && report.records == 0);
     }
     /* Arbitrary bytes after a chain: the appender refuses every such tail and leaves it alone. */
-    mw_audit *a = open_log();
     for (size_t i = 0; i < 300; i++) {
         size_t extra = 1 + random_word() % 600, used = size;
         memcpy(mutant, base, size);
         for (size_t j = 0; j < extra; j++) mutant[used++] = (char)random_word();
         if (i % 2) mutant[used - 1] = '\n';
         put_file(mutant, used);
-        assert(try_note(a)); assert_unchanged(mutant, used);
+        assert(new_note()); assert_unchanged(mutant, used);
     }
     /* One bit changed in the last line: the appender chains to it only while it is still a record. */
     size_t tail = size - 1, appended = 0;
@@ -914,7 +932,7 @@ static void fuzz(void) {
             before && strlen(before) == 64 && strspn(before, "0123456789abcdef") == 64;
         for (size_t j = 0; record && j < 24; j++) record = strchr("-T:.Z", STAMP[j]) ? stamp[j] == STAMP[j] : stamp[j] >= '0' && stamp[j] <= '9';
         cJSON_Delete(r);
-        const char *problem = try_note(a);
+        const char *problem = new_note();
         assert((problem == NULL) == (record != 0));
         if (problem) { assert_unchanged(mutant, size); continue; }
         sha(mutant + tail, size - tail - 1, digest);
@@ -923,7 +941,6 @@ static void fuzz(void) {
         appended++;
     }
     assert(appended > 20 && appended < 390);
-    mw_audit_free(a);
     printf("%d mutated chains, 300 arbitrary files and 700 arbitrary tails passed (%zu caught, %zu cut at a line, %zu changed in the last line)\n",
            CASES, caught, cut, last_only);
 }
