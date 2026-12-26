@@ -297,7 +297,7 @@ static void records(void) {
 }
 
 static void limits(void) {
-    static char long_path[3001], odd_path[] = "/opt/man\xff";
+    static char long_path[3001], odd_path[] = "/opt/man\xff", control_path[1631];
     static char request[8192], result[8192], compact[4096], filler[MW_AUDIT_RECORD + 16];
     char digest[65];
     size_t size, length;
@@ -316,9 +316,17 @@ static void limits(void) {
     sha(odd_path, strlen(odd_path), digest);
     assert(!mw_get(r, "manpath") && is(r, "manpath_sha256", digest) && integer(r, "manpath_bytes") == 9 && is(r, "source_trust", "system"));
     cJSON_Delete(r); mw_audit_close(&server);
+    /* So is one that is short enough as it is, but not once its control characters are escaped. */
+    memset(control_path, 1, sizeof(control_path) - 1); control_path[0] = '/';
+    server.manpath = control_path;
+    mw_audit_start(&server, path);
+    r = record_at(3);
+    sha(control_path, 1630, digest);
+    assert(!mw_get(r, "manpath") && is(r, "manpath_sha256", digest) && integer(r, "manpath_bytes") == 1630);
+    cJSON_Delete(r); mw_audit_close(&server);
     server.manpath = NULL;
     mw_audit_start(&server, path);
-    r = record_at(3); assert(cJSON_IsNull(mw_get(r, "manpath")) && !mw_get(r, "manpath_sha256")); cJSON_Delete(r);
+    r = record_at(4); assert(cJSON_IsNull(mw_get(r, "manpath")) && !mw_get(r, "manpath_sha256")); cJSON_Delete(r);
 
     /* Arguments of MW_AUDIT_INLINE bytes are recorded whole; one byte more and their digest is. */
     for (size_t extra = 0; extra < 2; extra++) {

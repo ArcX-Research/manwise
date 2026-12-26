@@ -236,20 +236,22 @@ static void complain(const mw_audit *a, const char *problem, const char *effect)
 void mw_audit_start(mw_server *s, const char *path) {
     const char *problem = NULL;
     mw_audit *a = mw_audit_open(path, &problem);
-    if (a) {
+    /* The options that decide what is served. A list of directories that is too long for a record,
+     * as it is or once its control characters are escaped, or that is not text, is identified by its digest. */
+    size_t bytes = s->manpath ? strlen(s->manpath) : 0;
+    for (int whole = a && s->manpath && bytes <= MW_AUDIT_INLINE && mw_utf8(s->manpath, bytes); a; whole = 0) {
         struct utsname os;
         cJSON *r = event("start");
         mw_str(r, "version", MW_VERSION);
         if (!uname(&os)) { mw_str(r, "os", os.sysname); mw_str(r, "os_release", os.release); }
-        /* The options that decide what is served. A list of directories too long for a record, or not text, is identified by its digest. */
-        size_t bytes = s->manpath ? strlen(s->manpath) : 0;
         if (!s->manpath) mw_add(r, "manpath", cJSON_CreateNull());
-        else if (bytes <= MW_AUDIT_INLINE && mw_utf8(s->manpath, bytes)) mw_str(r, "manpath", s->manpath);
+        else if (whole) mw_str(r, "manpath", s->manpath);
         else { char digest[65]; digest_of(s->manpath, bytes, digest); put_digest(r, "manpath", digest, bytes); }
         mw_str(r, "source_trust", s->trust == MW_TRUST_SHARED ? "any" : mw_trust_name(s->trust));
         put_count(r, "timeout_ms", s->timeout_ms);
         problem = mw_audit_append(a, r);
         cJSON_Delete(r);
+        if (problem != too_large || !whole) break;
     }
     if (problem) {
         fprintf(stderr, "manwise: cannot use the audit log %s: %s\n", path, problem);

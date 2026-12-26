@@ -20,7 +20,7 @@ typedef struct {
     const char *reason; /* What is wrong with that line, or why the file could not be read. */
 } mw_audit_report;
 
-/* The file. A failure returns its reason and leaves the file as it was. */
+/* The file. A failure returns its reason and writes nothing, though a file that did not exist may have been created. */
 mw_audit *mw_audit_open(const char *path, const char **reason);
 const char *mw_audit_append(mw_audit *audit, const cJSON *record); /* NULL once the record is on disk. */
 void mw_audit_free(mw_audit *audit);
