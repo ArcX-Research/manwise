@@ -11,8 +11,8 @@
 /* One zero-initialized instance for each terminal provider. Detection
  * only finds the executable. The browser shows its path before launch. */
 typedef struct mw_agent {
-    int provider, result;
-    char path[MW_AGENT_PATH], answer[MW_AGENT_OUTPUT + 1];
+    int provider, result, effort;
+    char path[MW_AGENT_PATH], model[65], answer[MW_AGENT_OUTPUT + 1];
     struct mw_agent_job *job;
 } mw_agent;
 

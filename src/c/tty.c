@@ -15,6 +15,7 @@
 static pid_t owner;
 static struct termios original;
 static int output_flags, active;
+static double suspended_ms;
 static volatile sig_atomic_t resized, stopping, suspending;
 static const int watched[] = {SIGINT, SIGTERM, SIGHUP, SIGQUIT, SIGPIPE, SIGWINCH, SIGTSTP, SIGCONT, SIGCHLD};
 static struct sigaction previous[sizeof(watched) / sizeof(watched[0])];
@@ -23,7 +24,11 @@ static struct {
     unsigned char bytes[4096];
     size_t start, end;
     double deadline;
-    int paste;
+    int paste, col, row;
+    struct {
+        int active, field, digits, invalid;
+        int value[3];
+    } sgr;
 } input;
 
 static void note_signal(int sig) {
@@ -61,7 +66,7 @@ static int set_mode(const struct termios *mode) {
 }
 
 static int enter(void) {
-    static const char begin[] = "\033[?1049h\033[?2004h\033[?25l\033[2J\033[H";
+    static const char begin[] = "\033[?1049h\033[?2004h\033[?1002h\033[?1006h\033[?25l\033[2J\033[H";
     pid_t group = tcgetpgrp(STDIN_FILENO);
     if (group > 0 && group != getpgrp()) return 0;
     struct termios raw = original;
@@ -78,7 +83,7 @@ static int enter(void) {
 }
 
 static void leave(void) {
-    static const char end[] = "\033[0m\033[?2004l\033[?25h\033[?1049l";
+    static const char end[] = "\033[?2026l\033[0m\033[?1002l\033[?1006l\033[?2004l\033[?25h\033[?1049l";
     if (!active) return;
     active = 0;
     output(end, sizeof(end) - 1, 1);
@@ -108,6 +113,7 @@ int mw_tty_open(void) {
     if (output_flags < 0 || (!registered && atexit(mw_tty_close))) return 0;
     registered = 1;
     owner = getpid();
+    suspended_ms = 0;
     stopping = suspending = resized = 0;
     memset(&input, 0, sizeof(input));
     struct sigaction action = {0};
@@ -130,16 +136,23 @@ void mw_tty_size(int *cols, int *rows) {
     *cols = size.ws_col ? size.ws_col : 80;
     *rows = size.ws_row ? size.ws_row : 24;
 }
+void mw_tty_pointer(int *col, int *row) {
+    *col = input.col;
+    *row = input.row;
+}
+double mw_tty_suspended_ms(void) { return suspended_ms; }
 
 static int suspend_ui(void) {
     suspending = 0;
     leave();
     /* A background continuation cannot take over the shell's terminal. */
+    double start = mw_now();
     do {
         if (stopping || raise(SIGSTOP)) return MW_KEY_QUIT;
         pid_t group = tcgetpgrp(STDIN_FILENO);
         if (group <= 0 || group == getpgrp()) break;
     } while (!stopping);
+    suspended_ms += mw_now() - start;
     resized = 0;
     return !stopping && enter() ? MW_KEY_RESIZE : MW_KEY_QUIT;
 }
@@ -187,10 +200,60 @@ static int special(const unsigned char *seq, size_t n) {
     }
 }
 
+static int pointer_event(int button, int col, int row, int release) {
+    if (button < 0 || col < 1 || row < 1) return 0;
+    input.col = col;
+    input.row = row;
+    int plain = button & ~(4 | 8 | 16); /* Shift, Meta and Ctrl */
+    /* End a drag even if a modifier was pressed after the initial click. */
+    if (release) return plain == 0 ? MW_KEY_RELEASE : 0;
+    if (button == 0) return MW_KEY_CLICK;
+    if (button == 32) return MW_KEY_DRAG;
+    switch (plain) {
+        case 64: return MW_KEY_WHEEL_UP;
+        case 65: return MW_KEY_WHEEL_DOWN;
+        default: return 0;
+    }
+}
+
+/* SGR mouse reports may span reads. Even a rejected report is consumed
+ * through its final byte so a long coordinate cannot become typed text. */
+static int sgr_mouse(void) {
+    size_t before = input.start;
+    while (input.start < input.end) {
+        unsigned char c = input.bytes[input.start];
+        if (c < 32 || c > 126) { input.sgr.active = 0; return 0; }
+        input.start++;
+        if (c >= 64) {
+            input.sgr.active = 0;
+            if (input.sgr.invalid || input.sgr.field != 2 || !input.sgr.digits ||
+                (c != 'M' && c != 'm')) return 0;
+            return pointer_event(input.sgr.value[0], input.sgr.value[1], input.sgr.value[2], c == 'm');
+        }
+        if (input.sgr.invalid) continue;
+        if (c == ';' && input.sgr.digits && input.sgr.field < 2) {
+            input.sgr.field++;
+            input.sgr.digits = 0;
+        } else if (c >= '0' && c <= '9' && input.sgr.digits < 5) {
+            int *value = &input.sgr.value[input.sgr.field];
+            *value = *value * 10 + (c - '0');
+            input.sgr.digits++;
+            if (*value > 65535) input.sgr.invalid = 1;
+        } else input.sgr.invalid = 1;
+    }
+    /* Yield to the UI between chunks of an overlong parameter. */
+    if (input.sgr.invalid && input.start != before) return 0;
+    if (input.deadline == 0) input.deadline = mw_now() + 500;
+    if (mw_now() < input.deadline) return -1;
+    input.sgr.active = 0;
+    return 0;
+}
+
 /* Leave an incomplete prefix in the buffer when a lookup wakes the poll.
  * Wait briefly for an escape sequence to distinguish it from Escape alone.
  * A paste has only one delimiter, even if it contains control characters. */
 static int decode(void) {
+    if (input.sgr.active) return sgr_mouse();
     const unsigned char *p = input.bytes + input.start;
     size_t n = input.end - input.start;
     if (*p != 27) {
@@ -211,6 +274,26 @@ static int decode(void) {
         return MW_KEY_PASTE_END;
     }
     if (n > 1 && p[1] != '[' && p[1] != 'O') { input.start++; return 27; }
+    if (n >= 3 && p[1] == '[' && p[2] == '<') {
+        input.start += 3;
+        memset(&input.sgr, 0, sizeof(input.sgr));
+        input.sgr.active = 1;
+        return sgr_mouse();
+    }
+    /* Terminals without SGR send three raw X10 bytes after CSI M. */
+    if (n >= 3 && p[1] == '[' && p[2] == 'M') {
+        if (n >= 6) {
+            input.start += 6;
+            /* The old encoding uses button 3 for every button release. */
+            int button = p[3] - 32;
+            int release = (button & ~(4 | 8 | 16)) == 3;
+            return pointer_event(release ? 0 : button, p[4] - 32, p[5] - 32, release);
+        }
+        if (input.deadline == 0) input.deadline = mw_now() + 500;
+        if (mw_now() < input.deadline) return -1;
+        input.start = input.end;
+        return 0;
+    }
     for (size_t i = 2; i < n && i < 32; i++) {
         if (p[i] < 32 || p[i] > 126) { input.start += i; return 0; }
         if (p[i] >= 64 && !(i == 2 && p[i] == '[')) {
@@ -219,7 +302,7 @@ static int decode(void) {
         }
     }
     if (n >= 32) { input.start += 32; return 0; }
-    if (input.deadline == 0) input.deadline = mw_now() + 70;
+    if (input.deadline == 0) input.deadline = mw_now() + (n == 1 ? 70 : 500);
     if (mw_now() < input.deadline) return -1;
     input.start = input.end;
     return n == 1 ? 27 : 0;
@@ -234,7 +317,7 @@ int mw_tty_key(int timeout_ms, const int *extra, size_t count) {
         if (!active || stopping) return MW_KEY_QUIT;
         if (suspending) return suspend_ui();
         if (resized) { resized = 0; return MW_KEY_RESIZE; }
-        if (input.start < input.end) {
+        if (input.start < input.end || input.sgr.active) {
             int key = decode();
             if (key >= 0) { input.deadline = 0; return key; }
         }
@@ -267,7 +350,7 @@ int mw_tty_key(int timeout_ms, const int *extra, size_t count) {
         ssize_t n = read(STDIN_FILENO, input.bytes + input.end, sizeof(input.bytes) - input.end);
         if (n < 0 && (errno == EINTR || errno == EAGAIN || errno == EWOULDBLOCK)) continue;
         if (n <= 0) return MW_KEY_QUIT;
-        if (input.paste) input.deadline = 0;
+        input.deadline = 0;
         input.end += (size_t)n;
     }
 }

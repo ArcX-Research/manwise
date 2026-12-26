@@ -96,6 +96,16 @@ class TerminalTests(unittest.TestCase):
         os.write(self.master, b"\x11")
         self.expect_exit()
 
+    def test_empty_command_check_offers_a_mode_switch(self):
+        self.start("browse", *UNCONFINED, size=(10, 40))
+        self.press(b"\t", b"Check a command")
+        self.expect(b"Tab")
+        self.expect(b"search")
+        self.press(b"\x1b[<0;4;7M\x1b[<0;4;7m", b"Ask a question")
+        self.press(b"/demo", b"Manuals")
+        os.write(self.master, b"\x11")
+        self.expect_exit()
+
     def test_task_suggestion_and_explicit_review(self):
         self.start("browse", *UNCONFINED)
         self.expect(b"indexed")
@@ -129,10 +139,10 @@ class TerminalTests(unittest.TestCase):
         os.write(self.master, b"\t")
         # The catalogue stays hidden until the user asks to browse.
         self.assertNotIn(b"a manual page for tests", home + self.expect(b"Check a command"))
-        self.press(b"\x1b", b"Find a tool")
+        self.press(b"\x1b", b"Ask a question or describe a task")
         for key in (b"\x1b[B", b"\r"):  # Down or Enter on an empty search.
             self.press(key, b"a manual page for tests")
-            self.press(b"\x0e", b"Find a tool")  # Ctrl+N
+            self.press(b"\x0e", b"Ask a question or describe a task")  # Ctrl+N
         os.write(self.master, b"\x11")
         self.expect_exit()
 
@@ -143,12 +153,12 @@ class TerminalTests(unittest.TestCase):
         for action in (b"New search", b"Check a command", b"Browse manuals",
                        b"Refresh index", b"Keyboard shortcuts", b"Quit"):
             self.expect(action)
-        self.press(b"\x1b", b"Find a tool")
+        self.press(b"\x1b", b"Ask a question or describe a task")
         # Select Browse manuals with the arrows, then invoke actions by number.
         self.press(b"\x10", b"Browse manuals")
         self.press(b"\x1b[B\x1b[B\r", b"a manual page for tests")
         self.press(b"\x10", b"New search")
-        self.press(b"1", b"Find a tool")
+        self.press(b"1", b"Ask a question or describe a task")
         self.press(b"\x10", b"Quit")
         os.write(self.master, b"6")
         self.expect_exit()
@@ -173,7 +183,7 @@ class TerminalTests(unittest.TestCase):
         )
         self.start("browse", "--manpath", str(root), *UNCONFINED)
         self.expect(b"indexed")
-        self.press(b"test", b"catalogue entry")
+        self.press(b"/test", b"catalogue entry")
         self.press(b"\r", b"TEST(1)")
         self.resize(40, 100)
         self.process.send_signal(signal.SIGWINCH)
@@ -184,7 +194,7 @@ class TerminalTests(unittest.TestCase):
         self.expect_exit()
 
     def test_initial_query_and_back(self):
-        self.start("browse", *UNCONFINED, "demo")
+        self.start("browse", *UNCONFINED, "/demo")
         self.expect(b"a manual page for tests")
         self.press(b"\r", b"DEMO(1)")
         self.press(b"\x1b", b"a manual page for tests")
@@ -224,10 +234,10 @@ class TerminalTests(unittest.TestCase):
         self.start("browse", *UNCONFINED, "--manpath", directory.name,
                    "--timeout-ms", "10000")
         self.expect(b"Index unavailable")
-        self.press(b"hang\r", b"Opening manual")
+        self.press(b"/hang\r", b"Opening manual")
         self.expect(b"Quit")  # Drain the frame before waiting on the fixture.
         pids = wait_pids(directory.name)
-        self.press(b"\x0etest\r", b"test")  # Ctrl+N starts a new search.
+        self.press(b"\x0e/test\r", b"test")  # Ctrl+N starts a new search.
         assert_stopped(self, pids)
         self.expect(b"TEST(1)")
         os.write(self.master, b"\x11")
@@ -301,6 +311,57 @@ class TerminalTests(unittest.TestCase):
             self.assertEqual(json.loads(done.stdout)["status"], "intact")
             self.assertIn("read_manual", log.read_text())
 
+    def test_auto_startup_accepts_edits_and_preserves_the_first_action(self):
+        self.start()
+        # The first frame precedes viewer selection. Type an edit and ask
+        # for a direct lookup in one burst, without waiting for the index.
+        self.expect(b"Starting")
+        self.press(b"demx\x7fo\x0f", b"DEMO(1)")
+        os.write(self.master, b"\x11")
+        self.expect_exit()
+
+    def test_quit_during_auto_startup_restores_terminal(self):
+        self.start()
+        self.expect(b"Starting")
+        os.write(self.master, b"\x11")
+        self.expect_exit()
+
+    def test_startup_keeps_pasted_controls_in_their_delimiters(self):
+        self.start()
+        self.expect(b"Starting")
+        # Tab defers the action. Ctrl-C and Ctrl-Q inside the rejected
+        # paste must not quit or change the surrounding text.
+        self.press(b"\tA\x1b[200~bad\x03\x11\x1b[201~B", b"Check a command")
+        self.expect(b"AB")
+        os.write(self.master, b"\x11")
+        self.expect_exit()
+
+    def test_startup_mouse_press_keeps_its_own_position(self):
+        self.start("browse", "--source-trust", "user", "/demo")
+        self.expect(b"Starting")
+        # The initial field starts at column 19 and moves to the top as
+        # results appear. Suspend in the same burst to identify which
+        # frame received the click, even on hosts with no sandbox trials.
+        os.write(self.master, b"\x1b[<0;20;11M\x1b[<0;25;11m\x1a")
+        try:
+            before = self.expect(b"\x1b[?1049l")
+            deadline = time.monotonic() + 5
+            while True:
+                pid, status = os.waitpid(self.process.pid, os.WUNTRACED | os.WNOHANG)
+                if pid:
+                    self.assertTrue(os.WIFSTOPPED(status))
+                    break
+                self.assertLess(time.monotonic(), deadline)
+                os.sched_yield()
+        finally:
+            self.process.send_signal(signal.SIGCONT)
+        if b"Manuals" in before:
+            self.skipTest("Sandbox selection finished before the startup click")
+        self.expect(b"Manuals")
+        self.press(b"X", b"/Xdemo")
+        os.write(self.master, b"\x11")
+        self.expect_exit()
+
     def test_bare_terminal_help_and_signal(self):
         self.start()
         self.press(b"\x1bOP", b"Keyboard shortcuts")  # F1
@@ -323,7 +384,7 @@ class TerminalTests(unittest.TestCase):
             with self.subTest(example=example):
                 # An edit distinguishes the loaded query from the home screen hint.
                 self.press(key + b"!", example + b"!")
-                self.press(b"\x0e", b"Find a tool")
+                self.press(b"\x0e", b"Ask a question or describe a task")
         os.write(self.master, b"\x11")
         self.expect_exit()
 
@@ -336,7 +397,21 @@ class TerminalTests(unittest.TestCase):
         self.press(b"s", b"Host")
         self.press(b"\x1b[F", b"Footer")
         self.expect(b"Manwise")
+        self.press(b"\x1bOP", b"Keyboard shortcuts")
+        self.press(b"\x1b", b"Footer")
         self.press(b"\x1b[H", b"Host")
+        os.write(self.master, b"\x11")
+        self.expect_exit()
+
+    def test_find_preserves_reader_position_and_back_is_clickable(self):
+        self.start("browse", *UNCONFINED, "fetchit(1)")
+        self.press(b"\r", b"Line 1 of 102")
+        self.press(b"/", b"Esc Cancel")
+        # The reader track is inactive while editing a search.
+        self.press(b"\x1b[<0;99;17M\x1b[<0;99;17m", b"Esc Cancel")
+        self.press(b"\x1b", b"Line 1 of 102")
+        self.expect(b"Esc Back")
+        self.press(b"\x1b[<0;50;24M\x1b[<0;50;24m", b"Manuals")
         os.write(self.master, b"\x11")
         self.expect_exit()
 
@@ -346,7 +421,7 @@ class TerminalTests(unittest.TestCase):
         self.start("browse", *UNCONFINED, "--manpath", directory.name,
                    "--timeout-ms", "10000")
         self.expect(b"Index unavailable")
-        self.press(b"hang\r", b"Opening manual")
+        self.press(b"/hang\r", b"Opening manual")
         self.expect(b"Quit")
         pids = wait_pids(directory.name)
         self.press(b"\x1b", b"No preview available")
@@ -358,7 +433,7 @@ class TerminalTests(unittest.TestCase):
         self.expect_exit()
 
     def test_closing_pins_preserves_search_selection(self):
-        self.start("browse", *UNCONFINED, "demo")
+        self.start("browse", *UNCONFINED, "/demo")
         self.expect(b"a manual page for tests")
         self.press(b"\x1b[B", b"2 / 2")
         self.press(b"\x07", b"No pinned lines")
@@ -424,7 +499,7 @@ class TerminalTests(unittest.TestCase):
         self.expect(b"listit(1)")
         self.press(b"m", b"Line 99 of 102")
         self.expect(b"Pinned")
-        self.press(b"\x0e", b"Find a tool")
+        self.press(b"\x0e", b"Ask a question or describe a task")
         self.press(b"\x07", b"Pinned lines")
         self.expect(b"fetchit(1)")
         self.press(b"\r", b"Line 99 of 102")
@@ -459,7 +534,7 @@ class TerminalTests(unittest.TestCase):
         self.press(b"G", b"Line 32 of 32")
         self.expect(b"old closing line")
         self.press(b"m", b"Pinned line 32")
-        self.press(b"\x0e", b"Find a tool")
+        self.press(b"\x0e", b"Ask a question or describe a task")
         # Keep the path, byte length and line count identical within the cache lifetime.
         page.write_text(original.replace("old", "new"))
         self.press(b"\x07", b"Pinned lines")

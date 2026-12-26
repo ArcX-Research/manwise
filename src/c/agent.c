@@ -1,5 +1,6 @@
 #include "manwise.h"
 #include "agent.h"
+#include "models.h"
 #include <dirent.h>
 #include <errno.h>
 #include <fcntl.h>
@@ -186,18 +187,36 @@ static _Noreturn void run(mw_agent *a, int input, int output) {
         _exit(127);
     }
     if (setenv("PWD", a->job->cwd, 1) || unsetenv("OLDPWD") || setenv("TERM", "dumb", 1)) _exit(126);
-    char *const codex[] = {
+    const char *level = mw_effort_name(a->effort);
+    char setting[64], effort[24];
+    if (level) {
+        snprintf(setting, sizeof(setting), "model_reasoning_effort=\"%s\"", level);
+        snprintf(effort, sizeof(effort), "%s", level);
+    }
+    char *codex[] = {
         a->path, "-a", "never", "exec", "--ignore-user-config", "--ephemeral", "--skip-git-repo-check",
         "--sandbox", "read-only", "--color", "never", "--disable", "shell_tool", "--disable", "unified_exec",
         "--disable", "apps", "--disable", "hooks", "--disable", "multi_agent",
-        "-c", "web_search=\"disabled\"", "-c", "project_doc_max_bytes=0", "-", NULL
+        "-c", "web_search=\"disabled\"", "-c", "project_doc_max_bytes=0",
+        NULL, NULL, NULL, NULL, NULL, NULL
     };
-    char *const claude[] = {
+    char *claude[] = {
         a->path, "-p", "--safe-mode", "--restricted", "--tools", "", "--strict-mcp-config",
         "--disable-slash-commands", "--permission-mode", "dontAsk", "--permission-prompts", "none",
-        "--no-session-persistence", "--input-format", "text", "--output-format", "text", "--no-chrome", NULL
+        "--no-session-persistence", "--input-format", "text", "--output-format", "text", "--no-chrome",
+        NULL, NULL, NULL, NULL, NULL
     };
-    execv(a->path, a->provider ? claude : codex);
+    char **argv = a->provider ? claude : codex;
+    int n = 0;
+    while (argv[n]) n++;
+    if (*a->model) { argv[n++] = "--model"; argv[n++] = a->model; }
+    if (level) {
+        argv[n++] = a->provider ? "--effort" : "-c";
+        argv[n++] = a->provider ? effort : setting;
+    }
+    if (!a->provider) argv[n++] = "-";
+    argv[n] = NULL;
+    execv(a->path, argv);
     _exit(127);
 }
 
@@ -246,6 +265,9 @@ static int launch(mw_agent *a, const char *prompt, const local_action *local) {
 }
 int mw_agent_start(mw_agent *a, const char *prompt) {
     if (!a || a->job) return 0;
+    if (a->effort && (!*a->model || !mw_effort_name(a->effort) || (a->provider && a->effort > 5)))
+        return failed(a, "Invalid effort level.");
+    if (*a->model && !mw_model_id(a->model)) return failed(a, "Invalid model name.");
     if (a->path[0] != '/' || (a->provider != 0 && a->provider != 1))
         return failed(a, "Could not start the AI agent.");
     return launch(a, prompt, NULL);

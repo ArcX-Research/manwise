@@ -183,11 +183,14 @@ int main(int argc, char **argv) {
     }
     /* doctor still describes a host whose viewer is missing. */
     if (!report && (access(MW_MAN, X_OK) || access(MW_FORMATTER, X_OK))) mw_fatal("install the system man command and its formatter before starting Manwise");
-    mw_sandbox_select(&server, sandbox);
-    if (report) return doctor();
-    if (!mw_sandbox_accept()) return 2;
-    if (audit) mw_audit_start(&server, audit);
-    int status = browse ? mw_browse(&server, query) : hook ? mw_hook(&server, argv[3]) :
+    int interactive = browse && sandbox == MW_SANDBOX_AUTO;
+    if (!interactive) {
+        mw_sandbox_select(&server, sandbox);
+        if (report) return doctor();
+        if (!mw_sandbox_accept()) return 2;
+    }
+    if (audit && !browse) mw_audit_start(&server, audit);
+    int status = browse ? mw_browse(&server, query, interactive, audit) : hook ? mw_hook(&server, argv[3]) :
                  call ? mw_call_once(&server, positional[0], positional[1], NULL) : mw_serve(&server);
     mw_audit_stop(&server);
     return status;

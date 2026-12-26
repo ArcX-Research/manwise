@@ -58,18 +58,40 @@ For supported read-only actions, Ctrl-R displays the program and working
 directory. Enter on the review runs the fixed command without a shell.
 Esc cancels. Local actions are unavailable to MCP clients.
 .PP
-Type @ to select an installed Codex or Claude Code CLI.
-Tab toggles reference text. Enter reviews the message. Ctrl-V shows
-the full prompt. Ctrl-S sends it to the CLI and possibly its provider.
-Remove secrets before sending. Ctrl-T checks a suggested command.
-Ctrl-Y requests a clipboard copy using OSC 52.
+Type @ and click a provider or press Enter to expand it.
+Type a name to filter models across providers.
+On models that offer effort levels, Tab or a click on Effort changes the level.
+Choose a model with Enter or a click. The choice lasts for this session.
+Models come from local Codex and Claude Code catalogs and may be stale.
+The CLI default works without a catalog.
+.PP
+Enter sends a question through the selected CLI.
+If no AI agent is selected, Enter on a model sends the pending draft.
+Clicking a model keeps the draft editable.
+The provider may receive the prompt and charge for use.
+Keep secrets out of prompts. Ctrl-V previews the destination, manual
+reference and history. Ctrl-V again shows the CLI path and exact prompt.
+Esc cancels a pending request and restores the draft.
+.PP
+Type a follow-up or press Up to edit the previous question.
+Click inside the input to place the cursor.
+Tab toggles manual excerpts. Follow-ups include excerpts from up to
+three prior exchanges. Ctrl-P in the question box changes the AI agent.
+Changing models or pressing Ctrl-N clears the conversation.
+Ctrl-T checks a suggested command. Esc from the results returns to
+the reply and restores your draft.
+Click a command or press Ctrl-Y to copy it. Drag across a reply to
+copy selected text on release. This requires OSC 52 clipboard support.
 .PP
 Type / to search manuals by name, description or section such as /printf(3).
 The index loads in the background. Ctrl-O requests an exact manual name.
 Down on an empty search browses the index. F2, F3 and F4 load examples.
 Ctrl-P opens commands and Ctrl-N starts a new search.
-Use the arrow keys to select and Enter to open. Tab switches between
-manuals and checking a proposed command. Quote commands as a single argument.
+Use the arrow keys to select and Enter to open. Page Up and Page Down
+scroll the preview. In terminals with mouse reporting, scroll over the
+list or preview, drag a scroll indicator or click a passage to read it.
+Tab switches between manuals and checking a proposed command.
+Quote commands as a single argument.
 .PP
 In a manual, / finds text, n and N follow matches, o lists sections,
 t lists terms and s displays the source.

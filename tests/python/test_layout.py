@@ -1,0 +1,254 @@
+"""The composer and book stay in place as terminal views change."""
+import base64
+import os
+import re
+import unittest
+
+from harness import assert_stopped
+import test_agents
+
+
+class LayoutTests(unittest.TestCase):
+    resize = test_agents.AgentTests.resize
+    cleanup_process = test_agents.AgentTests.cleanup_process
+    expect = test_agents.AgentTests.expect
+    expect_exit = test_agents.AgentTests.expect_exit
+    quit_browser = test_agents.AgentTests.quit_browser
+
+    def start(self, *args, **kwargs):
+        test_agents.AgentTests.start(self, *args, size=self.size, **kwargs)
+
+    def launch(self, mode, size=(24, 100)):
+        self.size = size
+        self.origin = None
+        test_agents.AgentTests.launch(self, mode=mode)
+        test_agents.AgentTests.cache_models(self)
+        self.expect(b"\x1b[?2026l")  # Finish the indexed home redraw.
+        self.frame(b"\x0e", b"Ask a question or describe a task")
+
+    def frame(self, keys, label):
+        """Check complete synchronized redraws, including transient states."""
+        while keys:
+            keys = keys[os.write(self.master, keys):]
+        output = self.expect(label) + label + self.expect(b"\x1b[?2026l")
+        frames = output.split(b"\x1b[?2026h")[1:]
+        self.assertTrue(frames, label)
+        for frame in frames:
+            plain = re.sub(r"\x1b\[[0-9;]*m", "", frame.decode())
+            if "Working" in plain and "Manwise" not in plain:
+                self.assertNotIn("\x1b[2K", plain)
+                self.assertLess(len(frame), 180)
+                continue
+            self.assertIn("Manwise", plain)
+            self.assertIn("(1)", plain)
+            borders = re.findall(r"\x1b\[(\d+);(\d+)H(╭─+╮)", plain)
+            self.assertEqual(len(borders), 1, label)
+            row, col, border = borders[0]
+            pos = int(row), int(col), len(border)
+            if self.origin is None:
+                # The 74-column composer reserves one cell at either edge.
+                self.assertEqual(pos[1:], ((self.size[1] - 74) // 2 + 2, 72))
+                self.origin = pos
+            self.assertEqual(pos, self.origin, label)
+        return frames[-1]
+
+    def test_commands_agent_review_answer_and_local_output(self):
+        self.launch("pwd")
+        self.frame(b"\x10", b"Commands")
+        self.frame(b"\x1b", b"Ask a question or describe a task")
+        picker = self.frame(b"@", b"Choose an agent")
+        for text in (b"Choose an agent", b"@codex", b"@claude"):
+            self.assertIn(text, picker)
+        self.assertNotIn(b"CLI default", picker)
+        self.frame(b"\r", b"CLI default")
+        question = self.frame(b"\x1b[B\r", b"Ask a question")
+        self.assertIn(b"nova-v3", question)
+        review = self.frame(b"Where am I?\x16", b"Review before sending")
+        self.assertIn(b"Review before sending", review)
+        self.assertNotIn(os.fsencode(self.root / "codex"), review)
+        self.assertIn(b"History", review)
+        self.assertIn(b"^V Full prompt", review)
+        review = self.frame(b"\x16", b"^V Summary")
+        self.assertIn(os.fsencode(self.root / "codex"), review)
+        self.assertIn(b"nova-v3", review)
+        self.assertFalse(self.starts.exists())
+        answer = self.frame(b"\r", b"^R Review")
+        self.assertIn(b"pwd", answer)
+        self.assertIn(b"Follow up", answer)
+        run = self.frame(b"\x12", b"Enter Run")
+        self.assertIn(b"/bin/pwd", run)
+        self.frame(b"\r", b"Esc back")
+        self.frame(b"\x0e", b"Ask a question or describe a task")
+        self.assertEqual(self.starts.read_text().splitlines(), ["codex"])
+        self.quit_browser()
+
+    def test_copy_feedback_stays_on_the_reply_footer(self):
+        self.launch("pwd")
+        self.frame(b"@\r", b"CLI default")
+        self.frame(b"\r", b"Ask a question")
+        answer = self.frame(b"Where am I?\r", b"^R Review")
+        copied = self.frame(b"\x19", b"Copy requested")
+        self.assertNotIn(b"OSC 52", copied)
+
+        def position(frame, label):
+            prefix = frame[:frame.index(label)]
+            return re.findall(rb"\x1b\[(\d+);(\d+)H", prefix)[-1]
+
+        for label in (b"^Y Copy", b"^T Check", b"^R Review"):
+            self.assertEqual(position(answer, label), position(copied, label))
+        self.assertEqual(position(copied, b"^Y Copy")[0], position(copied, b"Copy requested")[0])
+        self.frame(b"\x10", b"Choose an agent")
+        self.frame(b"\x1b", b"^R Review")
+        self.assertEqual(self.starts.read_text().splitlines(), ["codex"])
+        self.quit_browser()
+
+    def reply(self, text, label=b"^T Check"):
+        self.launch("answer")
+        (self.root / "stub.py").write_text(f"import sys\nsys.stdin.read()\nprint({text!r})\n")
+        self.frame(b"@\r", b"CLI default")
+        self.frame(b"\r", b"Ask a question")
+        return self.frame(b"Show matching lines\r", label)
+
+    def point(self, frame, label, offset, event="press", dy=0):
+        prefix = frame[:frame.index(label)]
+        row, col = map(int, re.findall(rb"\x1b\[(\d+);(\d+)H", prefix)[-1])
+        button = 32 if event == "drag" else 0
+        return f"\x1b[<{button};{col + offset};{row + dy}{'m' if event == 'release' else 'M'}".encode()
+
+    def clipboard(self, event, expected):
+        os.write(self.master, event)
+        before = self.expect(b"Copy requested")
+        payloads = re.findall(rb"\x1b\]52;c;([a-zA-Z0-9+/=]+)\x07", before)
+        self.assertEqual([base64.b64decode(p, validate=True) for p in payloads], [expected])
+        self.expect(b"\x1b[?2026l")
+        return before
+
+    def test_click_copies_exact_command_on_release_and_highlights_it(self):
+        command = b"grep -RInF -- 'specific text' ./data"
+        frame = self.reply("COMMAND " + command.decode())
+        pressed = self.frame(self.point(frame, command, 5), b"^T Check")
+        self.assertNotIn(b"]52;", pressed)
+        copied = self.clipboard(self.point(frame, command, 5, "release"), command)
+        self.assertIn(b"\x1b[7m" + command, copied)
+        self.frame(b"more", b"Enter Send")
+        self.clipboard(self.point(frame, command, 0) + self.point(frame, command, 0, "release"), command)
+        self.quit_browser()
+
+    def test_reverse_drag_includes_wide_and_combining_characters(self):
+        command = "grep '界e\u0301' data"
+        frame = self.reply("COMMAND " + command)
+        self.frame(self.point(frame, b"grep", 8), b"^T Check")
+        drag = self.frame(self.point(frame, b"grep", 7, "drag"), b"^T Check")
+        selection = "界e\u0301".encode()
+        self.assertIn(b"\x1b[7m" + selection, drag)
+        self.clipboard(self.point(frame, b"grep", 7, "release"), selection)
+        self.quit_browser()
+
+    def test_drag_within_one_glyph_and_repeat_copy(self):
+        frame = self.reply("COMMAND grep '界' data")
+        wide = "界".encode()
+        events = self.point(frame, b"grep", 6) + self.point(frame, b"grep", 7, "drag")
+        self.clipboard(events + self.point(frame, b"grep", 7, "release"), wide)
+        self.clipboard(b"\x19", wide)
+        self.clipboard(self.point(frame, b"^Y Copy", 3) + self.point(frame, b"^Y Copy", 3, "release"), wide)
+        # A drag back to the starting cell is still a selection.
+        events = self.point(frame, b"grep", 0) + self.point(frame, b"grep", 2, "drag")
+        self.clipboard(events + self.point(frame, b"grep", 0, "release"), b"g")
+        self.quit_browser()
+
+    def test_blank_line_is_a_selection_boundary_in_both_directions(self):
+        frame = self.reply("First.\n\nSecond.", b"Esc Back")
+        blank = self.point(frame, b"First", 3, "drag", dy=1) + self.point(frame, b"First", 3, "release", dy=1)
+        self.clipboard(self.point(frame, b"First", 0) + blank, b"First.\n")
+        self.clipboard(self.point(frame, b"Second", 5) + blank, b"\nSecond")
+        self.quit_browser()
+
+    def test_drag_across_soft_wrap_does_not_insert_a_newline(self):
+        text = "grep " + "a" * 52 + " " + "b" * 21
+        frame = self.reply("COMMAND " + text)
+        events = self.point(frame, b"grep", 55) + self.point(frame, b"bbbb", 2, "drag")
+        self.clipboard(events + self.point(frame, b"bbbb", 2, "release"), b"aa bbb")
+        self.quit_browser()
+
+    def test_prose_copies_only_when_selected_and_preserves_line_breaks(self):
+        frame = self.reply("First sentence.\nSecond sentence.", b"Esc Back")
+        events = self.point(frame, b"First", 1) + self.point(frame, b"First", 1, "release")
+        os.write(self.master, events)
+        self.expect(b"\x1b[?2026l")
+        self.assertNotIn(b"]52;", self.expect(b"\x1b[?2026l"))
+        self.assertNotIn(b"]52;", self.frame(b"\x19", b"Esc Back"))
+        events = self.point(frame, b"First", 6) + self.point(frame, b"Second", 5, "drag")
+        self.clipboard(events + self.point(frame, b"Second", 5, "release"), b"sentence.\nSecond")
+        self.quit_browser()
+
+    def test_commands_filter_matches_tasks_and_keys(self):
+        self.launch("answer")
+        menu = self.frame(b"\x10", b"Enter Choose")
+        self.assertIn(b"1 / 8", menu)
+        self.assertIn(b"^N", menu)
+        found = self.frame(b"flag check", b"Enter Choose")
+        self.assertIn(b"1 / 1", found)
+        self.assertIn(b"Check a command", found)
+        self.assertNotIn(b"Browse manuals", found)
+        empty = self.frame(b"X", b"No matching commands")
+        self.assertIn(b"^U Clear", empty)
+        self.frame(b"\x15", b"1 / 8")
+        self.frame(b"f5", b"Reload the list")
+        self.frame(b"\x1b", b"Ask a question")
+        self.quit_browser()
+
+    def test_review_page_keys_do_not_skip_question_text(self):
+        self.launch("answer")
+        self.frame(b"@\r", b"CLI default")
+        self.frame(b"\r", b"Ask a question")
+        # At this size each 68-cell token fills exactly one review row.
+        text = "".join(f"row{i:02}" + "x" * 63 for i in range(36))
+        self.frame(b"\x1b[200~" + text.encode() + b"\x1b[201~\x16", b"Review before sending")
+        review = self.frame(b"\x16", b"Enter Send")
+        # Exclude the fixed draft summary, which displays a truncated token.
+        token = rb"row(\d+)x{63}"
+        first = re.findall(token, review)
+        if not first:  # The instructions may fill a short first page.
+            first = re.findall(token, self.frame(b"\x1b[6~", b"Enter Send"))
+        self.assertTrue(first)
+        self.assertEqual(int(first[0]), 0)
+        second = re.findall(token, self.frame(b"\x1b[6~", b"Enter Send"))
+        self.assertTrue(first and second)
+        self.assertEqual(int(second[0]), int(first[-1]) + 1)
+        self.assertEqual(re.findall(token, self.frame(b"\x1b[5~", b"Enter Send")), first)
+        self.assertFalse(self.starts.exists())
+        self.quit_browser()
+
+    def test_wait_animation_elapsed_time_and_cancel_in_short_terminal(self):
+        self.launch("stall", size=(18, 80))
+        self.frame(b"@\r", b"CLI default")
+        self.frame(b"\r", b"Ask a question")
+        waiting = self.frame(b"Wait here\r", b"Esc Cancel")
+        self.assertIn(b"Working", waiting)
+        self.assertIn(b"Waiting for reply", waiting)
+        # Read actual redraws until the displayed clock advances. A busy
+        # terminal may skip animation steps, so accept any distinct pulses.
+        pulses = set()
+        for _ in range(20):
+            plain = re.sub(r"\x1b\[[0-9;]*m", "", waiting.decode())
+            status = re.search(r"([▁-█]+)\s+Working[^\d\x1b]*(\d+)s", plain)
+            self.assertIsNotNone(status)
+            pulses.add(status[1])
+            if int(status[2]) >= 1 and len(pulses) > 1:
+                break
+            waiting = self.expect(b"\x1b[?2026l")
+            if b"Agent failed" in waiting:
+                test_agents.fixture_failure(self, "Agent failed")
+            self.assertNotIn(b"\x1b[2K", waiting)
+            self.assertLess(len(waiting), 180)
+        else:
+            self.fail("The waiting indicator did not animate and advance its timer")
+        pids = test_agents.wait_for_agent(self)
+        restored = self.frame(b"\x1b", b"Enter Send")
+        self.assertIn(b"Wait here", restored)
+        assert_stopped(self, pids)
+        self.quit_browser()
+
+
+if __name__ == "__main__":
+    unittest.main(verbosity=2)

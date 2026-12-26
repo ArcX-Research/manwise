@@ -3,13 +3,16 @@ import json
 import os
 from pathlib import Path
 import re
+import select
 import shlex
+import shutil
 import signal
 import sys
 import tempfile
+import time
 import unittest
 
-from harness import UNCONFINED, assert_stopped, wait_pids
+from harness import UNCONFINED, assert_stopped
 import test_terminal
 
 
@@ -44,8 +47,52 @@ if mode == "propose":
 if mode == "pwd":
     print("pwd")
     sys.exit(0)
+if mode == "check":
+    print("test --beta")
+    sys.exit(0)
 print("\x1b]2;UNTRUSTED TITLE\x07SCRIPTED ACTIVE " + provider)
 """
+
+
+def click_label(case, label, frame=None):
+    """Click the last word of a label using the field's actual terminal position."""
+    before = case.expect(label) if frame is None else frame[:frame.index(label)]
+    positions = list(re.finditer(rb"\x1b\[(\d+);(\d+)H", before))
+    case.assertTrue(positions, label)
+    last = positions[-1]
+    row, col = map(int, last.groups())
+    # These labels and their prefixes use one cell per character.
+    prefix = re.sub(rb"\x1b\[[0-9;]*m", b"", before[last.end():])
+    col += len(prefix.decode()) + len(label) - 2
+    return f"\x1b[<0;{col};{row}M\x1b[<0;{col};{row}m".encode()
+
+
+def fixture_failure(case, reason):
+    starts = case.starts.read_text().splitlines() if case.starts.exists() else []
+    case.fail(f"{reason} before the fixture reported its process IDs. "
+              f"Started providers {starts}, prompt received {(case.root / 'turn').exists()}, "
+              f"browser exit {case.process.poll()}. Check fixture startup and fork under load.")
+
+
+def wait_for_agent(case):
+    """Drain progress redraws so a full PTY cannot block the browser."""
+    marker = case.root / "pids"
+    deadline = time.monotonic() + 10
+    output, case.pending = case.pending, b""
+    while True:
+        if b"Agent failed" in output:
+            fixture_failure(case, "Agent failed")
+        if marker.exists():
+            pids = marker.read_text().split()
+            if len(pids) == 2:
+                return [int(pid) for pid in pids]
+        if case.process.poll() is not None:
+            fixture_failure(case, "Browser exited")
+        left = deadline - time.monotonic()
+        if left <= 0:
+            fixture_failure(case, "Timed out")
+        if select.select([case.master], [], [], min(left, 0.05))[0]:
+            output = output[-32:] + os.read(case.master, 65536)
 
 
 class AgentTests(unittest.TestCase):
@@ -71,35 +118,71 @@ class AgentTests(unittest.TestCase):
         # Use absolute paths for the interpreter. Never inherit a real
         # provider, home directory, configuration or account variables.
         command = shlex.join([sys.executable, "-I", "-S", str(script)])
+        env = {"PATH": str(self.root), "HOME": str(self.root), "LANG": "C.UTF-8"}
         for name in ("codex", "claude"):
             program = self.root / name
             program.write_text(f'#!/bin/sh\nexec {command} "$0" "$@"\n')
             program.chmod(0o700)
-            self.assertTrue(os.access(program, os.X_OK))
-        self.start("browse", *UNCONFINED, *args,
-                   env={"PATH": str(self.root), "HOME": str(self.root), "LANG": "C.UTF-8"})
+            self.assertEqual(shutil.which(name, path=env["PATH"]), str(program))
+        self.start("browse", *UNCONFINED, *args, env=env)
         self.expect(b"indexed")
 
-    def choose(self, keys=b"\r"):
+    def choose(self, keys=b"\r\r"):
         self.press(b"@", b"Choose an agent")
-        self.expect(b"@codex")
-        self.expect(b"@claude")
-        self.press(keys, b"Ask a question")
+        os.write(self.master, keys)
+        picker = self.expect(b"Ask a question")
         self.assertFalse(self.starts.exists())
+        return picker
 
-    def review(self, provider, text):
-        self.press(text.encode() + b"\r", b"Review before sending")
-        # Never send unless the UI resolved this exact fixture.
-        self.expect(os.fsencode(self.root / provider))
+    def picker(self, keys):
+        """Read a single picker redraw so hidden rows cannot match an old frame."""
+        self.press(keys, b"Choose an agent")
+        return self.expect(b"\x1b[?2026l")
+
+    def review(self, provider, text, model=None):
+        # Start with a short summary. A second Ctrl-V shows the exact prompt.
+        self.press(text.encode() + b"\x16", b"Review before sending")
+        executable = os.fsencode(self.root / provider)
+        summary = self.expect(b"^V Full prompt")
+        self.assertIn(b"History", summary)
+        self.assertNotIn(executable, summary)
+        self.press(b"\x16", b"Review before sending")
+        review = self.expect(executable)
+        if model:
+            review += self.expect(b"Enter Send")
+            self.assertIn(model.encode(), review)
         self.assertEqual(self.starts.read_text().splitlines() if self.starts.exists() else [], self.sent)
 
-    def send(self, provider, question):
-        os.write(self.master, b"\x13")  # Ctrl+S
-        before = self.expect(b"SCRIPTED ACTIVE " + provider.encode())
-        self.assertNotIn(b"UNTRUSTED TITLE", before)
+    def send(self, provider, question, model=None, *, keys=b"\r", effort=None):
+        os.write(self.master, keys)
+        # An earlier answer remains visible while editing. Only accept a
+        # reply after the new send has cleared the field.
+        self.assertNotIn(b"Review before sending", self.expect(b"Waiting for reply"))
+        marker = b"SCRIPTED ACTIVE " + provider.encode()
+        before = self.expect(marker)
+        self.reply = before.rsplit(b"\x1b[?2026h", 1)[-1] + marker + self.expect(b"\x1b[?2026l")
+        self.assertNotIn(b"UNTRUSTED TITLE", self.reply)
+        self.assertIn(b"Follow up", self.reply)
         self.sent.append(provider)
         self.assertEqual(self.starts.read_text().splitlines(), self.sent)
         turn = json.loads((self.root / "turn").read_text())
+        args = turn["args"]
+        self.assertNotIn("-m", args)
+        self.assertFalse(any(arg.startswith("--model=") for arg in args))
+        self.assertEqual(args.count("--model"), int(model is not None))
+        if model:
+            self.assertEqual(args[args.index("--model") + 1], model)
+        overrides = [arg for arg in args if "model_reasoning_effort" in arg]
+        if effort and provider == "codex":
+            self.assertEqual(overrides, [f'model_reasoning_effort="{effort}"'])
+            self.assertEqual(args[args.index(overrides[0]) - 1], "-c")
+        else:
+            self.assertFalse(overrides)
+        if effort and provider == "claude":
+            self.assertEqual(args.count("--effort"), 1)
+            self.assertEqual(args[args.index("--effort") + 1], effort)
+        else:
+            self.assertNotIn("--effort", args)
         self.assertIn(question, turn["prompt"])
         self.assertNotIn(question, " ".join(turn["args"]))
         self.assertLessEqual(len(turn["prompt"].encode()), 16384)
@@ -111,27 +194,424 @@ class AgentTests(unittest.TestCase):
         os.write(self.master, b"\x11")
         self.expect_exit()
 
+    def cache_models(self, models=None):
+        cache = self.root / ".codex" / "models_cache.json"
+        cache.parent.mkdir(mode=0o700)
+        if models is None:
+            models = [
+                {"slug": "shadow-v1", "display_name": "Shadow", "visibility": "hide", "priority": 0},
+                {"slug": "night-astra-v2", "display_name": "Astra", "visibility": "list", "priority": 2},
+                {"slug": "nova-v3", "display_name": "Nova", "visibility": "list", "priority": 1},
+            ]
+        cache.write_text(json.dumps({"models": models}))
+        cache.chmod(0o600)
+        return cache
+
+    def test_typing_on_answer_starts_follow_up_without_an_extra_enter(self):
+        self.launch()
+        self.choose()
+        self.send("codex", "First message", keys=b"First message\r")
+        os.write(self.master, b"Can you clarify?")
+        draft = self.expect(b"Can you clarify?") + self.expect(b"\x1b[?2026l")
+        self.assertIn(b"SCRIPTED ACTIVE codex", draft)
+        self.assertEqual(self.starts.read_text().splitlines(), ["codex"])
+        turn = self.send("codex", "Can you clarify?")
+        self.assertIn("Can you clarify?", turn["prompt"].splitlines())
+        self.assertIn("First message", turn["prompt"])
+        self.assertIn("SCRIPTED ACTIVE codex", turn["prompt"])
+        self.quit_browser()
+
+    def test_explain_topic_includes_its_local_manual_without_paths_or_command_list(self):
+        self.launch()
+        self.choose()
+        turn = self.send("codex", "explain demo", keys=b"explain demo\r")
+        prompt = turn["prompt"]
+        self.assertIn("Local reference", prompt)
+        self.assertIn("demo(1)", prompt)
+        self.assertIn("Reads each file and prints a summary.", prompt)
+        for private in (str(Path.cwd()), str(self.root), turn["cwd"], "man1/demo.1"):
+            self.assertNotIn(private, prompt)
+        self.assertNotIn("Prefer these commands", prompt)
+        self.quit_browser()
+
+    def launch_search_manuals(self):
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        manuals = Path(directory.name).resolve()
+        (manuals / "whatis").write_text(
+            "find(1) - walk a file hierarchy\n"
+            "grep(1) - print lines matching a pattern\n"
+        )
+        pages = manuals / "man1"
+        pages.mkdir()
+        # A mention in the synopsis cannot supply the definition. Put it
+        # beyond the opening twelve lines returned by a plain page lookup.
+        definition = "Match the last component of the pathname against the supplied pattern."
+        (pages / "find.1").write_text(
+            "FIND(1)\n\nNAME\n       find - walk a file hierarchy\n\n"
+            "SYNOPSIS\n       find path -name pattern\n\nDESCRIPTION\n"
+            "       Visit every entry below the starting path.\n"
+            "       Evaluate each expression for every entry.\n"
+            "       Print matching entries by default.\n\nOPTIONS\n"
+            f"       -name pattern\n              {definition}\n"
+        )
+        (pages / "grep.1").write_text(
+            "GREP(1)\n\nNAME\n       grep - print lines matching a pattern\n\n"
+            "DESCRIPTION\n       Read each input file and print matching lines.\n"
+        )
+        self.launch("--manpath", str(manuals))
+        self.choose()
+        return manuals, definition
+
+    def test_cancelled_preview_does_not_replace_the_previous_manual_or_option(self):
+        _, definition = self.launch_search_manuals()
+        prompt = self.send("codex", "find -name", keys=b"find -name\r")["prompt"]
+        self.assertIn(definition, prompt)
+        self.press(b"grep\x16", b"Review before sending")
+        self.assertIn(b"grep(1)", self.expect(b"Esc Edit"))
+        os.write(self.master, b"\x1b")
+        restored = self.expect(b"Enter Send").rsplit(b"\x1b[?2026h", 1)[-1]
+        self.assertIn(b"grep", restored)
+        self.assertIn(b"find(1)", restored)
+        self.assertIn(b"SCRIPTED ACTIVE codex", restored)
+        self.assertNotIn(b"grep(1)", restored)
+        follow_up = self.send("codex", "why?", keys=b"\x15why?\r")["prompt"]
+        self.assertIn("find(1)", follow_up)
+        self.assertIn(definition, follow_up)
+        self.assertNotIn("grep(1)", follow_up)
+        self.quit_browser()
+
+    def test_search_clarifications_keep_the_option_definition_until_the_task_changes(self):
+        manuals, definition = self.launch_search_manuals()
+        for question in ("command to search files", "by filename",
+                         "just share the command, do not worry about text"):
+            with self.subTest(question=question):
+                prompt = self.send("codex", question, keys=question.encode() + b"\r")["prompt"]
+                self.assertIn("Local reference", prompt)
+                self.assertIn("find(1)", prompt)
+                self.assertIn("-name pattern", prompt)
+                self.assertIn(definition, prompt)
+                self.assertNotIn(str(manuals), prompt)
+        question = "search file contents for ALERT"
+        prompt = self.send("codex", question, keys=question.encode() + b"\r")["prompt"]
+        self.assertIn("grep(1)", prompt)
+        self.assertIn("Read each input file and print matching lines.", prompt)
+        self.assertNotIn(definition, prompt)
+        question = "command to search in a file"
+        prompt = self.send("codex", question, keys=question.encode() + b"\r")["prompt"]
+        self.assertIn("grep(1)", prompt)
+        self.assertNotIn(definition, prompt)
+        greeting = self.send("codex", "hello", keys=b"hello\r")
+        self.assertNotIn("Local reference", greeting["prompt"])
+        self.press(b"\t", b"Manuals off")
+        off = self.send("codex", "command to search files", keys=b"command to search files\r")
+        self.assertNotIn("Local reference", off["prompt"])
+        self.assertNotIn(definition, off["prompt"])
+        self.quit_browser()
+
+    def test_follow_up_keeps_the_last_three_exchanges(self):
+        self.launch()
+        self.choose()
+        messages = ("Turn alpha", "Turn beta", "Turn gamma", "Turn delta", "Turn epsilon")
+        for i, message in enumerate(messages):
+            turn = self.send("codex", message, keys=message.encode() + b"\r")
+            for earlier in messages[max(0, i - 3):i]:
+                self.assertIn(earlier, turn["prompt"])
+            for expired in messages[:max(0, i - 3)]:
+                self.assertNotIn(expired, turn["prompt"])
+        self.quit_browser()
+
+    def test_empty_enter_and_paste_keep_answer_without_submitting(self):
+        self.launch()
+        self.choose()
+        self.send("codex", "Original", keys=b"Original\r")
+        os.write(self.master, b"\r")
+        empty = self.expect(b"\x1b[?2026l")
+        self.assertIn(b"Edit", empty)
+        self.assertIn(b"SCRIPTED ACTIVE codex", empty)
+        self.assertIn(b"Follow up", empty)
+        os.write(self.master, b"\x1b[D\x1b[C\x1b[200~Pasted draft\x1b[201~")
+        draft = self.expect(b"Pasted draft") + self.expect(b"\x1b[?2026l")
+        self.assertIn(b"SCRIPTED ACTIVE codex", draft)
+        self.assertEqual(self.starts.read_text().splitlines(), ["codex"])
+        turn = self.send("codex", "Pasted draft")
+        self.assertIn("Pasted draft", turn["prompt"].splitlines())
+        self.quit_browser()
+
+    def test_click_on_answer_prompt_edits_original_at_a_wide_character(self):
+        self.launch()
+        self.choose()
+        self.send("codex", "te漢st", keys="te漢st\r".encode())
+        os.write(self.master, click_label(self, b"You", self.reply))
+        recalled = self.expect(b"\x1b[?2026l")
+        self.assertIn("te漢st".encode(), recalled)
+        # The prompt starts at column 19. Its third character spans 21–22.
+        self.press(b"\x1b[<0;23;11M\x1b[<0;23;11mX", "te漢Xst".encode())
+        turn = self.send("codex", "te漢Xst")
+        self.assertNotIn("SCRIPTED ACTIVE codex", turn["prompt"])
+        self.quit_browser()
+
+    def test_up_recalls_original_prompt_for_left_and_ctrl_a_edits(self):
+        self.launch()
+        self.choose()
+        self.send("codex", "Plan?", keys=b"Plan?\r")
+        self.press(b"\x1b[A\x1b[Ds", b"Plans?")
+        self.send("codex", "Plans?")
+        self.press(b"\x1b[A\x01Any ", b"Any Plans?")
+        self.send("codex", "Any Plans?")
+        self.quit_browser()
+
+    def test_effort_is_preserved_for_a_model_and_reset_when_switching(self):
+        self.launch()
+        self.cache_models([{"slug": slug, "visibility": "list", "supported_reasoning_levels":
+                            [{"effort": "low"}, {"effort": "high"}]} for slug in ("nova-v3", "astra-v2")])
+        self.choose(b"nova\t\r")
+        self.send("codex", "First message", "nova-v3", keys=b"First message\r", effort="low")
+        self.press(b"\x0e", b"Ask a question or describe a task")
+        self.send("codex", "Another message", "nova-v3", keys=b"Another message\r", effort="low")
+        self.press(b"\x0e", b"Ask a question or describe a task")
+        self.press(b"@", b"Choose an agent")
+        self.press(b"astra\r", b"Ask a question")
+        self.send("codex", "New model", "astra-v2", keys=b"New model\r")
+        self.quit_browser()
+
+    def test_empty_question_shortcuts_change_model_and_search_manuals(self):
+        self.launch()
+        self.cache_models()
+        self.choose()
+        self.press(b"@", b"Choose an agent")
+        os.write(self.master, b"astra\r")
+        editor = self.expect(b"Ask a question").rsplit(b"\x1b[?2026h", 1)[-1]
+        self.assertIn(b"night-astra-v2", editor)
+        self.press(b"/demo", b"a manual page for tests")
+        self.press(b"\r", b"DEMO(1)")
+        self.quit_browser()
+        self.assertFalse(self.starts.exists())
+
+    def test_pasted_id_selects_a_model_deep_in_a_large_catalog(self):
+        self.launch()
+        self.cache_models([{"slug": f"orbit-{i:04}", "display_name": f"Orbit {i}",
+                            "visibility": "list", "priority": i} for i in range(2500)])
+        self.choose(b"\x1b[200~orbit-2479\x1b[201~\r")
+        self.review("codex", "Check the selection", "orbit-2479")
+        self.send("codex", "Check the selection", "orbit-2479")
+        self.quit_browser()
+
+    def test_removed_model_requires_a_new_choice_before_another_send(self):
+        self.launch()
+        cache = self.cache_models()
+        self.choose(b"astra\r")
+        self.press(b"\x0e", b"Ask a question or describe a task")
+        cache.unlink()
+        self.press(b"Another message\r", b"Choose an agent")
+        self.expect(b"Agent changed")
+        self.quit_browser()
+        self.assertFalse(self.starts.exists())
+
+    def test_removed_model_does_not_receive_follow_up_or_previous_exchange(self):
+        self.launch()
+        cache = self.cache_models()
+        self.choose(b"astra\r")
+        self.send("codex", "First message", "night-astra-v2", keys=b"First message\r")
+        cache.unlink()
+        self.press(b"One more thing\r", b"Agent changed")
+        self.press(b"\r", b"CLI default")
+        self.press(b"\r", b"One more thing")
+        self.assertEqual(self.starts.read_text().splitlines(), ["codex"])
+        turn = self.send("codex", "One more thing")
+        self.assertNotIn("First message", turn["prompt"])
+        self.quit_browser()
+
+    def test_first_visible_model_is_reviewed_and_kept_for_follow_up(self):
+        self.launch()
+        self.cache_models()
+        collapsed = self.picker(b"@")
+        self.assertRegex(collapsed, rb"@codex.*?@claude")
+        self.assertNotRegex(collapsed, rb"CLI default|Nova|Astra")
+        picker = self.picker(b"\r")
+        self.assertRegex(picker, rb"@codex.*?CLI default.*?Nova.*?Astra.*?@claude")
+        self.assertEqual(picker.count(b"CLI default"), 1)
+        self.assertNotIn(b"shadow", picker.lower())
+        self.press(b"\x1b[B\r", b"Ask a question")
+        self.review("codex", "First turn", "nova-v3")
+        self.send("codex", "First turn", "nova-v3")
+        self.press(b"\r", b"Edit")
+        follow_up = self.send("codex", "Follow up", "nova-v3", keys=b"Follow up\r")
+        self.assertIn("First turn", follow_up["prompt"])
+        self.assertIn("SCRIPTED ACTIVE codex", follow_up["prompt"])
+        self.quit_browser()
+
+    def test_model_substring_selects_exact_slug(self):
+        self.launch()
+        self.cache_models()
+        self.choose(b"astra\r")
+        self.review("codex", "Explain a command", "night-astra-v2")
+        self.send("codex", "Explain a command", "night-astra-v2")
+        self.press(b"\x1b", b"indexed")
+        self.press(b"\x0e", b"Ask a question or describe a task")
+        # A fresh draft sends directly with the previous selection.
+        self.send("codex", "Why is the sky blue?", "night-astra-v2", keys=b"Why is the sky blue?\r")
+        self.quit_browser()
+
+    def test_greeting_opens_picker_and_preserves_the_draft(self):
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        manuals = Path(directory.name).resolve()
+        (manuals / "whatis").write_text("hiutil(1) - create help indexes\n")
+        (manuals / "man1").mkdir()
+        (manuals / "man1/hiutil.1").write_text("HIUTIL(1)\nBuild a help index.\n")
+        self.launch("--manpath", str(manuals))
+        self.press(b"hi", b"hi")
+        self.assertFalse(self.starts.exists())
+        os.write(self.master, b"\r")
+        self.assertNotIn(b"hiutil", self.expect(b"Choose an agent").lower())
+        self.assertNotIn(b"CLI default", self.expect(b"\x1b[?2026l"))
+        self.press(b"\r", b"CLI default")
+        self.expect(b"Enter Send")
+        self.assertFalse(self.starts.exists())
+        turn = self.send("codex", "hi")
+        self.assertIn("hi", turn["prompt"].splitlines())
+        self.assertNotIn("hiutil", turn["prompt"])
+        self.assertNotIn("Local reference", turn["prompt"])
+        self.press(b"\x1b", b"indexed")
+        self.quit_browser()
+
+    def test_enter_keeps_cli_default_even_with_cached_models(self):
+        self.launch()
+        self.cache_models()
+        self.choose()
+        self.press(b"Use the default", b"Use the default")
+        self.assertFalse(self.starts.exists())
+        self.send("codex", "Use the default")
+        self.quit_browser()
+
+    def test_home_ctrl_v_reviews_before_and_after_choosing_a_model(self):
+        self.launch()
+        self.cache_models()
+        self.press(b"Leave this unsent\x16", b"Choose an agent")
+        self.press(b"astra\r", b"Review before sending")
+        self.expect(b"^V Full prompt")
+        self.press(b"\x16", b"Review before sending")
+        self.expect(os.fsencode(self.root / "codex"))
+        self.expect(b"night-astra-v2")
+        self.expect(b"Help with a terminal task")
+        self.assertFalse(self.starts.exists())
+        self.press(b"\x0e", b"Ask a question or describe a task")
+        self.review("codex", "Still unsent", "night-astra-v2")
+        self.assertFalse(self.starts.exists())
+        self.quit_browser()
+
+    def test_model_click_with_home_draft_opens_editor_without_sending(self):
+        self.launch()
+        self.cache_models()
+        self.press(b"Draft only\r", b"Choose an agent")
+        os.write(self.master, click_label(self, b"@codex"))
+        self.press(click_label(self, b"Nova"), b"Draft only")
+        self.expect(b"Enter Send")
+        self.assertFalse(self.starts.exists())
+        self.send("codex", "Draft only", "nova-v3")
+        self.quit_browser()
+
+    def test_arrows_expand_collapse_and_choose_another_provider(self):
+        self.launch()
+        self.cache_models()
+        self.picker(b"@")
+        self.assertIn(b"Nova", self.picker(b"\x1b[C"))
+        self.assertNotIn(b"CLI default", self.picker(b"\x1b[D"))
+        self.press(b"\x1b[B\r\r", b"Ask a question")
+        self.review("claude", "Change provider")
+        self.send("claude", "Change provider")
+        self.quit_browser()
+
+    def cache_claude(self):
+        directory = self.root
+        for part in (".claude", "cache", "model-catalog"):
+            directory /= part
+            directory.mkdir(mode=0o700)
+        models = [
+            {"section": "main", "id": "claude-first-2", "name": "First"},
+            {"section": "main", "id": "claude-second-3", "name": "Second",
+             "thinking": {"type": "effort", "effort_options": [{"id": "high"}, {"id": "max"}]}},
+        ]
+        cache = directory / "snapshot.json"
+        cache.write_text(json.dumps({"version": 2, "fetchedAt": 100,
+                                     "catalog": {"surface": "cc", "config": {"models": models}}}))
+        cache.chmod(0o600)
+
+    def test_claude_effort_uses_the_selected_models_supported_levels(self):
+        self.launch()
+        self.cache_claude()
+        self.choose(b"second claude\t\r")
+        self.send("claude", "Explain this", "claude-second-3", keys=b"Explain this\r", effort="high")
+        self.quit_browser()
+
+    def test_click_both_provider_headers_and_a_child_model(self):
+        self.launch()
+        self.cache_models()
+        self.cache_claude()
+        initial = self.picker(b"@")
+        self.assertNotRegex(initial, rb"CLI default|Nova|Astra|First|Second")
+        codex = self.picker(click_label(self, b"@codex", initial))
+        self.assertRegex(codex, rb"@codex.*?CLI default.*?Nova.*?Astra.*?@claude")
+        self.assertNotIn(b"Second", codex)
+        closed = self.picker(click_label(self, b"@codex", codex))
+        self.assertNotRegex(closed, rb"CLI default|Nova|Astra")
+        claude = self.picker(click_label(self, b"@claude", closed))
+        self.assertRegex(claude, rb"@codex.*?@claude.*?CLI default.*?First.*?Second")
+        self.assertNotIn(b"Nova", claude)
+        self.press(click_label(self, b"Second", claude), b"Ask a question")
+        self.assertFalse(self.starts.exists())
+        self.review("claude", "Explain this", "claude-second-3")
+        self.send("claude", "Explain this", "claude-second-3")
+        self.quit_browser()
+
+    def test_reopened_picker_starts_collapsed_on_the_selected_provider(self):
+        self.launch()
+        self.cache_models()
+        self.cache_claude()
+        self.choose(b"claude\r")
+        reopened = self.picker(b"@")
+        self.assertNotRegex(reopened, rb"CLI default|Nova|Astra|First|Second")
+        expanded = self.picker(b"\r")
+        self.assertIn(b"Second", expanded)
+        self.assertNotIn(b"Nova", expanded)
+        self.assertFalse(self.starts.exists())
+        self.quit_browser()
+
+    def test_filter_across_providers_accepts_words_in_any_order(self):
+        self.launch()
+        self.cache_models()
+        self.cache_claude()
+        for query, provider, model in (("codex astra", "codex", "night-astra-v2"),
+                                       ("second claude", "claude", "claude-second-3")):
+            self.choose(query.encode() + b"\r")
+            self.review(provider, "Check the destination", model)
+            self.assertFalse(self.starts.exists())
+            self.press(b"\x0e", b"Ask a question or describe a task")
+        self.quit_browser()
+
     def test_review_edit_and_send_to_codex(self):
         self.launch()
         self.choose()
         self.review("codex", "Private question")
-        self.expect(b"Private question")
-        self.press(b"\x1b", b"Ask a question")
+        self.press(b"\x1b[F", b"Private question")
+        self.press(b"\x1b", b"Enter Send")
         self.review("codex", " --timeout-ms 9")
-        turn = self.send("codex", "Private question --timeout-ms 9")
+        turn = self.send("codex", "Private question --timeout-ms 9", keys=b"\x13")
         self.assertNotIn("Private question", " ".join(turn["args"]))
         self.assertIn("--ephemeral", turn["args"])
         self.assertIn("read-only", turn["args"])
         self.assertNotIn("a manual page for tests", turn["prompt"])
-        self.press(b"\x1b", b"Find a tool")
+        self.press(b"\x1b", b"Ask a question or describe a task")
         self.quit_browser()
 
     def test_reader_sends_excerpt_to_claude_and_returns(self):
         self.launch("demo(1)")
         self.press(b"\r", b"DEMO(1)")
-        self.choose(b"\x1b[B\t")
+        self.choose(b"\x1b[B\r\r")
         self.review("claude", "Explain hidden entries")
-        self.expect(b"demo - a page for tests")
+        self.expect(b"Local reference")
+        self.press(b"\x1b[6~", b"demo - a page for tests")
         turn = self.send("claude", "Explain hidden entries")
         self.assertIn("--no-session-persistence", turn["args"])
         self.assertIn("demo - a page for tests", turn["prompt"])
@@ -149,7 +629,7 @@ class AgentTests(unittest.TestCase):
         self.review("codex", "Leave unsent")
         # A pasted Ctrl+S must never count as approval.
         self.press(b"\x1b[200~\x13\x1b[201~", b"Review before sending")
-        self.press(b"\x0e", b"Find a tool")  # Ctrl+N
+        self.press(b"\x0e", b"Ask a question or describe a task")  # Ctrl+N
         self.press(b"demo(1)\r", b"DEMO(1)")
         self.quit_browser()
         self.assertFalse(self.starts.exists())
@@ -158,7 +638,8 @@ class AgentTests(unittest.TestCase):
         self.launch()
         self.choose()
         self.review("codex", "Visible draft")
-        self.press(b"\x1b", b"Ask a question")
+        self.expect(b"Enter Send")
+        self.press(b"\x1b", b"Enter Send")
         self.resize(8, 38)
         self.process.send_signal(signal.SIGWINCH)
         self.expect(b"Resize to 40")
@@ -166,24 +647,24 @@ class AgentTests(unittest.TestCase):
             self.press(key, b"Resize to 40")
         self.resize(24, 100)
         self.process.send_signal(signal.SIGWINCH)
-        self.expect(b"Ask a question")
+        self.expect(b"Enter Send")
         self.review("codex", " restored")
-        self.expect(b"Visible draft restored")
+        self.press(b"\x1b[F", b"Visible draft restored")
         self.quit_browser()
         self.assertFalse(self.starts.exists())
 
-    def test_context_off_and_reviewed_follow_up(self):
+    def test_manuals_off_and_reviewed_follow_up(self):
         self.launch("demo(1)")
         self.press(b"\r", b"DEMO(1)")
         self.choose(b"claude\r")
-        self.press(b"\t", b"Manual context off")
+        self.press(b"\t", b"Manuals off")
         self.review("claude", "First question")
         first = self.send("claude", "First question")
         self.assertNotIn("Local reference", first["prompt"])
         self.assertNotIn("demo - a page for tests", first["prompt"])
-        self.press(b"\r", b"Ask a question")
+        self.press(b"\r", b"Edit")
         self.review("claude", "Second question")
-        self.expect(b"First question")
+        self.press(b"\x1b[F", b"First question")
         self.expect(b"SCRIPTED ACTIVE claude")
         second = self.send("claude", "Second question")
         self.assertIn("First question", second["prompt"])
@@ -196,17 +677,78 @@ class AgentTests(unittest.TestCase):
         self.launch(mode="propose")
         self.choose()
         self.review("codex", "Where am I?")
-        self.send("codex", "Where am I?")
+        os.write(self.master, b"\r")
+        self.assertIn(b"pwd extra", self.expect(b"^Y Copy"))
+        self.assertEqual(self.starts.read_text().splitlines(), ["codex"])
         self.press(b"\x12", b"Copy only")  # Ctrl+R
-        self.press(b"\r", b"Ask a question")
+        self.press(b"\r", b"Edit")
+        self.quit_browser()
+
+    def test_escape_from_command_check_restores_reply_draft_and_reader(self):
+        self.launch("demo(1)", mode="check")
+        self.cache_models()
+        self.press(b"\r", b"DEMO(1)")
+        self.press(b"/hidden entries\r", b"Match 1/1")
+        self.choose(b"astra\r")
+        self.press(b"Explain this option\r", b"Waiting for reply")
+        self.expect(b"test --beta")
+        self.expect(b"^T Check")
+        self.sent.append("codex")
+        self.press(b"\x14", b"mentioned")
+        self.press(b"\r", b"Line 7 of 9")
+        self.press(b"\x1b", b"mentioned")
+        os.write(self.master, b"\x1b")
+        restored = self.expect(b"^T Check").rsplit(b"\x1b[?2026h", 1)[-1]
+        for text in (b"night-astra-v2", b"Explain this option", b"demo(1)", b"test --beta"):
+            self.assertIn(text, restored)
+        self.assertEqual(self.starts.read_text().splitlines(), self.sent)
+        self.press(b"Why?\x1b[D\x14", b"Check a command")
+        self.press(b"\x1b", b"Why?")
+        (self.root / "mode").write_text("answer")
+        turn = self.send("codex", "Why now?", "night-astra-v2", keys=b" now\r")
+        for text in ("Explain this option", "test --beta", "Include hidden entries."):
+            self.assertIn(text, turn["prompt"])
+        self.press(b"\x1b", b"Match 1/1")
+        self.expect(b"Include hidden entries.")
+        self.quit_browser()
+
+    def test_cancel_picker_or_local_review_inside_check_retains_original_reply(self):
+        self.launch(mode="check")
+        self.choose()
+        self.press(b"Show the option\r", b"^T Check")
+        self.press(b"draft\x1b[D\x14", b"mentioned")
+        self.press(b"\x10ask an agent\r", b"Choose an agent")
+        self.press(b"\x1b", b"mentioned")
+        self.press(b"\r", b"Line 7 of 9")
+        self.press(b"@", b"Choose an agent")
+        self.press(b"\x1b", b"Line 7 of 9")
+        self.press(b"\x1b", b"mentioned")
+        self.press(b"\x15show hidden files by size", b"ls -lahS")
+        self.press(b"\x12", b"Review local command")
+        self.press(b"\x1b", b"ls -lahS")
+        self.press(b"\x1b", b"draft")
+        self.expect(b"test --beta")
+        self.press(b"X", b"drafXt")
+        self.assertEqual(self.starts.read_text().splitlines(), ["codex"])
+        self.quit_browser()
+
+    def test_new_search_discards_the_reply_behind_a_command_check(self):
+        self.launch(mode="check")
+        self.choose()
+        self.press(b"Explain this option\r", b"^T Check")
+        self.press(b"\x14", b"Check a command")
+        self.press(b"\x0e", b"Ask a question or describe a task")
+        self.press(b"\ttest --beta", b"mentioned")
+        self.press(b"\x1b", b"Ask a question or describe a task")
+        self.assertEqual(self.starts.read_text().splitlines(), ["codex"])
         self.quit_browser()
 
     def test_bare_pwd_requires_review_and_returns_to_answer(self):
         self.launch(mode="pwd")
-        self.choose(b"codex ")
+        self.choose(b"codex\r")
         self.review("codex", "Where am I?")
-        self.expect(b"^S Send")
-        os.write(self.master, b"\x13")
+        self.expect(b"Enter Send")
+        os.write(self.master, b"\r")
         self.assertIn(b"pwd", self.expect(b"^R Review"))
         self.press(b"\x12", b"Review local command")
         self.expect(b"/bin/pwd")
@@ -226,15 +768,31 @@ class AgentTests(unittest.TestCase):
         self.choose()
         self.review("codex", "Cancelable")
         os.write(self.master, b"\x13")
-        pids = wait_pids(self.root)
-        self.press(b"\x1b", b"Ask a question")
+        pids = wait_for_agent(self)
+        self.press(b"\x1b", b"Enter Send")
         assert_stopped(self, pids)
         self.assertEqual(self.starts.read_text().splitlines(), ["codex"])
         self.quit_browser()
 
+    def test_escape_cancels_pending_send_even_after_window_shrinks(self):
+        self.launch(mode="stall")
+        self.choose()
+        os.write(self.master, b"Cancelable\r")
+        pids = wait_for_agent(self)
+        self.resize(8, 38)
+        self.process.send_signal(signal.SIGWINCH)
+        self.expect(b"Resize to 40")
+        self.press(b"\x1b", b"Resize to 40")
+        assert_stopped(self, pids)
+        self.resize(24, 100)
+        self.process.send_signal(signal.SIGWINCH)
+        self.expect(b"Cancelable")
+        self.expect(b"Enter Send")
+        self.quit_browser()
+
     def test_error_keeps_diagnostics_private_and_does_not_switch_provider(self):
         self.launch(mode="fail")
-        self.choose(b"\x1b[B\r")
+        self.choose(b"\x1b[B\r\r")
         self.review("claude", "Unavailable")
         os.write(self.master, b"\x13")
         frame = self.expect(b"Agent failed")

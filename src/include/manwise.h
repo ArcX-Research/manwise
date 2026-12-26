@@ -302,6 +302,8 @@ void mw_call_start(mw_server *server, const cJSON *id, int modern, const cJSON *
 void mw_engine_poll(mw_server *server);
 int mw_engine_cancel(mw_server *server, const cJSON *id);
 int mw_engine_active(const mw_server *server, const cJSON *id);
+/* A scheduling hint only. Does not refresh or retain the page. */
+int mw_page_cached(mw_server *server, const char *topic, const char *section);
 size_t mw_engine_descriptors(const mw_server *server, int *descriptors, size_t capacity);
 int mw_engine_tick(const mw_server *server);
 void mw_engine_free(mw_server *server);

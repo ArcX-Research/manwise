@@ -1,14 +1,19 @@
 #include "browser.h"
+#include "audit.h"
+#include "sandbox.h"
+#include <unistd.h>
 #include <locale.h>
 #include <stdlib.h>
 #include <string.h>
+#include <strings.h>
 #include <sys/wait.h>
 
-const char *const mw_examples[3] = {"copy files", "printf(3)", "curl --max-tiem 10"};
+const char *const mw_examples[3] = {"/copy files", "printf(3)", "curl --max-tiem 10"};
 
 /* The index is a single fixed resolver request per session. It shares the
  * viewer's sandbox, root filtering and deadline, but never occupies a tool
  * slot. Exact names can already be opened while this request is pending. */
+enum { RESTORE_SELECTION = 2 };
 static void index_start(mw_browser *b) {
     mw_fetch *f = &b->index;
     if (f->active) mw_process_free(&f->process);
@@ -30,6 +35,7 @@ static void index_poll(mw_browser *b) {
     if (!error) error = mw_catalog_build(fresh, p->document, f->deadline);
     mw_process_free(p);
     f->active = 0;
+    b->preview_only = 0;
     if (error || !mw_catalog_size(fresh)) {
         b->index_error = error && !strcmp(error, "timeout") ? "Index timed out" : "Index unavailable";
         mw_catalog_free(fresh);
@@ -39,7 +45,7 @@ static void index_poll(mw_browser *b) {
         if (!b->check) {
             /* Discard all references to the old catalogue, even under a reader. */
             b->count = 0;
-            if (b->view == BROWSE) b->rerank = 1;
+            if (b->view == BROWSE && !b->rerank && b->job != REFERENCE) b->rerank = RESTORE_SELECTION;
         }
     }
     b->dirty = 1;
@@ -71,33 +77,59 @@ static void request(mw_browser *b, mw_job job, const char *tool, cJSON *args) {
     mw_call_start(b->server, b->id, 0, params);
     cJSON_Delete(params);
 }
+/* A question can borrow the browser's idle tool slot. Keep the result
+ * separate from the user's manual, cursor, and navigation history. */
+void mw_lookup_reference(mw_browser *b) {
+    mw_chat *c = &b->chat;
+    cJSON *args = cJSON_CreateObject();
+    mw_str(args, "topic", c->topic);
+    if (*c->section) mw_str(args, "section", c->section);
+    if (*c->term) {
+        cJSON *names = cJSON_CreateArray();
+        mw_push(names, cJSON_CreateString(c->term));
+        mw_add(args, "names", names);
+        mw_num(args, "limit", 1);
+        request(b, REFERENCE, "lookup_options", args);
+    } else {
+        if (c->ref_line > 0) mw_num(args, "start_line", c->ref_line);
+        mw_num(args, "limit", 12);
+        request(b, REFERENCE, "read_manual", args);
+    }
+}
+void mw_cancel_reference(mw_browser *b) {
+    if (b->job == REFERENCE) cancel(b);
+}
 static cJSON *page_args(const mw_browser *b) {
     cJSON *args = cJSON_CreateObject();
     mw_str(args, "topic", b->topic);
     if (*b->section) mw_str(args, "section", b->section);
     return args;
 }
+/* Retain a few rows above the viewport for reverse scrolling. Even at
+ * the maximum line size these and the requested line fit one excerpt. */
+enum { LOOK_BEHIND = 6 };
 static void read_page(mw_browser *b, int refresh) {
     cJSON *args = page_args(b);
-    mw_num(args, "start_line", b->top > 1 ? b->top - 1 : 1);
+    mw_num(args, "start_line", b->top > LOOK_BEHIND ? b->top - LOOK_BEHIND : 1);
     mw_num(args, "limit", 200);
     if (refresh) mw_add(args, "refresh", cJSON_CreateTrue());
     request(b, READ, "read_manual", args);
 }
 static void move_to(mw_browser *b, int line, int wrap) {
     int end = mw_ui_num(b->page, "end_line");
+    int start = mw_ui_num(b->page, "start_line"), forward = line > b->top;
     b->top = line < 1 ? 1 : b->total && line > b->total ? b->total : line;
     b->wrap = wrap;
     b->dirty = 1;
-    if (b->top < mw_ui_num(b->page, "start_line") || b->top > end ||
-        (end < b->total && end - b->top < b->rows && b->top > mw_ui_num(b->page, "start_line") + 1))
+    if ((start > 1 && b->top <= start) || b->top > end ||
+        (forward && end < b->total && end - b->top < b->rows && b->top > start + LOOK_BEHIND))
         read_page(b, 0);
 }
 static void select_hit(mw_browser *b, int which) {
     cancel(b);
     cJSON_Delete(b->page); b->page = NULL;
     b->message[0] = b->phrase[0] = b->pin_digest[0] = 0;
-    b->matches = b->total = b->focus = b->wrap = 0;
+    b->matches = b->total = b->focus = b->wrap = b->align_bottom = 0;
     b->top = 1;
     b->provisional = 0;
     b->selected = which;
@@ -109,7 +141,12 @@ static void select_hit(mw_browser *b, int which) {
     snprintf(b->section, sizeof(b->section), "%s", hit->match.section);
     b->focus = hit->line;
     b->top = hit->line > 0 ? hit->line : 1;
-    if (!mw_compact(b)) b->due = mw_now() + 90;
+    if (!mw_compact(b)) {
+        /* Debounce new lookups during typing, but let cached pages paint
+         * in the same turn. The engine still checks freshness on use. */
+        int cached = mw_page_cached(b->server, b->topic, b->section);
+        b->due = mw_now() + (cached ? 0 : 40);
+    }
 }
 static void preview(mw_browser *b) {
     b->due = 0;
@@ -139,6 +176,7 @@ static void open_hit(mw_browser *b) {
     }
     if (!mw_topic(b->hits[b->selected].match.topic)) return;
     b->view = READER;
+    b->wrap = 0; /* Keep the logical line when the text gets wider. */
     b->provisional = b->index.active && !b->check && !b->suggested && b->hits[b->selected].match.topic == b->exact;
     if (!b->page && b->job == IDLE) preview(b);
     b->dirty = 1;
@@ -183,12 +221,15 @@ static void split_section(mw_browser *b, char *words) {
     }
 }
 static void rank_hits(mw_browser *b) {
-    b->rerank = 0;
+    b->chatting = b->preview_only = b->rerank = 0;
     const char *q = b->query.text;
     b->search_only = b->manual_mode != 1 && *q == '/';
     if (b->search_only) { q++; q += strspn(q, " "); }
     b->suggested = b->search_only ? NULL : mw_task_command(q);
-    b->check = !b->search_only && (b->manual_mode ? b->manual_mode == 1 : strstr(q, " -") || strchr(q, '|'));
+    /* Keep prose containing flags (e.g. "what does ls -l do?") in chat. */
+    const char *args = strchr(q, ' ');
+    int flags = args && args[1] == '-' && args[2] && args[2] != ' ';
+    b->check = !b->search_only && (b->manual_mode ? b->manual_mode == 1 : flags || strchr(q, '|'));
     b->count = 0;
     *b->exact = *b->filter = 0;
     cJSON_Delete(b->command); b->command = NULL;
@@ -210,6 +251,20 @@ static void rank_hits(mw_browser *b) {
         return;
     }
     q += strspn(q, " ");
+    /* A message never competes with a partial name in the catalogue.
+     * Only /, an explicit manual mode or a section opens local search. */
+    if (!b->search_only && !b->manual_mode && !b->listing) {
+        char test[257];
+        if (strlen(q) < sizeof(test)) {
+            memcpy(test, q, strlen(q) + 1);
+            split_section(b, test);
+        }
+        if (!*b->filter) {
+            if (mw_topic(q)) memcpy(b->exact, q, strlen(q) + 1);
+            b->chatting = 1;
+            return;
+        }
+    }
     if (strlen(q) > 256) {
         snprintf(b->message, sizeof(b->message), "Use up to 256 bytes for a search or Tab to check a command.");
         return;
@@ -244,6 +299,32 @@ static void rank_hits(mw_browser *b) {
         b->hits[b->count++] = (mw_hit){.match = list[i]};
     select_hit(b, 0);
     if (b->deferred_open && !b->index.active) { b->deferred_open = 0; open_hit(b); }
+}
+/* The first exact preview can arrive before the index. Retain it across
+ * a catalogue replacement only if the new result names the same manual. */
+static void rerank(mw_browser *b) {
+    if (b->rerank != RESTORE_SELECTION || !b->page || b->job || b->check || b->deferred_open) {
+        rank_hits(b);
+        return;
+    }
+    char topic[sizeof(b->topic)];
+    memcpy(topic, b->topic, sizeof(topic));
+    int top = b->top, wrap = b->wrap;
+    cJSON *page = b->page;
+    b->page = NULL;
+    rank_hits(b);
+    for (int i = 0; i < b->count; i++) {
+        const mw_match *match = &b->hits[i].match;
+        if (strcmp(topic, match->topic) || (*match->section &&
+            strcmp(mw_ui_str(page, "section"), match->section))) continue;
+        select_hit(b, i);
+        b->due = 0;
+        b->page = page;
+        b->top = top; b->wrap = wrap;
+        b->total = mw_ui_num(page, "total_lines");
+        return;
+    }
+    cJSON_Delete(page);
 }
 static void locate(mw_browser *b, int start) {
     cJSON *args = page_args(b);
@@ -310,6 +391,11 @@ static void receive(mw_browser *b) {
     mw_job job = b->job;
     b->job = IDLE;
     b->dirty = 1;
+    if (job == REFERENCE) {
+        if (b->chat.stage == LOOKUP) mw_ground_result(b, data);
+        cJSON_Delete(data);
+        return;
+    }
     if (!data || strcmp(mw_ui_str(data, "status"), "ok")) {
         snprintf(b->message, sizeof(b->message), "%s", data ? mw_ui_str(data, "message") : "Lookup failed");
         if (job == READ && b->provisional && !b->page && (b->index.active || mw_catalog_size(b->catalog))) {
@@ -370,7 +456,9 @@ static void receive(mw_browser *b) {
         b->total = mw_ui_num(data, "total_lines");
         cJSON_Delete(b->page);
         b->page = data; data = NULL;
-        if (b->top > b->total && b->total) move_to(b, 1, 0);
+        if (b->align_bottom && mw_ui_num(b->page, "end_line") < b->total && b->top < b->total)
+            move_to(b, b->total, 0);
+        else if (b->top > b->total && b->total) move_to(b, 1, 0);
     } else if (job == LOCATE) {
         int before = b->matches;
         const cJSON *m;
@@ -450,8 +538,7 @@ int mw_edit_key(mw_browser *b, mw_edit *e, int key, size_t limit) {
 static void forget_trail(mw_browser *b) {
     while (b->trail_count) cJSON_Delete(b->trail[--b->trail_count].page);
 }
-static void save_position(mw_browser *b) {
-    mw_return *p = &b->trail[b->trail_count++];
+static void save_position(mw_browser *b, mw_return *p) {
     p->page = b->page; b->page = NULL;
     memcpy(p->topic, b->topic, sizeof(p->topic));
     memcpy(p->section, b->section, sizeof(p->section));
@@ -460,8 +547,7 @@ static void save_position(mw_browser *b) {
     p->top = b->top; p->wrap = b->wrap; p->width = b->cols; p->focus = b->focus;
     p->matches = b->matches; p->occurrence = b->occurrence; p->more = b->more;
 }
-static void return_to_page(mw_browser *b) {
-    mw_return *p = &b->trail[--b->trail_count];
+static void return_to_page(mw_browser *b, mw_return *p) {
     cJSON_Delete(b->page);
     b->page = p->page; p->page = NULL;
     b->total = mw_ui_num(b->page, "total_lines");
@@ -471,6 +557,80 @@ static void return_to_page(mw_browser *b) {
     memcpy(b->found, p->found, sizeof(b->found));
     b->top = p->top; b->wrap = p->width == b->cols ? p->wrap : 0; b->focus = p->focus;
     b->matches = p->matches; b->occurrence = p->occurrence; b->more = p->more;
+}
+/* Keep one completed conversation behind Check. The checker can open
+ * its own picker or local review without overwriting the saved draft.
+ * No provider job is active at this point. The saved model pointers
+ * become valid again when restored to the same address in b->chat. */
+struct mw_check {
+    mw_chat reply;
+    mw_edit query;
+    mw_view view;
+    int manual_mode, listing, selected, trail_count;
+    cJSON *command;
+    mw_return position, trail[MW_UI_SAVED];
+};
+void mw_forget_check(mw_browser *b) {
+    struct mw_check *p = b->checking;
+    if (!p) return;
+    cJSON_Delete(p->command);
+    cJSON_Delete(p->position.page);
+    while (p->trail_count) cJSON_Delete(p->trail[--p->trail_count].page);
+    free(p);
+    b->checking = NULL;
+}
+static void check_reply(mw_browser *b) {
+    cancel(b);
+    mw_forget_check(b);
+    struct mw_check *p = b->checking = mw_alloc(sizeof(*p));
+    p->reply = b->chat;
+    memset(&b->chat, 0, sizeof(b->chat));
+    p->query = b->query;
+    p->view = b->view;
+    p->manual_mode = b->manual_mode;
+    p->listing = b->listing;
+    p->selected = b->selected;
+    p->command = b->command; b->command = NULL;
+    save_position(b, &p->position);
+    memcpy(p->trail, b->trail, sizeof(p->trail));
+    p->trail_count = b->trail_count;
+    b->trail_count = b->listing = b->deferred_open = 0;
+    b->view = BROWSE;
+    b->query.cursor = strlen(p->reply.command);
+    memcpy(b->query.text, p->reply.command, b->query.cursor + 1);
+    b->manual_mode = b->rerank = 1;
+}
+static void resume_reply(mw_browser *b) {
+    struct mw_check *p = b->checking;
+    forget_trail(b);
+    b->query = p->query;
+    b->listing = p->listing;
+    b->manual_mode = p->manual_mode;
+    b->deferred_open = 0;
+    /* Rebuild result pointers in case the catalogue changed during Check. */
+    if (p->view == BROWSE && !p->command && p->position.page) {
+        cancel(b);
+        return_to_page(b, &p->position);
+        b->check = 0;
+        b->rerank = RESTORE_SELECTION;
+        rerank(b);
+    } else {
+        rank_hits(b);
+        if (p->command) {
+            b->command = p->command; p->command = NULL;
+            check_hits(b);
+        }
+        if (p->selected < b->count) select_hit(b, p->selected);
+        if (p->position.page) {
+            cancel(b);
+            return_to_page(b, &p->position);
+        }
+    }
+    b->view = p->view;
+    memcpy(b->trail, p->trail, sizeof(b->trail));
+    b->trail_count = p->trail_count; p->trail_count = 0;
+    b->chat = p->reply;
+    mw_forget_check(b);
 }
 static void remove_pin(mw_browser *b, int index) {
     b->pin_count--;
@@ -522,7 +682,7 @@ static void follow(mw_browser *b) {
     if (pins && b->from_search) {
         cJSON_Delete(b->page); b->page = NULL;
         b->count = 0;
-    } else save_position(b);
+    } else save_position(b, &b->trail[b->trail_count++]);
     b->view = READER;
     b->matches = b->total = b->wrap = b->provisional = 0;
     *b->phrase = *b->pin_digest = 0;
@@ -554,14 +714,20 @@ static void back(mw_browser *b) {
     b->message[0] = b->pin_digest[0] = 0;
     if (b->view == PINS && b->from_search) {
         b->view = BROWSE;
-        if (!b->count) b->rerank = 1;
+        if (!b->count) b->rerank = RESTORE_SELECTION;
         else if (!b->page) select_hit(b, b->selected);
     } else if (b->view == READER && b->trail_count) {
-        return_to_page(b);
+        return_to_page(b, &b->trail[--b->trail_count]);
     } else if (b->view == READER) {
         b->view = BROWSE;
-        if (!b->count) b->rerank = 1;
-        else {
+        if (!b->count) b->rerank = RESTORE_SELECTION;
+        else if (retry && !strcmp(b->topic, b->hits[b->selected].match.topic) &&
+                 !strcmp(b->section, b->hits[b->selected].match.section)) {
+            /* The preview and reader share this excerpt. */
+            b->wrap = b->matches = 0;
+            *b->phrase = 0;
+            b->focus = b->hits[b->selected].line;
+        } else {
             select_hit(b, b->selected);
             if (!retry) b->due = 0;
         }
@@ -571,10 +737,12 @@ static void back(mw_browser *b) {
     }
 }
 static void browse_key(mw_browser *b, int key) {
+    if (key == 27 && b->checking) { resume_reply(b); return; }
     if (!*b->query.text && !b->listing && !b->check && (key == MW_KEY_DOWN || key == 13 || key == 10)) {
         b->listing = b->rerank = 1;
         return;
     }
+    if (b->chatting && (key == 10 || key == 13 || key == 22)) { mw_ask_submit(b, key == 22); return; }
     if (key == 18 && b->suggested) { mw_review_run(b); return; }
     if (key == 13 || key == 10) {
         if (!b->count && !b->check && *b->query.text && !b->index.active && !b->search_only)
@@ -612,7 +780,9 @@ static void browse_key(mw_browser *b, int key) {
         if (b->count) {
             int step = key == MW_KEY_UP || key == MW_KEY_DOWN ? 1 : b->rows > 9 ? (b->rows - 6) / 2 : 1;
             int at = b->selected + (key == MW_KEY_UP || key == MW_KEY_PGUP ? -step : step);
-            select_hit(b, at < 0 ? 0 : at >= b->count ? b->count - 1 : at);
+            if (at < 0) at = 0;
+            if (at >= b->count) at = b->count - 1;
+            if (at != b->selected) select_hit(b, at);
         }
     } else if (mw_edit_key(b, &b->query, key == 27 ? 21 : key, MW_UI_INPUT) || key == 27 || key == 21) {
         b->listing = 0;
@@ -660,6 +830,18 @@ static void scroll_key(mw_browser *b, int key) {
     else if (key == MW_KEY_END || key == 'G') b->scroll = b->scroll_max;
     if (b->scroll > b->scroll_max) b->scroll = b->scroll_max;
     if (b->scroll < 0) b->scroll = 0;
+}
+static void scroll_page(mw_browser *b, int key) {
+    if (key == 'j' || key == MW_KEY_DOWN || key == 13) {
+        if (b->wrap < b->last_wrap) move_to(b, b->top, b->wrap + 1);
+        else if (b->top < b->total) move_to(b, b->top + 1, 0);
+    } else if (key == 'k' || key == MW_KEY_UP) {
+        if (b->wrap) move_to(b, b->top, b->wrap - 1);
+        else if (b->top > 1) move_to(b, b->top - 1, b->prev_wrap);
+    } else if (key == ' ' || key == MW_KEY_PGDN || key == 4) {
+        if (b->page_line) move_to(b, b->page_line, b->page_wrap);
+    } else if (key == MW_KEY_PGUP || key == 'b' || key == 21)
+        move_to(b, b->back_line, b->back_wrap);
 }
 static void reader_key(mw_browser *b, int key) {
     if (key == 27 || (b->view != FIND && key == 'q')) { back(b); return; }
@@ -711,16 +893,7 @@ static void reader_key(mw_browser *b, int key) {
     } else if (key == 'N' && b->matches) jump(b, b->occurrence ? b->occurrence - 1 : b->matches - 1);
     else if (key == 'g' || key == MW_KEY_HOME) move_to(b, 1, 0);
     else if (key == 'G' || key == MW_KEY_END) move_to(b, b->total, 0);
-    else if (key == 'j' || key == MW_KEY_DOWN || key == 13) {
-        if (b->wrap < b->last_wrap) move_to(b, b->top, b->wrap + 1);
-        else if (b->top < b->total) move_to(b, b->top + 1, 0);
-    } else if (key == 'k' || key == MW_KEY_UP) {
-        if (b->wrap) move_to(b, b->top, b->wrap - 1);
-        else if (b->top > 1) move_to(b, b->top - 1, b->prev_wrap);
-    } else if (key == ' ' || key == MW_KEY_PGDN || key == 4) {
-        if (b->page_line) move_to(b, b->page_line, b->page_wrap);
-    } else if (key == MW_KEY_PGUP || key == 'b' || key == 21)
-        move_to(b, b->top - (b->rows > 7 ? b->rows - 6 : 1), 0);
+    else scroll_page(b, key);
 }
 static void show_pins(mw_browser *b) {
     b->from_search = b->view == BROWSE;
@@ -729,28 +902,51 @@ static void show_pins(mw_browser *b) {
     b->view = PINS;
     *b->message = 0;
 }
-const char *const mw_action_label[LAST_ACTION] = {
-    "", "New search", "Check a command", "Browse manuals", "Refresh index",
-    "Keyboard shortcuts", "Quit", "Ask an agent", "Pinned lines",
-    "Inspect source", "Related manuals", "Pin or unpin line", "Find in this manual"
+const mw_action_info mw_actions[LAST_ACTION] = {
+    [NEW_SEARCH]    = {"New search", "^N", "Clear the conversation and start fresh", "reset clear chat"},
+    [CHECK_MODE]    = {"Check a command", "Tab", "Look up flags without running the command", "flags options verify"},
+    [SHOW_LIST]     = {"Browse manuals", "/", "Find a tool by name or task", "search tools pages"},
+    [REFRESH_INDEX] = {"Refresh index", "F5", "Reload the list of installed manuals", "reload rebuild"},
+    [SHORTCUTS]     = {"Keyboard shortcuts", "F1", "See all keys and mouse controls", "help keys"},
+    [QUIT]          = {"Quit", "^Q", "Close Manwise and return to your shell", "exit close"},
+    [ASK_AGENT]     = {"Ask an agent", "@", "Choose an AI agent or switch models", "chat ai model codex claude"},
+    [SHOW_PINS]     = {"Pinned lines", "^G", "Revisit passages saved this session", "bookmarks favorites"},
+    [SHOW_SOURCE]   = {"Inspect source", "s", "See where this manual came from", "path origin"},
+    [SHOW_LINKS]    = {"Related manuals", "r", "Follow references from this manual", "links see also"},
+    [ADD_PIN]       = {"Pin or unpin line", "m", "Save or remove the current line", "bookmark"},
+    [SEARCH_PAGE]   = {"Find in this manual", "/", "Search the text of the open manual", "search page"}
 };
+static int contains_word(const char *text, const char *word, size_t n) {
+    for (; *text; text++) if (!strncasecmp(text, word, n)) return 1;
+    return 0;
+}
 int mw_action_match(const mw_browser *b, mw_action choice) {
     if (choice <= CLOSED || choice >= LAST_ACTION) return 0;
     int reader = b->view == READER && b->page && b->job == IDLE;
     if (choice > SHOW_PINS && !reader) return 0;
     if ((choice == ASK_AGENT || choice == SHOW_PINS) && !reader && b->view != BROWSE) return 0;
+    const mw_action_info *item = &mw_actions[choice];
     const char *q = b->action_query.text;
-    size_t n = strlen(q);
-    for (const char *p = mw_action_label[choice]; *p; p++) {
-        size_t i = 0;
-        while (i < n && p[i] && (p[i] | 32) == (q[i] | 32)) i++;
-        if (i == n) return 1;
+    while (*q) {
+        q += strspn(q, " ");
+        if (!*q) break;
+        size_t n = strcspn(q, " ");
+        if (!contains_word(item->name, q, n) && !contains_word(item->aliases, q, n) &&
+            !contains_word(item->key, q, n)) return 0;
+        q += n;
     }
-    return 0;
+    return 1;
+}
+/* Help overlays the source view, which also has a scroll position. */
+static void set_help(mw_browser *b, int visible) {
+    if (visible == b->help) return;
+    if (visible) b->saved_scroll = b->scroll;
+    b->scroll = visible ? 0 : b->saved_scroll;
+    b->help = visible;
 }
 static void action(mw_browser *b, mw_action choice) {
     b->action = CLOSED;
-    b->help = 0;
+    set_help(b, 0);
     if (choice == ASK_AGENT) mw_ask_open(b);
     else if (choice == SHOW_PINS) show_pins(b);
     else if (choice == SHOW_SOURCE) reader_key(b, 's');
@@ -758,9 +954,11 @@ static void action(mw_browser *b, mw_action choice) {
     else if (choice == ADD_PIN) reader_key(b, 'm');
     else if (choice == SEARCH_PAGE) reader_key(b, '/');
     else if (choice == QUIT) b->quit = 1;
-    else if (choice == SHORTCUTS) { b->help = 1; b->scroll = 0; }
+    else if (choice == SHORTCUTS) set_help(b, 1);
     else if (choice == REFRESH_INDEX) index_start(b);
     else {
+        mw_ask_close(b);
+        mw_forget_check(b);
         forget_trail(b);
         b->view = BROWSE;
         b->query = (mw_edit){0};
@@ -772,7 +970,7 @@ static void action(mw_browser *b, mw_action choice) {
 }
 static void action_key(mw_browser *b, int key) {
     if (key == 27 || key == 16) { b->action = CLOSED; return; }
-    if (key >= '1' && key <= '9' && !b->action_query.cursor) {
+    if (key >= '1' && key <= '9' && !*b->action_query.text) {
         mw_action item = (mw_action)(key - '0');
         if (mw_action_match(b, item)) action(b, item);
         return;
@@ -798,14 +996,16 @@ static void action_key(mw_browser *b, int key) {
 static void paste_key(mw_browser *b, int key) {
     mw_edit *p = &b->pasted;
     if (key == MW_KEY_PASTE_END || key == MW_KEY_PASTE_CANCEL) {
-        mw_edit *e = b->chat.stage == QUESTION ? &b->chat.question : b->view == FIND ? &b->find : &b->query;
+        mw_edit *e = b->chat.stage == PICK ? &b->chat.filter :
+                     b->chat.stage == QUESTION || b->chat.stage == ANSWER ? &b->chat.question : b->view == FIND ? &b->find : &b->query;
         if (b->paste != 3) {
             if (key == MW_KEY_PASTE_CANCEL || b->paste == 2 ||
-                !insert(e, p->text, p->cursor, b->view == FIND ? 256 : MW_UI_INPUT)) {
-                if (b->chat.stage == QUESTION) snprintf(b->chat.note, sizeof(b->chat.note), "Paste one line of plain text.");
+                !insert(e, p->text, p->cursor, b->view == FIND || b->chat.stage == PICK ? 256 : MW_UI_INPUT)) {
+                if (b->chat.stage) snprintf(b->chat.note, sizeof(b->chat.note), "Paste one line of plain text.");
                 else snprintf(b->message, sizeof(b->message), "Paste one line of plain text within the input limit.");
-            } else if (b->chat.stage == QUESTION) {
+            } else if (b->chat.stage) {
                 *b->chat.note = 0;
+                if (b->chat.stage == PICK) mw_filter_models(&b->chat);
             } else if (p->cursor) {
                 *b->message = 0;
                 if (b->view == BROWSE) { b->listing = 0; b->rerank = 1; }
@@ -818,8 +1018,130 @@ static void paste_key(mw_browser *b, int key) {
         else p->text[p->cursor++] = (char)key;
     }
 }
-static void handle(mw_browser *b, int key) {
+static void clear_selection(mw_chat *c) {
+    c->mark_start = c->mark_end = 0;
+    c->copy_until = 0;
+}
+/* Hit testing uses the exact cell rectangles from the previous draw.
+ * A drag stays attached to its original track until release or a key. */
+static int pointer(mw_browser *b, int key, int x, int y) {
+    mw_target t = b->drag;
+    if (key == MW_KEY_CLICK) {
+        b->drag = (mw_target){0};
+        size_t i = b->target_count;
+        int hit = 0;
+        while (i && !hit) {
+            t = b->targets[--i];
+            hit = x >= t.col && x < t.col + t.width && y >= t.row && y < t.row + t.height;
+        }
+        /* Clicking Copy must keep the same selection as pressing Ctrl-Y. */
+        if (!hit || t.kind != UI_KEY || t.value != 25) clear_selection(&b->chat);
+        if (!hit) return 0;
+        if (t.kind >= UI_REPLY) b->drag = t;
+    } else if (!t.height) return 0;
+    int pos = y - t.row;
+    if (pos < 0) pos = 0;
+    if (pos >= t.height) pos = t.height - 1;
+    int at = t.height > 1 ? (int)((long long)pos * t.value / (t.height - 1)) : 0;
+    switch (t.kind) {
+        case UI_REPLY:
+            mw_reply_pointer(b, key, x, y);
+            if (key == MW_KEY_RELEASE) b->drag = (mw_target){0};
+            break;
+        case UI_ACTION_BAR:
+            for (int i = NEW_SEARCH; i < LAST_ACTION; i++)
+                if (mw_action_match(b, (mw_action)i) && !at--) {
+                    b->action = (mw_action)i;
+                    break;
+                }
+            break;
+        case UI_KEY:
+            /* No synthesized event can send a prompt or run a command. */
+            if (t.value == 19 || (t.value == 13 && (b->chat.stage == REVIEW_RUN ||
+                b->chat.stage == QUESTION || b->chat.stage == ANSWER || b->chat.stage == REVIEW ||
+                (b->chat.stage == PICK && b->chat.submit == WAITING && b->chat.choices &&
+                 b->chat.visible[b->chat.choice] < MW_PICKER_ROWS) ||
+                (!b->chat.stage && b->chatting && b->connected && !b->action)))) break;
+            if (t.value == '@' && b->view == BROWSE) mw_ask_open(b);
+            else if (t.value == 17) b->quit = 1;
+            else return t.value;
+            break;
+        case UI_DRAFT:
+            if (!t.value && b->chat.stage == ANSWER) {
+                if (*b->chat.question.text) break;
+                b->chat.question = b->chat.sent;
+                b->chat.revising = 1;
+            } else if (b->chat.stage == REVIEW) mw_ask_key(b, 27);
+            else b->chat.stage = QUESTION;
+            b->chat.scroll = 0;
+            *b->chat.note = 0;
+            int offset = x - t.col;
+            if (!t.value) offset = offset < 5 ? MW_UI_INPUT * 2 : offset - 5;
+            mw_position_cursor(&b->chat.question, 0, offset);
+            break;
+        case UI_EDIT:
+            if (b->editor) mw_position_cursor(b->editor, (size_t)t.value, x - t.col);
+            break;
+        case UI_MODEL:
+            if (t.value >= b->chat.choices) break;
+            b->chat.choice = t.value;
+            mw_ask_key(b, MW_KEY_CLICK);
+            break;
+        case UI_MODEL_BAR:
+            b->chat.choice = t.height > 1 ? pos * (b->chat.choices - 1) / (t.height - 1) : 0;
+            break;
+        case UI_COMMAND:
+            if (mw_action_match(b, (mw_action)t.value)) action(b, (mw_action)t.value);
+            break;
+        case UI_CHOICE:
+            if (b->job) break;
+            b->choice = t.value;
+            return 13;
+        case UI_RESULT:
+            if (t.value == b->selected) open_hit(b);
+            else if (t.value < b->count) select_hit(b, t.value);
+            break;
+        case UI_PASSAGE:
+            if (!b->job && b->page) {
+                open_hit(b);
+                move_to(b, t.value, 0);
+            }
+            break;
+        case UI_SCROLL_BAR:
+            if (b->chat.stage) b->chat.scroll = at;
+            else b->scroll = at;
+            break;
+        case UI_MENU_BAR:
+            if (!b->job) b->choice = pos ? at + t.height - 1 : 0;
+            break;
+        case UI_RESULTS_BAR:
+            if (t.height < 2) break;
+            at = (int)((long long)pos * (b->count - 1) / (t.height - 1));
+            if (at >= 0 && at < b->count && at != b->selected) select_hit(b, at);
+            break;
+        case UI_PAGE_BAR:
+            if (b->view != FIND && b->page && (!b->job || b->job == READ)) {
+                if (b->job == READ) cancel(b);
+                int last = b->total > t.height ? b->total - t.height : 0;
+                b->align_bottom = pos == t.height - 1;
+                if (b->align_bottom) at = last;
+                move_to(b, at + 1, 0);
+            }
+            break;
+    }
+    return 0;
+}
+static void handle(mw_browser *b, mw_input event) {
+    int key = event.key;
+    int selecting = b->drag.kind == UI_REPLY && (key == MW_KEY_DRAG || key == MW_KEY_RELEASE);
+    if (key != MW_KEY_DRAG && !selecting) b->drag = (mw_target){0};
+    if (key != MW_KEY_RELEASE) b->align_bottom = 0;
+    if ((key == MW_KEY_RELEASE && !selecting) || (key == MW_KEY_DRAG && !b->drag.height)) return;
+    if (!selecting && key != 25 && key != MW_KEY_CLICK) clear_selection(&b->chat);
+    b->chat.pulse_only = 0;
+    int fresh = !b->dirty;
     b->dirty = 1;
+    b->preview_only = 0;
     if (key == MW_KEY_RESIZE) {
         b->wrap = 0;
         if (b->paste) b->paste = 3;
@@ -828,6 +1150,8 @@ static void handle(mw_browser *b, int key) {
     /* Do not accept edits or approvals when their review cannot be seen.
      * A paste spanning a resize stays inert through its end delimiter. */
     if (b->cols < 40 || b->rows < 10) {
+        if (key == 27 && !b->paste && (b->chat.stage == LOOKUP || b->chat.stage == WAITING || b->chat.stage == RUNNING))
+            mw_ask_key(b, key);
         if (key == MW_KEY_PASTE_START) b->paste = 3;
         if (key == MW_KEY_PASTE_END || key == MW_KEY_PASTE_CANCEL) b->paste = 0;
         b->used = 0;
@@ -835,7 +1159,9 @@ static void handle(mw_browser *b, int key) {
     }
     if (key < 32 || key == 127 || key > 255) b->used = 0;
     if (key == MW_KEY_PASTE_START) {
-        int accepts = b->chat.stage ? b->chat.stage == QUESTION : b->view == BROWSE || b->view == FIND;
+        int accepts = b->chat.stage ? b->chat.stage == QUESTION || b->chat.stage == PICK ||
+                      (b->chat.stage == ANSWER && b->chat.providers[b->chat.selected].result == 1) :
+                      b->view == BROWSE || b->view == FIND;
         b->paste = !b->help && !b->action && accepts ? 1 : 3;
         /* A delayed Enter must not switch views halfway through a paste. */
         if (b->paste == 1) b->deferred_open = 0;
@@ -843,25 +1169,47 @@ static void handle(mw_browser *b, int key) {
         return;
     }
     if (b->paste) { paste_key(b, key); return; }
+    if (key == MW_KEY_CLICK || key == MW_KEY_DRAG || selecting) {
+        int cols, rows;
+        mw_tty_size(&cols, &rows);
+        if (cols != b->terminal_width || rows != b->terminal_height) {
+            b->drag = (mw_target){0};
+            return;
+        }
+        if (!fresh || !(key = pointer(b, key, event.col, event.row))) return;
+    }
+    int wheel = key == MW_KEY_WHEEL_UP || key == MW_KEY_WHEEL_DOWN;
+    if (wheel && b->chat.stage == ANSWER) {
+        mw_chat *c = &b->chat;
+        c->scroll += key == MW_KEY_WHEEL_UP ? -2 : 2;
+        if (c->scroll < 0) c->scroll = 0;
+        if (c->scroll > c->maximum) c->scroll = c->maximum;
+        return;
+    }
+    if (wheel) key = key == MW_KEY_WHEEL_UP ? MW_KEY_UP : MW_KEY_DOWN;
     if (key == 14) { mw_ask_close(b); action(b, NEW_SEARCH); return; }
-    if ((b->chat.stage == REVIEW && key == 19) || (b->chat.stage == REVIEW_RUN && key == 13)) {
+    if ((key == 10 || key == 13 || key == 19) && (b->chat.stage || b->chatting)) {
         int cols, rows;
         mw_tty_size(&cols, &rows);
         if (cols < 40 || rows < 10) return;
     }
-    if (b->chat.stage == ANSWER && key == 20 && *b->chat.command) {
-        action(b, CHECK_MODE);
-        b->query.cursor = strlen(b->chat.command);
-        memcpy(b->query.text, b->chat.command, b->query.cursor + 1);
+    if (key == '/' && ((b->chat.stage == QUESTION && !*b->chat.question.text) ||
+                       (b->chat.stage == ANSWER && !*b->chat.question.text && b->chat.providers[b->chat.selected].result == 1))) {
         mw_ask_close(b);
+        action(b, NEW_SEARCH);
+        browse_key(b, key);
+        return;
+    }
+    if (b->chat.stage == ANSWER && key == 20 && *b->chat.command) {
+        check_reply(b);
         return;
     }
     if (b->chat.stage) { mw_ask_key(b, key); return; }
     if (b->action) { action_key(b, key); return; }
     if (key == 16) { b->action_query = (mw_edit){0}; b->action = NEW_SEARCH; return; }
-    if (key == MW_KEY_F1 || (key == '?' && b->view == READER)) { b->help = !b->help; b->scroll = 0; return; }
+    if (key == MW_KEY_F1 || (key == '?' && b->view == READER)) { set_help(b, !b->help); return; }
     if (b->help) {
-        if (key == 27 || key == 13 || key == 'q') { b->help = 0; b->scroll = 0; }
+        if (key == 27 || key == 13 || key == 'q') set_help(b, 0);
         else scroll_key(b, key);
         return;
     }
@@ -871,6 +1219,17 @@ static void handle(mw_browser *b, int key) {
                            b->query.text[b->query.cursor - 1] == ' ' ||
                            (b->suggested && b->query.cursor == strlen(b->query.text)))) {
             mw_ask_open(b);
+            return;
+        }
+    }
+    if (wheel && key == MW_KEY_DOWN && b->view == READER && !b->page_line) return;
+    if (wheel && b->view == BROWSE && !*b->query.text && !b->listing) return;
+    if (b->view == BROWSE && b->split_col) {
+        if ((wheel && event.col > b->split_col) || key == MW_KEY_PGUP || key == MW_KEY_PGDN) {
+            if (b->page && !b->job && !(wheel && key == MW_KEY_DOWN && !b->page_line)) {
+                b->preview_only = fresh && !*b->message;
+                scroll_page(b, key);
+            }
             return;
         }
     }
@@ -890,10 +1249,53 @@ static int next_key(mw_browser *b) {
         double delay = b->due - mw_now();
         if (delay < wait) wait = delay <= 0 ? 0 : (int)delay + 1;
     }
-    if ((b->chat.stage == WAITING || b->chat.stage == RUNNING) && wait > 25) wait = 25;
+    if ((b->chat.stage == LOOKUP || b->chat.stage == WAITING || b->chat.stage == RUNNING) && wait > 25) wait = 25;
     return mw_tty_key(wait, fds, count);
 }
-int mw_browse(mw_server *s, const char *query) {
+/* Capture mouse coordinates before the next report can overwrite them. */
+static mw_input input_event(int key) {
+    mw_input event = {.key = key};
+    if (key >= MW_KEY_WHEEL_UP) mw_tty_pointer(&event.col, &event.row);
+    return event;
+}
+static mw_input next_event(mw_browser *b, int wait) {
+    if (b->pending_at < b->pending_count) return b->pending[b->pending_at++];
+    return input_event(wait ? next_key(b) : mw_tty_key(0, NULL, 0));
+}
+/* Only edit the initial line during sandbox selection. Queue actions and
+ * everything after them in order, but keep listening for a decoded quit.
+ * Once full, leave further input in the terminal until dispatch starts. */
+static int startup_edit(void *state, double *suspended_ms) {
+    mw_browser *b = state;
+    for (int i = 0; i < 128 && b->pending_count < sizeof(b->pending) / sizeof(b->pending[0]); i++) {
+        int key = mw_tty_key(0, NULL, 0);
+        if (!key) break;
+        if (key == MW_KEY_QUIT) return 0;
+        mw_input event = input_event(key);
+        int edit = (key >= 32 && key <= 255 && key != '@') || key == 8 || key == 21 ||
+                   key == MW_KEY_LEFT || key == MW_KEY_RIGHT || key == MW_KEY_HOME ||
+                   key == MW_KEY_END || key == MW_KEY_DELETE || key == MW_KEY_PASTE_START ||
+                   key == MW_KEY_RELEASE;
+        /* A slash query moves the input to another row after startup.
+         * Resolve a click on the editor against the frame it came from. */
+        if (key == MW_KEY_CLICK && !b->pending_count) {
+            for (size_t j = 0; j < b->target_count; j++) {
+                const mw_target *t = &b->targets[j];
+                if (t->kind == UI_EDIT && event.row == t->row &&
+                    event.col >= t->col && event.col < t->col + t->width) edit = 1;
+            }
+        }
+        if (!b->pending_count && (edit || b->paste || key == MW_KEY_RESIZE || b->cols < 40 || b->rows < 10))
+            handle(b, event);
+        else b->pending[b->pending_count++] = event;
+        if (key == MW_KEY_RESIZE) { b->dirty = 1; break; }
+    }
+    *suspended_ms = mw_tty_suspended_ms();
+    if (!b->dirty || b->paste) return 1;
+    b->dirty = 0;
+    return mw_browser_draw(b);
+}
+int mw_browse(mw_server *s, const char *query, int auto_sandbox, const char *audit) {
     if (strlen(query) > MW_UI_INPUT) return 2;
     if (!mw_tty_open()) {
         fputs("manwise: browse requires an interactive terminal on input and output\n", stderr);
@@ -908,14 +1310,27 @@ int mw_browse(mw_server *s, const char *query) {
     b->color = !getenv("NO_COLOR");
     memcpy(b->query.text, query, strlen(query) + 1); b->query.cursor = strlen(query);
     s->output.limit = MW_QUEUE;
+    int status = 0;
+    if (auto_sandbox) {
+        b->starting = 1;
+        if (!mw_browser_draw(b) || !mw_sandbox_interactive(s, startup_edit, b)) goto done;
+        b->starting = 0;
+        b->limited = mw_sandbox_limited();
+        if (!isatty(STDERR_FILENO) && !mw_sandbox_accept()) { status = 2; goto done; }
+    }
+    if (audit) mw_audit_start(s, audit);
     index_start(b);
     b->rerank = 1;
-    int status = 0;
     for (;;) {
         index_poll(b);
         mw_ask_poll(b);
-        if (b->rerank) rank_hits(b);
-        if (b->due > 0 && mw_now() >= b->due) preview(b);
+        if (b->rerank) rerank(b);
+        if (b->due > 0 && mw_now() >= b->due) {
+            int repaint = b->dirty;
+            preview(b);
+            /* Waiting for a viewer looks the same as waiting to start it. */
+            if (b->view == BROWSE && !b->page) b->dirty = repaint;
+        }
         mw_engine_poll(s);
         if (s->closing) { status = 2; break; }
         if (s->output.size) receive(b);
@@ -926,24 +1341,27 @@ int mw_browse(mw_server *s, const char *query) {
         }
         if (b->dirty && !b->paste) {
             if (!mw_browser_draw(b)) break;
-            b->dirty = 0;
+            b->dirty = b->preview_only = 0;
         }
         if (s->output.size) continue; /* A cached reply can immediately start another request. */
-        int key = next_key(b);
         /* Coalesce text bursts. Navigation always sees the result of the
          * preceding edit, even when Enter arrived in the same read. */
-        for (int n = 0; key; n++) {
+        for (int n = 0; ; n++) {
+            mw_input event = next_event(b, n == 0);
+            int key = event.key;
+            if (!key) break;
             if (key == MW_KEY_QUIT) goto done;
-            if (b->rerank && (key < 32 || key == '@' || key >= 256) && !b->paste) rank_hits(b);
-            handle(b, key);
+            if (b->rerank && (key < 32 || key == '@' || key >= 256) && !b->paste) rerank(b);
+            handle(b, event);
             if (b->quit) goto done;
-            if (n == 255 || key == MW_KEY_RESIZE || b->view != BROWSE ||
-                b->chat.stage == REVIEW || b->chat.stage == REVIEW_RUN) break;
-            key = mw_tty_key(0, NULL, 0);
+            if (n == 255 || key == MW_KEY_RESIZE || key >= MW_KEY_WHEEL_UP ||
+                key == MW_KEY_PGUP || key == MW_KEY_PGDN || b->view != BROWSE ||
+                b->chat.stage == REVIEW || b->chat.stage == LOOKUP || b->chat.stage == WAITING || b->chat.stage == REVIEW_RUN) break;
         }
     }
 done:
     mw_ask_close(b);
+    mw_forget_check(b);
     cancel(b);
     forget_trail(b);
     if (b->index.active) mw_process_free(&b->index.process);

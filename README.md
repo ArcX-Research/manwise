@@ -37,10 +37,16 @@ make
 ./build/manwise
 ```
 
-Expect `manwise 0.2.0` and then an interactive search box. With no arguments,
+Expect `manwise 0.2.0` and then an interactive prompt. With no arguments,
 Manwise opens the browser when standard input and output are both terminals.
 Redirecting either stream keeps the MCP interface. Use `browse` or `serve`
 to select a mode explicitly.
+
+In the default terminal mode you can type while Manwise checks the viewer
+sandbox and builds the manual index. Manual lookups wait for sandbox selection.
+If the terminal shows **Reduced sandbox**, run `./build/manwise doctor` for
+details. Use `./build/manwise browse --sandbox require` to insist on the
+strongest available restrictions before the interface opens.
 
 ## Start with a task
 
@@ -54,43 +60,70 @@ The terminal can run 15 fixed, read-only forms of `pwd`, `ls`, `df`, `du`,
 They work in the directory where you opened Manwise. Extra arguments,
 pipelines and commands that change files have no Run action.
 
-Type **how do I copy files?** to look for a tool such as `cp(1)`.
-**/** starts a manual search, **@** chooses an AI agent and **Ctrl-P**
-opens a searchable command menu. **F1** shows shortcuts and **Ctrl-Q** quits.
+Type **/copy files** to find a tool such as `cp(1)`. Type **@** to choose
+an AI agent. **Ctrl-P** opens Commands. Type `flags` to find **Check a
+command** or `help` for **Keyboard shortcuts**. Click a row or press
+**Enter** to choose it. **Esc** returns to your draft. **F1** shows
+shortcuts and **Ctrl-Q** quits.
 
 ### Ask an AI agent
 
-Install and sign in to the Claude Code or Codex CLI you want to use. Type
-`@claude ` or `@codex ` followed by a question. You can also choose with
-**@**, arrows and **Enter**. To reuse a draft, type a space and **@** at
-the end of it. An installed CLI still needs a working account.
+Sign in to Codex or Claude Code with its CLI. Type **@** in Manwise.
+Click a provider or press **Enter** to expand it. Choose a model or
+**CLI default**. You can also type a name to filter across providers.
+When a model offers effort levels, **Tab** or a click on **Effort** cycles
+through them. Manwise remembers the choice for this session. The local
+catalog can include models your account cannot use.
 
-1. Ask `show hidden files by size`. For a task, Manwise asks for one plain
-   command. Ask `what does -S mean?` when you want an explanation.
-2. **Tab** toggles the local reference text. A question can include up to
-   four tool descriptions or, if you pressed **@** in the reader, up to
-   12 lines from the current manual.
-3. Press **Enter** to review the destination, question and included text.
-   **Ctrl-V** toggles the full prompt. Remove secrets before continuing.
-   **Ctrl-S** sends the prompt to the selected CLI, which may send it to
-   its provider and incur charges. **Esc** edits or cancels.
-4. Review the answer. **Ctrl-T** checks a proposed command against the
-   manuals. **Ctrl-Y** requests a clipboard copy in terminals supporting
-   OSC 52. **Ctrl-R** reviews a supported local action. **Enter** on an
-   answer asks a follow-up with the previous exchange included.
+Type `hi` and press **Enter**. The input clears and **Working** shows
+elapsed time. **Esc** cancels and restores your draft. If you started
+with a question, **Enter** on a model sends the pending draft. A click
+selects the model and leaves the draft editable.
 
-The CLI runs from a temporary directory using its normal authentication.
-Use trusted CLI installations and check the executable shown before sending.
-Manwise requests restricted CLI operation. Provider policy, retention,
-account settings and model behavior are outside Manwise's control.
-The manual sandbox and tool audit log cover manual lookups. They do not
-cover CLI interactions or local actions.
+Try `command to search in a file`. With a local `grep(1)` manual, expect
+a reference to that page beside your question. A typical answer is
+`grep 'pattern' filename`. Type a follow-up while the answer stays visible.
+Press **↑** or click **You** to edit the last question. Click in the input
+or use the arrow keys to move the cursor.
+
+- **Ctrl-V** shows the destination, manual reference and conversation
+  length. Press it again to inspect the CLI path and exact prompt.
+  **Esc** returns to editing.
+- **Tab** in the question box switches manual references on or off.
+  Manwise looks up a relevant tool or option and supplies up to 12 lines
+  from an installed manual. From the reader it uses the passage in view.
+  An **index** label means only the short description was available.
+  The reference shows what Manwise supplied. Check the answer yourself.
+- Follow-ups include excerpts of up to three previous exchanges.
+  **Ctrl-P** in the question box switches models. Changing models or
+  starting fresh with **Ctrl-N** clears the conversation.
+  **/** in an empty box opens local manual search.
+- Click a command or press **Ctrl-Y** to copy it. Drag across part of
+  a reply to copy just the highlighted text on release. Wrapping and
+  colors stay out of the clipboard. Copying requires a terminal that
+  allows OSC 52. The highlight confirms the request.
+- **Ctrl-T** checks command options against local manuals. **Esc** from
+  the results brings back the reply and any unfinished follow-up.
+  **Ctrl-R** reviews a supported local action. Only **Enter** on that
+  review can run it.
+
+Use trusted CLIs and keep secrets out of prompts. A CLI runs from a temporary
+directory with its usual authentication. It may send the prompt to its
+provider and incur charges. Manwise requests restricted CLI operation.
+The manual sandbox and tool audit log cover manual lookups only.
 
 ### Search from the terminal
 
 Type **/copy files** or press **F2** to try a task. Use **↑** and **↓**
 to select a result and **Enter** to read it. In a wide terminal, a slash
-search shows a live preview. **Esc** goes back. From an empty input, **↓**
+search shows a live preview. With mouse reporting enabled, scroll over
+the results to change selection or over the preview to read. Drag either
+scroll indicator to jump. Click a result to select it, click the selected
+result to open it, or click a passage to open the reader at that line.
+**Page Up** and **Page Down** scroll the preview from the keyboard
+(**Fn-↑** and **Fn-↓** on compact Mac keyboards). **Esc** goes back.
+
+From an empty input, **↓**
 browses common manuals. **F3** loads `printf(3)` and **F4** checks
 `curl --max-tiem 10`. On keyboards with media keys, hold **Fn** with the
 function key.
@@ -117,7 +150,7 @@ value, the whole command or its effects.
 | Switch between manual search and command checking | **Tab** in the search box |
 | Ask the system viewer for the typed name directly | **Ctrl-O** in manual search |
 | Clear the input or start a new search from anywhere | **Ctrl-U** or **Ctrl-N** |
-| Scroll the reader | **↑ ↓**, **j k**, **Page Up**, **Page Down**, **g G** |
+| Scroll the reader | Wheel, trackpad, **↑ ↓**, **j k**, **Page Up**, **Page Down**, **g G** |
 | Find a phrase and follow matches | **/** then **Enter**, **n** or **N** |
 | Jump to a section or option | **o** or **t**, arrows, then **Enter** |
 | Follow a reference and return to your place | **r**, arrows, **Enter**, then **Esc** |
@@ -141,10 +174,11 @@ return points. Quitting discards both.
 The browser loads the system manual index once per session in the
 background. Exact lookups can start immediately. Searches rank names,
 prefixes, abbreviations, close spellings and words in descriptions. Try
-`git commit` for `git-commit(1)` or `crul` for `curl(1)`. Results depend on
+`/git commit` for `git-commit(1)` or `/crul` for `curl(1)`. Results depend on
 the installed index, which can be incomplete. Up to 100 hits are shown for
-up to eight words and 256 bytes. A space followed by a dash or a pipe
-switches to command checking automatically. Use **Tab** to override it.
+up to eight words and 256 bytes. A flag immediately after the program
+name or a pipe starts a command check. For a subcommand such as
+`git commit -m "draft"`, press **Tab** to check the command explicitly.
 The browser keeps no on-disk search history. An optional audit log records
 tool requests, including automatic previews. Set `NO_COLOR=1` to turn off
 the color palette.
