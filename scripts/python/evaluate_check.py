@@ -18,7 +18,7 @@ from harness import Session
 
 # The expected spelling is the option name in the manual, after separating
 # clusters and attached arguments. No prefix means a term with a description.
-# ! absent from the manual, ? runtime word, ~ mentioned only, + synopsis only.
+# ! absent from the manual, ? runtime word or uncertain subcommand, ~ mentioned only, + synopsis only.
 # The first 19 examples cover host differences, wrappers and subcommands.
 # The remaining examples use the printed terms of macOS, Xcode and curl.
 CASES = [
@@ -88,6 +88,8 @@ CASES = [
     ("less -R file", "-R"),
     ("tee -a log", "-a"),
     ("diff -ur first second", "-u -r"),
+    ('git "commit" --amend -m x', "?--amend ?-m"),
+    ("git $sub --amend", "?$sub ?--amend"),
 ]
 STATUS = {"!": "not_found", "?": "not_checked", "~": "mentioned", "+": "listed"}
 
