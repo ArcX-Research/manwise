@@ -297,6 +297,17 @@ static int trusted_tree(const char *path, int trust, int index, const char *alia
         if (fstatat(dirfd(dir), name, &st, AT_SYMLINK_NOFOLLOW) ||
             mw_trust_of(st.st_mode, st.st_uid, st.st_gid, geteuid()) > trust) { ok = 0; break; }
         if (S_ISREG(st.st_mode)) continue;
+        /* Packagers sometimes leave aliases for optional pages next to
+         * them. A missing sibling contributes no text. Check this without
+         * following a link into a directory with different permissions. */
+        if (index && depth && S_ISLNK(st.st_mode)) {
+            char target[NAME_BYTES + 1];
+            ssize_t length = readlinkat(dirfd(dir), name, target, sizeof(target));
+            if (length > 0 && (size_t)length < sizeof(target) && !memchr(target, '/', (size_t)length)) {
+                target[length] = 0;
+                if (fstatat(dirfd(dir), target, &st, AT_SYMLINK_NOFOLLOW) && errno == ENOENT) continue;
+            }
+        }
         char child[MW_PATH + 1];
         int n = snprintf(child, sizeof(child), "%s/%s", path, name);
         if (n < 0 || (size_t)n >= sizeof(child) || !trusted_tree(child, trust, index, alias, depth + 1, budget)) { ok = 0; break; }
