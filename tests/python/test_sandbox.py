@@ -176,6 +176,24 @@ class IncludeTests(Manuals):
         self.full(level)
         self.assertNotIn(OUTSIDE, json.dumps(result))
 
+    @unittest.skipUnless(sys.platform == "linux", "requires the groff formatter")
+    def test_computed_include_cannot_read_another_file_even_inside_the_manual_tree(self):
+        sandbox = doctor("--manpath", str(self.root))["sandbox"]
+        self.full((sandbox["formatter"]["level"], sandbox["formatter"].get("reason", "")))
+        path = self.root / "man1/reach.1"
+        neighbour = self.root / "man1/separate.1"
+        neighbour.write_text(OUTSIDE + "\n")
+        with Session(binary="manwise", args=["--manpath", str(self.root)]) as s:
+            for request in (".do so", ".if 1 .so", ".mso", ".nx"):
+                with self.subTest(request=request):
+                    path.write_text(page("reach", f"Before.\n{request} {neighbour}\nAfter."))
+                    answer = s.tool("read_manual", topic="reach", refresh=True)
+                    self.assertNotIn(OUTSIDE, json.dumps(answer))
+                    if answer["isError"]:
+                        self.assertEqual(answer["structuredContent"]["code"], "backend_error")
+                    else:
+                        self.assertIn("Before.", answer["structuredContent"]["text"])
+
     def test_include_through_a_link_out_of_the_manual_directories_is_not_shown(self):
         # The link is in the manual directory, so no rule about the include's name catches it.
         (self.root / "man1/link.1").symlink_to(self.base / "outside")

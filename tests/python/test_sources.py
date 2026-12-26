@@ -358,17 +358,34 @@ class SourceTests(unittest.TestCase):
         if data["source"] != str(target):
             self.assertEqual(data["source"], str(self.root / "man1/alias.1"))
             self.assertEqual(data["source_includes"], [{"source": str(target), "sha256": digest(PAGE)}])
-        # Such a page in a directory anyone can write is anyone's, when the server is shown it.
+        # A viewer can resolve a stub itself, hiding the untrusted path from the loader.
         self.page("man3/alias.3", ".so man1/wise.1\n")
         os.chmod(self.root / "man3", 0o777)
         self.addCleanup(os.chmod, self.root / "man3", 0o755)
-        result = read(self.root, "--source-trust", "user", topic="alias", section="3")
-        if result["isError"]:
-            self.refused(result, "untrusted_source")
-        else:
-            # The viewer followed the page itself and named only where it leads: the label covers the files read.
-            self.assertEqual(result["structuredContent"]["source"], str(target))
-            self.assertEqual(result["structuredContent"]["source_trust"], OWNER)
+        self.refused(read(self.root, "--source-trust", "user", topic="alias", section="3"), "untrusted_source")
+
+    def test_shared_alias_cannot_borrow_the_trust_of_its_target(self):
+        self.page("man1/wise.1")
+        self.page("man1/alias.1", ".so man1/wise.1\n").chmod(0o666)
+        with Session(binary="manwise", args=["--manpath", str(self.root), "--source-trust", "user"]) as s:
+            self.refused(s.tool("read_manual", topic="alias"), "untrusted_source")
+            self.refused(s.tool("search_manuals", query="alias"), "untrusted_source")
+            self.assertFalse(s.tool("read_manual", topic="wise")["isError"])
+
+    def test_shared_section_cannot_redirect_to_a_trusted_page_or_supply_descriptions(self):
+        target = self.page("man1/wise.1")
+        self.page("man3/unsafe.3", '.TH UNSAFE 3\n.SH NAME\nunsafe \\- PRIVATE index text\n')
+        (self.root / "man3/redirect.3").symlink_to(target)
+        for mode in ("auto", "off"):
+            with Session(binary="manwise", args=["--manpath", str(self.root), "--source-trust", "user", "--sandbox", mode]) as s:
+                self.assertFalse(s.tool("read_manual", topic="wise")["isError"])
+                # Change trust after startup: roots must be checked on each lookup.
+                (self.root / "man3").chmod(0o777)
+                try:
+                    self.refused(s.tool("search_manuals", query="unsafe"), "untrusted_source")
+                    self.refused(s.tool("read_manual", topic="redirect"), "untrusted_source")
+                finally:
+                    (self.root / "man3").chmod(0o755)
 
     def test_include_comes_from_the_manual_directory_of_the_page(self):
         first, second = self.root / "a", self.root / "b"
