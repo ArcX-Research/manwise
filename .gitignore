@@ -22,6 +22,11 @@
 /core.[0-9]*
 *.core
 vgcore.*
+/crash-*
+/leak-*
+/oom-*
+/timeout-*
+/slow-unit-*
 
 # Python and Node environments and caches
 /.venv/
@@ -44,6 +49,8 @@ node_modules/
 /.aider*
 /.mcp.json
 CLAUDE.local.md
+/handoff.md
+/HANDOFF.md
 
 # Private local settings and keys; keep shareable templates
 /.env

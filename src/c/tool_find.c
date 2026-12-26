@@ -34,9 +34,9 @@ static void begin(mw_server *s, mw_call *c, const cJSON *args) {
 static void step(mw_server *s, mw_call *c, const mw_supply *supply) {
     if (supply->code) { mw_call_error(s, c, supply->code, supply->message); return; }
     const mw_request *r = &c->request;
-    cJSON *data = mw_document_find(supply->page->document, r->query, r->start, r->count, r->context, mw_now() + s->timeout_ms);
+    cJSON *data = mw_document_find(supply->page->document, r->query, r->start, r->count, r->context, c->deadline);
     if (!data) {
-        mw_call_error(s, c, mw_document_error(supply->page->document), "Cannot search the temporary manual within the lookup deadline.");
+        mw_call_error(s, c, mw_document_error(supply->page->document), "Cannot search the temporary manual before the call's deadline.");
         return;
     }
     mw_str(data, "status", "ok"); mw_describe(data, r, supply->page, supply->cached);

@@ -1,0 +1,84 @@
+# Runs the project's checks on hosted machines. It starts only when someone runs
+# it by hand or publishes a release. There is no push, pull request or schedule
+# trigger, and none is to be added: see AGENTS.md.
+name: Verify
+
+on:
+  workflow_dispatch:
+  release:
+    types: [published]
+
+permissions: {}
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  linux:
+    # The checks run in the image that tests/Dockerfile describes. Building the
+    # image needs the network; every check after that runs without it.
+    name: Ubuntu 24.04, ${{ matrix.cc }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        cc: [gcc, clang]
+    env:
+      CC: ${{ matrix.cc }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Build the test image
+        run: docker build --pull --no-cache -f tests/Dockerfile -t manwise-verify:ci .
+      - name: Compilers
+        run: docker run --rm --network none manwise-verify:ci sh -c 'gcc --version | head -n 1; clang --version | head -n 1; ld --version | head -n 1'
+      - name: make test
+        run: docker run --rm --init --network none manwise-verify:ci make test "CC=$CC" "BUILD=build/$CC"
+      # The sanitizer and fuzz builds use Clang whatever CC is.
+      - name: make sanitize
+        run: docker run --rm --init --network none manwise-verify:ci make sanitize
+      - name: make analyze
+        run: docker run --rm --init --network none manwise-verify:ci make analyze "CC=$CC" "BUILD=build/$CC"
+      - name: make check-hardening
+        run: docker run --rm --init --network none manwise-verify:ci make check-hardening "CC=$CC" "BUILD=build/$CC"
+      - name: make fuzz
+        id: fuzz
+        run: docker run --name manwise-fuzz --init --network none manwise-verify:ci make fuzz FUZZ_SECONDS=60
+      - name: Copy the fuzz logs and failing inputs out of the container
+        if: failure() && steps.fuzz.outcome == 'failure'
+        run: docker cp manwise-fuzz:/work/build/fuzz fuzz-evidence
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: failure() && steps.fuzz.outcome == 'failure'
+        with:
+          name: fuzz-evidence-${{ matrix.cc }}
+          path: |
+            fuzz-evidence/*/fuzz.log
+            fuzz-evidence/*/artifacts/
+          if-no-files-found: warn
+          retention-days: 14
+
+  macos:
+    name: macOS 26, Apple Clang
+    runs-on: macos-26
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Compiler
+        run: cc --version
+      - name: make test
+        run: make test
+      - name: make sanitize
+        run: make sanitize
+      - name: make analyze
+        run: make analyze
+      - name: make check-hardening
+        run: make check-hardening

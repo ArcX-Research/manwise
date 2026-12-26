@@ -1,9 +1,11 @@
 #include "sandbox.h"
+#include "audit.h"
+#include "structure.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#include <sys/stat.h>
 #include <sys/wait.h>
+#include <unistd.h>
 
 /* The engine runs several tool calls at once. Each call asks for one manual
  * page or search at a time; lookups for the same page are shared, at most
@@ -12,6 +14,7 @@
  * cache may replace any page between steps. */
 
 static void page_free(mw_page *p) {
+    mw_structure_free(p->structure);
     mw_document_free(p->document); mw_source_free(&p->source); free(p->sources); memset(p, 0, sizeof(*p));
 }
 static int same_page(const mw_page *p, const mw_want *w) {
@@ -54,6 +57,10 @@ void mw_want_search(mw_call *c, const char *query, const char *section) {
     snprintf(c->want.query, sizeof(c->want.query), "%s", query);
     snprintf(c->want.section, sizeof(c->want.section), "%s", section ? section : "");
 }
+/* Which files a topic names, without formatting any of them. */
+void mw_want_sources(mw_call *c, const char *topic, const char *section) {
+    mw_want_page(c, topic, section, 0); c->want.kind = MW_WANT_SOURCES;
+}
 static mw_call *next_call(mw_server *s, uint64_t after, size_t waiting) {
     mw_call *best = NULL;
     for (size_t i = 0; i < MW_CALLS; i++) {
@@ -72,29 +79,34 @@ static void deliver(mw_server *s, mw_call *c, const mw_supply *supply) {
 }
 
 static void fetch_free(mw_fetch *f) {
+    if (f->text) fclose(f->text);
     mw_process_free(&f->process); mw_source_free(&f->source); free(f->sources); memset(f, 0, sizeof(*f));
 }
 /* Phase 0 searches the index and phase 1 asks the viewer which files a topic
- * names. Phase 2 formats the one file that passed the source checks: asking
- * the viewer for the topic again could select another file, and the macOS
+ * names. Phase 3 loads the manual: a child of this program chooses among
+ * those files, checks and reads them, and writes the manual's text to
+ * f->text. Phase 2 formats that text. This process opens no manual file
+ * itself, because a directory that stalls would stall every call. The
+ * formatter is given no file name: a name can lead to another file by the
+ * time it is opened again, a page can name further files, and the macOS
  * viewer is a shell script that treats file names as shell text. */
 int mw_fetch_start(mw_server *s, mw_fetch *f, int phase) {
     char *argv[12]; size_t n = 0;
     char escaped[513]; size_t at = 0;
     char base_section[2] = {f->want.section[0], '\0'};
     const char *directory = "/";
+    mw_load load = {f->sources, f->subsection_fallback ? f->want.section : NULL, f->text ? fileno(f->text) : -1};
     f->phase = phase;
     if (phase == 2) {
+        /* The text is read from its start, and from standard input. */
+        if (load.text < 0 || lseek(load.text, 0, SEEK_SET)) return 0;
         argv[n++] = MW_FORMATTER;
 #ifdef __APPLE__
-        /* mandoc resolves a page's own includes from the manual directory. */
-        argv[n++] = "-O"; argv[n++] = "width=" MW_WIDTH; directory = f->source.root;
+        argv[n++] = "-O"; argv[n++] = "width=" MW_WIDTH;
 #else
-        if (s->manpath) { argv[n++] = "-M"; argv[n++] = s->manpath; }
-        argv[n++] = "-l";
+        argv[n++] = "-l"; argv[n++] = "-";
 #endif
-        argv[n++] = "--"; argv[n++] = f->source.path;
-    } else {
+    } else if (phase != 3) {
         argv[n++] = MW_MAN;
         if (s->manpath) { argv[n++] = "-M"; argv[n++] = s->manpath; }
         if (phase == 0) argv[n++] = "-k";
@@ -114,8 +126,11 @@ int mw_fetch_start(mw_server *s, mw_fetch *f, int phase) {
         } else argv[n++] = f->want.topic;
     }
     argv[n] = NULL;
-    mw_child child = {phase == 2 ? MW_ROLE_FORMATTER : MW_ROLE_RESOLVER, s->manpath, phase == 2 ? &f->source : NULL};
+    mw_child child = {phase == 2 ? MW_ROLE_FORMATTER : phase == 3 ? MW_ROLE_LOADER : MW_ROLE_RESOLVER, load.text, mw_source_work, &load, s->manpath, f->sources};
     int started = mw_spawn(&f->process, argv, directory, f->deadline, &child);
+    /* The formatter holds the text now. A loader's report is larger than a viewer's list of files, and is no page. */
+    if (phase == 2) { fclose(f->text); f->text = NULL; }
+    if (phase == 3) { if (started) f->process.out.limit = MW_INPUT; return started; }
     if (started && phase != 1 && !(f->process.document = mw_document_create())) f->process.error = "storage_error";
     return started;
 }
@@ -130,20 +145,23 @@ static void settle(mw_server *s) {
         while (c->id && !c->waiting && c->want.kind != MW_WANT_NONE) {
             mw_supply supply = {0};
             mw_fetch *shared = NULL, *unused = NULL;
+            /* A call's lookups share one deadline, which also covers its time in the queue. */
+            if (mw_now() >= c->deadline) { mw_call_error(s, c, "timeout", "The tool call exceeded its deadline before its lookups could finish."); break; }
             if (c->want.kind == MW_WANT_PAGE && !c->want.refresh && (supply.page = cache_find(s, &c->want))) {
                 supply.cached = 1; deliver(s, c, &supply); continue;
             }
             for (size_t i = 0; i < MW_FETCHES; i++) {
                 mw_fetch *f = &s->fetches[i];
                 if (!f->active) { if (!unused) unused = f; }
-                else if (!c->want.refresh && !shared && same_want(&f->want, &c->want)) shared = f;
+                /* A lookup that may run past this call's deadline is not shared with it. */
+                else if (!c->want.refresh && !shared && same_want(&f->want, &c->want) && f->deadline <= c->deadline) shared = f;
             }
             if (!shared && !unused) break; /* Wait for a viewer slot. */
             if (!shared) {
                 memset(unused, 0, sizeof(*unused));
                 unused->process.out_fd = unused->process.err_fd = -1;
-                unused->want = c->want; unused->deadline = mw_now() + s->timeout_ms;
-                if (!mw_fetch_start(s, unused, c->want.kind == MW_WANT_PAGE ? 1 : 0)) {
+                unused->want = c->want; unused->deadline = c->deadline;
+                if (!mw_fetch_start(s, unused, c->want.kind == MW_WANT_SEARCH ? 0 : 1)) {
                     fetch_free(unused);
                     supply.code = "backend_unavailable"; supply.message = "Cannot start the installed manual viewer.";
                     deliver(s, c, &supply); continue;
@@ -161,6 +179,7 @@ void mw_call_start(mw_server *s, const cJSON *id, int modern, const cJSON *param
     if (!name) { mw_error(s, id, -32602, "Invalid tool parameters", NULL); return; }
     const mw_tool *tool = mw_tool_named(name);
     if (!tool) { mw_error(s, id, -32602, "Unknown tool; call tools/list", NULL); return; }
+    mw_audit_begin(s, id, tool->name, mw_get(params, "arguments")); /* Before any answer, a refusal as busy included. */
     mw_call *c = NULL;
     for (size_t i = 0; i < MW_CALLS && !c; i++) if (!s->calls[i].id) c = &s->calls[i];
     if (!c) { mw_tool_error(s, id, modern, "busy", "Too many manual lookups are in progress. Retry after one completes."); return; }
@@ -168,44 +187,26 @@ void mw_call_start(mw_server *s, const cJSON *id, int modern, const cJSON *param
     c->id = cJSON_Duplicate(id, 1);
     if (!c->id) mw_fatal("out of memory");
     c->modern = modern; c->tool = tool; c->sequence = ++s->sequence;
+    c->deadline = mw_now() + s->timeout_ms;
     tool->begin(s, c, mw_get(params, "arguments"));
     if (c->id && c->want.kind == MW_WANT_NONE) mw_call_error(s, c, "internal_error", "The tool call did not start.");
     settle(s);
 }
 
+/* Whether the viewer's answer is a list of candidate files: absolute paths,
+ * one per line. It is checked as text only. Which of them exist, and which
+ * one is the manual, is for the loader to find out. */
 static int valid_sources(const char *text, size_t size) {
     if (!size || size > MW_SOURCE || memchr(text, '\0', size) || !mw_utf8(text, size)) return 0;
-    char path[8193]; size_t used = 0, count = 0;
+    size_t used = 0, count = 0;
     for (size_t i = 0; i <= size; i++) {
         if (i == size || text[i] == '\n') {
             if (!used) { if (i == size) break; return 0; }
-            path[used] = '\0'; struct stat st;
-            if (*path != '/' || stat(path, &st) || !S_ISREG(st.st_mode)) return 0;
             used = 0; count++;
-        } else {
-            if ((unsigned char)text[i] < 32 || (unsigned char)text[i] == 127 || used == sizeof(path) - 1) return 0;
-            path[used++] = text[i];
-        }
+        } else if ((unsigned char)text[i] < 32 || (unsigned char)text[i] == 127 || used == 8192 || (!used && text[i] != '/')) return 0;
+        else used++;
     }
     return count > 0;
-}
-static char *line_copy(const char *p, size_t length) {
-    char *path = mw_alloc(length + 1);
-    memcpy(path, p, length); return path;
-}
-static char *chosen_source(const char *sources, const char *subsection) {
-    /* Some man viewers search man3ssl instead of man3 for -S 3ssl. Search the
-       base section, then require the exact installed section. Never silently
-       substitute a different subsection or render an unverified path. */
-    for (const char *p = sources; *p;) {
-        const char *end = strchr(p, '\n');
-        size_t length = end ? (size_t)(end - p) : strlen(p);
-        char section[17];
-        if (!subsection || (mw_source_section(p, length, section) && !strcmp(section, subsection))) return line_copy(p, length);
-        if (!end) break;
-        p = end + 1;
-    }
-    return NULL;
 }
 static const char *failure_message(const char *code) {
     return !strcmp(code, "storage_error") ? "Temporary manual storage failed; no partial page was cached." :
@@ -216,14 +217,19 @@ static const char *failure_message(const char *code) {
 static void fetch_advance(mw_server *s, mw_fetch *f) {
     mw_process *p = &f->process;
     mw_supply supply = {0};
+    char refused[768];
     int exitcode = WIFEXITED(p->status) ? WEXITSTATUS(p->status) : -1;
     const char *out = p->out.data ? p->out.data : "", *err = p->err.data ? p->err.data : "";
+    /* A loader is this program: what it wrote there is this program's own complaint. */
+    if (f->phase == 3 && p->err.size && exitcode != MW_SANDBOX_EXIT) fwrite(p->err.data, 1, p->err.size, stderr);
     if (p->error) { supply.code = p->error; supply.message = failure_message(p->error); }
     else if (exitcode == MW_SANDBOX_EXIT) { supply.code = "sandbox_error"; supply.message = mw_sandbox_refused(err); }
     else if (exitcode != 0) {
         int missing = !*out && (strstr(err, "No manual entry") || strstr(err, "No entry for"));
         int no_matches = !*out && (strstr(err, "nothing appropriate") || strstr(err, "no matches"));
-        if (missing && f->phase == 1 && f->want.section[1] && !f->subsection_fallback) {
+        if (f->phase == 3) {
+            supply.code = "backend_error"; supply.message = "The manual file for this topic could not be read: its loader stopped early.";
+        } else if (missing && f->phase == 1 && f->want.section[1] && !f->subsection_fallback) {
             f->subsection_fallback = 1;
             mw_process_free(p);
             if (mw_fetch_start(s, f, 1)) return;
@@ -237,30 +243,38 @@ static void fetch_advance(mw_server *s, mw_fetch *f) {
             supply.code = "backend_error"; supply.message = "The manual viewer failed. Check that man and its formatter/index are installed.";
         }
     } else if (f->phase == 1) {
-        int valid = valid_sources(out, p->out.size);
-        char *chosen = valid ? chosen_source(out, f->subsection_fallback ? f->want.section : NULL) : NULL;
-        const char *unsafe = chosen ? mw_source_inspect(chosen, &f->source) : NULL;
-        int found = chosen != NULL;
-        free(chosen);
-        if (valid && !found) {
-            supply.code = "not_found"; supply.message = "No installed manual matched the requested subsection.";
-        } else if (!found) {
+        if (!valid_sources(out, p->out.size)) {
             supply.code = "backend_error";
             supply.message = "man -w did not return installed manual file paths. Install or restore the system manual tools.";
-        } else if (unsafe) {
-            supply.code = unsafe;
-            supply.message = "The manual file for this topic was not formatted: its name has characters a shell would interpret, or "
-                "it is not a regular file in a man<section> directory. Tell the user; do not work around it.";
-        } else if (f->source.trust > s->trust) {
+        } else if (!(f->text = tmpfile())) { /* Unnamed, and closed in every child that starts a program. */
+            supply.code = "storage_error"; supply.message = failure_message("storage_error");
+        } else {
+            f->sources = mw_copy(out);
+            mw_process_free(p);
+            if (mw_fetch_start(s, f, 3)) return;
+            supply.code = "backend_unavailable"; supply.message = "Cannot start the process that reads manual files.";
+        }
+    } else if (f->phase == 3) {
+        char *usable = NULL;
+        supply.code = mw_source_report(out, p->out.size, f->sources, &f->source, &usable, refused, sizeof(refused));
+        if (supply.code) supply.message = refused;
+        else if (f->source.trust > s->trust) {
             supply.code = "untrusted_source";
             supply.message = "The manual file for this topic was not formatted: this server only serves manuals from more trusted "
                 "locations (see --source-trust). Tell the user; do not work around it.";
+        } else if (f->want.kind == MW_WANT_SOURCES) {
+            /* Search needs the checked candidates, without formatting a page.
+             * Keep them until all calls waiting for this lookup have stepped. */
+            free(f->sources); f->sources = usable; usable = NULL;
+            supply.sources = f->sources;
         } else {
-            f->sources = mw_copy(out);
+            /* From here the candidates are the usable ones, as results list them. */
+            free(f->sources); f->sources = usable; usable = NULL;
             mw_process_free(p);
             if (mw_fetch_start(s, f, 2)) return;
             supply.code = "backend_unavailable"; supply.message = "Cannot start the installed manual viewer.";
         }
+        free(usable);
     } else if (f->phase == 0) supply.results = p->document;
     else if (!mw_document_lines(p->document)) {
         supply.code = "backend_error"; supply.message = "The manual viewer returned an empty page.";
@@ -295,6 +309,7 @@ int mw_engine_active(const mw_server *s, const cJSON *id) { return call_by_id(s,
 int mw_engine_cancel(mw_server *s, const cJSON *id) {
     mw_call *c = call_by_id(s, id);
     if (!c) return 0;
+    mw_audit_cancel(s, c->id);
     size_t waiting = c->waiting;
     call_free(c);
     /* A lookup nobody waits for is stopped, not left to finish. */
@@ -310,6 +325,16 @@ size_t mw_engine_descriptors(const mw_server *s, int *descriptors, size_t capaci
         descriptors[n++] = s->fetches[i].process.err_fd;
     }
     return n;
+}
+/* How long the server may sleep, in milliseconds, while lookups run. A child
+ * whose output has ended is about to exit, and nothing wakes the server when
+ * it does: it is looked at again at once, not a whole tick later. */
+int mw_engine_tick(const mw_server *s) {
+    for (size_t i = 0; i < MW_FETCHES; i++) {
+        const mw_process *p = &s->fetches[i].process;
+        if (s->fetches[i].active && p->pid > 0 && p->out_fd < 0 && p->err_fd < 0) return 1;
+    }
+    return 20;
 }
 void mw_engine_free(mw_server *s) {
     for (size_t i = 0; i < MW_CALLS; i++) if (s->calls[i].id) call_free(&s->calls[i]);

@@ -12,14 +12,30 @@ int mw_topic(const char *s) {
     for (; *s; s++) if (!alnum_ascii((unsigned char)*s) && !strchr("_.+:-", *s)) return 0;
     return 1;
 }
+/* Every section a result can report: a digit, n or l with an optional suffix
+ * (3ssl, 0p, ntcl), and the sections p, o and tcl that the viewers also search. */
 int mw_section(const char *s) {
-    if (!s || !*s || strlen(s) > 16 || !((*s >= '1' && *s <= '9') || *s == 'n' || *s == 'l')) return 0;
+    if (!s || !*s || strlen(s) > 16) return 0;
+    if (!strcmp(s, "p") || !strcmp(s, "o") || !strcmp(s, "tcl")) return 1;
+    if (!((*s >= '0' && *s <= '9') || *s == 'n' || *s == 'l')) return 0;
     for (s++; *s; s++) if (!alnum_ascii((unsigned char)*s)) return 0;
+    return 1;
+}
+/* A section directory as the viewers name them: man and a section that starts
+ * with a digit, or exactly mann, manl, manp, mano or mantcl. Any other name
+ * that begins with "man", such as manners, is an ordinary directory. */
+int mw_section_directory(const char *name, size_t length) {
+    if (length < 4 || length > 19 || strncmp(name, "man", 3)) return 0;
+    name += 3; length -= 3;
+    if (*name < '0' || *name > '9') return (length == 1 && *name && strchr("nlpo", *name)) || (length == 3 && !strncmp(name, "tcl", 3));
+    for (size_t i = 1; i < length; i++) if (!alnum_ascii((unsigned char)name[i])) return 0;
     return 1;
 }
 /* The section a manual file belongs to, from its name: printf.3.gz is "3" and
  * SSL_read.3ssl is "3ssl". A suffix that disagrees with the manN directory
- * holding the file is not a section, so the directory decides. */
+ * holding the file is not a section, so the directory decides. Outside such
+ * a directory only a suffix that starts with 1 to 9, n or l is taken for one:
+ * ls.0 in cat1 is a formatted page, and .o, .p and .tcl are other files' names. */
 int mw_source_section(const char *path, size_t length, char section[17]) {
     static const char *const compression[] = {".gz", ".bz2", ".xz", ".Z", ".zst", ".lz", ".lzma", NULL};
     char directory[17] = "";
@@ -32,13 +48,12 @@ int mw_source_section(const char *path, size_t length, char section[17]) {
     while (dot > slash && path[dot - 1] != '.') dot--;
     size_t end = slash ? slash - 1 : 0, start = end;
     while (start && path[start - 1] != '/') start--;
-    if (end - start > 3 && end - start <= 19 && !strncmp(path + start, "man", 3)) {
+    if (mw_section_directory(path + start, end - start)) {
         memcpy(directory, path + start + 3, end - start - 3); directory[end - start - 3] = '\0';
-        if (!mw_section(directory)) *directory = '\0';
     }
     if (dot > slash + 1 && length - dot <= 16) {
         memcpy(section, path + dot, length - dot); section[length - dot] = '\0';
-        if (mw_section(section) && (!*directory || *section == *directory)) return 1;
+        if (mw_section(section) && (*directory ? *section == *directory : strchr("123456789nl", *section) != NULL)) return 1;
     }
     memcpy(section, directory, sizeof(directory));
     return *section != '\0';
@@ -66,6 +81,21 @@ int mw_hidden(uint32_t c) {
     for (size_t i = 0; i < sizeof(ranges) / sizeof(ranges[0]); i++)
         if (c >= ranges[i][0] && c <= ranges[i][1]) return 1;
     return 0;
+}
+
+/* Two more kinds of character are rewritten, not removed. Spaces of unusual
+ * width, the blank braille pattern and the line and paragraph separators look
+ * like a space or a line break and would keep a phrase from being found, so
+ * each becomes one space. A private-use character means whatever the reader's
+ * font says and a noncharacter means nothing: each becomes U+FFFD, so the
+ * reader sees that something was there. */
+int mw_char_class(uint32_t c) {
+    if (mw_hidden(c)) return MW_CHAR_HIDDEN;
+    if (c == 0xa0 || (c >= 0x2000 && c <= 0x200a) || c == 0x2028 || c == 0x2029 || c == 0x202f || c == 0x205f || c == 0x2800)
+        return MW_CHAR_SPACE;
+    if ((c >= 0xe000 && c <= 0xf8ff) || c >= 0xf0000 || (c >= 0xfdd0 && c <= 0xfdef) || (c & 0xfffeU) == 0xfffeU)
+        return MW_CHAR_PRIVATE;
+    return MW_CHAR_KEEP;
 }
 
 static int clean_append(mw_buffer *b, size_t *column, const char *text, size_t size) {
@@ -125,8 +155,11 @@ char *mw_clean(const char *data, size_t size) {
             if (!clean_append(&b, &column, "?", 1)) goto limit;
             continue;
         }
-        if (bytes > 1 && mw_hidden(mw_codepoint(data + i - 1, bytes))) { i += bytes - 1; continue; }
-        if (!clean_append(&b, &column, data + i - 1, bytes)) goto limit;
+        int class = bytes > 1 ? mw_char_class(mw_codepoint(data + i - 1, bytes)) : MW_CHAR_KEEP;
+        if (class == MW_CHAR_HIDDEN) { i += bytes - 1; continue; }
+        if (class == MW_CHAR_SPACE ? !clean_append(&b, &column, " ", 1)
+            : class == MW_CHAR_PRIVATE ? !clean_append(&b, &column, "\xef\xbf\xbd", 3)
+            : !clean_append(&b, &column, data + i - 1, bytes)) goto limit;
         i += bytes - 1;
     }
     if (!b.data) return mw_copy("");
@@ -161,12 +194,27 @@ cJSON *mw_excerpt(const char *text, size_t start, size_t count) {
     return r;
 }
 static unsigned char fold(unsigned char c) { return c >= 'A' && c <= 'Z' ? (unsigned char)(c + ('a' - 'A')) : c; }
-static int contains(const char *s, size_t n, const char *q) {
-    size_t m = strlen(q);
-    for (size_t i = 0; i < n && m <= n - i; i++) {
-        size_t j = 0;
-        while (j < m && fold((unsigned char)s[i+j]) == fold((unsigned char)q[j])) j++;
-        if (j == m) return 1;
+/* Knuth-Morris-Pratt. back[i] is how much of the phrase still matches after
+ * a mismatch that follows its first i + 1 bytes. */
+int mw_phrase_set(mw_phrase *p, const char *query) {
+    size_t m = strlen(query);
+    p->size = 0;
+    if (!m || m > sizeof(p->text)) return 0;
+    for (size_t i = 0; i < m; i++) p->text[i] = fold((unsigned char)query[i]);
+    p->back[0] = 0;
+    for (size_t i = 1, k = 0; i < m; i++) {
+        while (k && p->text[i] != p->text[k]) k = p->back[k - 1];
+        if (p->text[i] == p->text[k]) k++;
+        p->back[i] = (unsigned short)k;
+    }
+    p->size = m; return 1;
+}
+int mw_phrase_in(const mw_phrase *p, const char *text, size_t size) {
+    if (!p->size) return 0;
+    for (size_t i = 0, k = 0; i < size; i++) {
+        unsigned char c = fold((unsigned char)text[i]);
+        while (k && c != p->text[k]) k = p->back[k - 1];
+        if (c == p->text[k] && ++k == p->size) return 1;
     }
     return 0;
 }
@@ -175,10 +223,11 @@ cJSON *mw_find(const char *text, const char *query, size_t start, size_t count, 
     mw_add(r, "matches", matches);
     size_t line = 1, found = 0, bytes = 0;
     const char *p = text;
+    mw_phrase phrase; mw_phrase_set(&phrase, query);
     for (; *p;) {
         const char *end = strchr(p, '\n');
         size_t n = end ? (size_t)(end - p) + 1 : strlen(p);
-        if (line >= start && contains(p, n, query)) {
+        if (line >= start && mw_phrase_in(&phrase, p, n)) {
             if (found == count) break;
             size_t from = line > context ? line - context : 1;
             cJSON *match = mw_excerpt(text, from, line + context - from + 1);

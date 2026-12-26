@@ -51,15 +51,13 @@ static size_t fixtures(const char *topic, const char *sections) {
     }
     return count;
 }
-static int render(const char *path) {
-    FILE *f = fopen(path, "r");
-    if (!f) return 0;
-    int c, style = 0;
-    while ((c = getc(f)) != EOF) {
-        if (c == '\\') {
-            int next = getc(f);
-            if (next == 'f') { int font = getc(f); style = font == 'B' ? 1 : font == 'I' ? 2 : font == 'X' ? 3 : 0; continue; }
-            if (next != '\\' && next != EOF) ungetc(next, f);
+static void render(const char *text, size_t size) {
+    int style = 0;
+    for (size_t i = 0; i < size; i++) {
+        int c = (unsigned char)text[i];
+        if (c == '\\' && i + 1 < size) {
+            if (text[i + 1] == 'f' && i + 2 < size) { int font = text[i + 2]; style = font == 'B' ? 1 : font == 'I' ? 2 : font == 'X' ? 3 : 0; i += 2; continue; }
+            if (text[i + 1] == '\\') i++;
         }
         if (style && c > ' ' && c < 127) {
             if (style & 2) { putchar('_'); putchar('\b'); }
@@ -67,28 +65,99 @@ static int render(const char *path) {
         }
         putchar(c);
     }
-    fclose(f); return 1;
 }
-/* The server formats only a file it has verified, so a topic without a
- * fixture still resolves to one: an empty page in the test's manual directory,
- * or in the build directory. Its name carries the topic back here.
- *
- * Opening the page for writing is also how the server's self-test learns that
- * this viewer cannot resolve topics where file writes are denied: the test
- * server resolves at sandbox level none and formats at the level the host
- * offers. */
+/* The server formats the text of a file it has read, and gives the formatter
+ * no name. So a topic without a fixture resolves to a page in the test's
+ * manual directory, or in the build directory, whose text carries the topic
+ * and that directory back here. It is written whole or not at all, because
+ * another lookup may be reading it. */
+#define MARK ".\\\" fake-man "
 static int stub(const char *base, const char *topic, const char *section, char path[9000]) {
-    char directory[8192];
+    char directory[8192], unfinished[9100];
     int plain = *section && !strchr(section, ':');
     int used = snprintf(directory, sizeof(directory), "%s/man%c", base, plain ? *section : '1');
     if (!*base || used < 0 || (size_t)used >= sizeof(directory)) return 0;
     mkdir(base, 0755); mkdir(directory, 0755);
     used = snprintf(path, 9000, "%s/%s.%s", directory, topic, plain ? section : "1");
     if (used < 0 || used >= 9000) return 0;
-    int fd = open(path, O_WRONLY | O_CREAT, 0644);
-    if (fd < 0) return 0;
-    close(fd); return 1;
+    snprintf(unfinished, sizeof(unfinished), "%s.%ld", path, (long)getpid());
+    FILE *f = fopen(unfinished, "w");
+    if (!f) return 0;
+    int written = fprintf(f, MARK "topic %s\n" MARK "root %s\n", topic, base) > 0;
+    written = !fclose(f) && written;
+    return written && !rename(unfinished, path);
 }
+/* What a stub page says: the topic, and the manual directory it is in. */
+static int marked(const char *text, const char *key, char *value, size_t capacity) {
+    char label[64];
+    snprintf(label, sizeof(label), MARK "%s ", key);
+    const char *at = strstr(text, label), *end = at ? strchr(at, '\n') : NULL;
+    if (!end || (size_t)(end - at) - strlen(label) >= capacity) return 0;
+    at += strlen(label);
+    memcpy(value, at, (size_t)(end - at)); value[end - at] = '\0';
+    return 1;
+}
+/* ---- search_manuals: a scripted index and resolver (begin) ----
+ * With -k KEY the viewer prints the lines of ROOT/whatis that contain KEY, or
+ * of tests/fixtures/whatis when no -M ROOT was given. Like mandoc it ignores
+ * -S, so the tests see the server's own section filter. A first line
+ * "!unavailable" makes every search fail, as where apropos cannot run, and a
+ * manual directory without a whatis file answers like a man-db index that was
+ * never built. A KEY that starts with "slow" is answered after 300 ms. A
+ * directory with a whatis file resolves only the pages it holds, as
+ * ROOT/man<section>/<topic>.<section>, and gets no stub pages. */
+#include <time.h>
+static const char *scripted(const char *root) {
+    static char path[8300];
+    int used = snprintf(path, sizeof(path), "%s/whatis", root ? root : MW_FIXTURES);
+    return used > 0 && (size_t)used < sizeof(path) && !access(path, R_OK) ? path : NULL;
+}
+static int folded(char c) { return c >= 'A' && c <= 'Z' ? c + 32 : c; }
+static int holds(const char *line, size_t size, const char *key) {
+    for (size_t n = strlen(key), at = 0; at + n <= size; at++) {
+        size_t i = 0;
+        while (i < n && folded(line[at + i]) == folded(key[i])) i++;
+        if (i == n) return 1;
+    }
+    return 0;
+}
+static int scripted_index(const char *root, const char *escaped) {
+    char key[300], *line = NULL; size_t n = 0, room = 0; ssize_t size; int listed = 0;
+    /* The server escapes what an index would read as a pattern character. */
+    for (const char *p = escaped; *p && n < sizeof(key) - 1; p++) {
+        if (*p == '\\' && (p[1] == '.' || p[1] == '+')) p++;
+        else if (*p == '.' || *p == '+') { fputs("man: unescaped pattern character\n", stderr); return 2; }
+        key[n++] = *p;
+    }
+    key[n] = '\0';
+    if (!strncmp(key, "slow", 4)) { struct timespec wait = {0, 300000000L}; nanosleep(&wait, NULL); }
+    FILE *f = scripted(root) ? fopen(scripted(root), "r") : NULL;
+    if (!f) { fprintf(stderr, "%s: nothing appropriate.\n", key); return 16; }
+    /* Lines are printed byte for byte, whatever they hold and however long they are. */
+    while ((size = getline(&line, &room, f)) > 0) {
+        if (!strncmp(line, "!unavailable", 12)) { free(line); fclose(f); fputs("man: cannot run apropos\n", stderr); return 2; }
+        if (holds(line, (size_t)size, key)) { fwrite(line, 1, (size_t)size, stdout); listed = 1; }
+    }
+    free(line); fclose(f);
+    if (!listed) { fprintf(stderr, "%s: nothing appropriate\n", key); return 1; }
+    return 0;
+}
+static int scripted_sources(const char *root, const char *topic) {
+    static const char sections[] = "186234579nl";
+    size_t length = strlen(topic), count = 0;
+    for (const char *s = sections; *s; s++) {
+        char directory[8300]; int used = snprintf(directory, sizeof(directory), "%s/man%c", root, *s);
+        DIR *d = used > 0 && (size_t)used < sizeof(directory) ? opendir(directory) : NULL;
+        for (struct dirent *e; d && (e = readdir(d)); ) {
+            if (strncmp(e->d_name, topic, length) || e->d_name[length] != '.' || strchr(e->d_name + length + 1, '.')) continue;
+            printf("%s/%s\n", directory, e->d_name); count++;
+        }
+        if (d) closedir(d);
+    }
+    if (!count) { fprintf(stderr, "No manual entry for %s\n", topic); return 16; }
+    return 0;
+}
+/* ---- search_manuals: a scripted index and resolver (end) ---- */
 static void wait_forever(void) { for (;;) pause(); }
 /* Prints what this process may still do, for tests of the sandbox it runs in.
  * Every attempt is harmless: nothing is sent, and nothing made is kept. */
@@ -153,7 +222,7 @@ static int reach(const char *root) {
 }
 int main(int argc, char **argv) {
     const char *root = NULL, *sections = "", *topic = argc > 1 ? argv[argc - 1] : "";
-    static char name[256], base[8192];
+    static char name[256], base[8192], text[1048577];
     int where = 0, search = 0, all = 0;
     for (int i = 1; i < argc; i++) {
         if (!strcmp(argv[i], "-M") && i + 1 < argc) root = argv[++i];
@@ -163,32 +232,21 @@ int main(int argc, char **argv) {
         else if (!strcmp(argv[i], "-k")) search = 1;
     }
     if (root) { snprintf(base, sizeof(base), "%.*s", (int)strcspn(root, ":"), root); root = base; }
-    if (*MW_FIXTURES && !strncmp(topic, MW_FIXTURES "/", sizeof(MW_FIXTURES))) return render(topic) ? 0 : 2;
-    if (*topic == '/') {
-        /* Asked to format a file: ROOT/man<section>/<topic>.<section>. */
-        const char *file = strrchr(topic, '/') + 1, *dot = strrchr(file, '.'), *end = file - 1;
-        size_t length = dot ? (size_t)(dot - file) : strlen(file);
-        while (end > topic && end[-1] != '/') end--;
-        if (length >= sizeof(name) || end - topic < 2 || (size_t)(end - topic) > sizeof(base)) return 2;
-        memcpy(name, file, length); name[length] = '\0';
-        memcpy(base, topic, (size_t)(end - topic) - 1); base[end - topic - 1] = '\0';
-        /* A page with text of its own is printed; an empty one names a scripted topic. */
-        struct stat st;
-        if (!stat(topic, &st) && st.st_size > 0) return render(topic) ? 0 : 2;
-        topic = name; root = base; where = search = 0;
-    }
-    /* Asked where manuals are, as man-db answers a bare -w. */
     if (where && argc == 2) { puts(MW_STUBS); return 0; }
-    size_t pages = search ? 0 : fixtures(topic, *sections ? sections : "1:8:6:2:3:4:5:7:9");
-    if (pages && where) { for (size_t i = 0; i < (all ? pages : 1); i++) puts(found[i]); return 0; }
-    if (pages) return render(found[0]) ? 0 : 2;
+    if (!where && !search) {
+        /* Asked to format: the page is standard input, and no argument names it. */
+        size_t size = fread(text, 1, sizeof(text) - 1, stdin);
+        if (ferror(stdin) || !feof(stdin)) return 2;
+        if (!marked(text, "topic", name, sizeof(name)) || !marked(text, "root", base, sizeof(base))) { render(text, size); return 0; }
+        topic = name; root = base;
+    }
+    size_t pages = where ? fixtures(topic, *sections ? sections : "1:8:6:2:3:4:5:7:9") : 0;
+    if (pages) { for (size_t i = 0; i < (all ? pages : 1); i++) puts(found[i]); return 0; }
     if (!strcmp(topic, "missing")) { fputs("No manual entry for missing\n", stderr); return 1; }
     if (!strcmp(topic, "broken")) { fputs("formatter failed\n", stderr); return 2; }
-    if (search) {
-        if (!strcmp(topic, "absent")) { fputs("absent: nothing appropriate\n", stderr); return 1; }
-        printf("topic(1) - literal query %s\n", topic); return 0;
-    }
+    if (search && strncmp(topic, "hang", 4)) return scripted_index(root, topic); /* search_manuals */
     if (!strcmp(topic, "placeholder")) { puts("This system has been minimized; install manuals."); return 0; }
+    if (where && root && scripted(root)) return scripted_sources(root, topic); /* search_manuals */
     if (where && !strcmp(topic, "multi") && root) {
         /* Two installed sections; the first is the one a viewer formats. */
         printf("%s/man1/multi.1\n%s/man3/multi.3\n", root, root); return 0;
@@ -233,9 +291,26 @@ int main(int argc, char **argv) {
         for (int fd = 3; fd < 128; fd++) if (fcntl(fd, F_GETFD) >= 0) return 2;
         puts("Only standard descriptors are open."); return 0;
     }
+    if (!strcmp(topic, "arguments")) {
+        /* How the formatter was started: its arguments, and what its working directory holds. */
+        static char cwd[8192];
+        size_t entries = 0;
+        DIR *d = opendir(".");
+        for (struct dirent *e; d && (e = readdir(d)); ) entries++;
+        if (d) closedir(d);
+        int made = open("probe", O_WRONLY | O_CREAT, 0600);
+        if (made >= 0) { close(made); unlink("probe"); }
+        printf("ARGUMENTS %d\n", argc - 1);
+        for (int i = 1; i < argc; i++) printf("argument %s\n", argv[i]);
+        printf("directory %s\nlisted %s %zu\ncreate %s\n", getcwd(cwd, sizeof(cwd)) ? cwd : "gone", d ? "entries" : "failed", entries,
+            made >= 0 ? "allowed" : "refused");
+        return 0;
+    }
     if (!strcmp(topic, "hidden")) {
-        /* Zero-width space, a bidi override, a tag character and a variation selector. */
-        fputs("vis\xe2\x80\x8bible \xe2\x80\xaetext\xf3\xa0\x81\x81 end\xef\xb8\x8f\n", stdout); return 0;
+        /* Zero-width space, a bidi override, a tag character and a variation
+         * selector; then a no-break space and a private-use character. */
+        fputs("vis\xe2\x80\x8bible \xe2\x80\xaetext\xf3\xa0\x81\x81 end\xef\xb8\x8f\n", stdout);
+        fputs("no\xc2\xa0" "break \xef\xa3\xbf\n", stdout); return 0;
     }
     if (!strcmp(topic, "long")) { for (size_t i = 0; i < 50000; i++) putchar('x'); return 0; }
     if (!strcmp(topic, "reach") && root) return reach(root);

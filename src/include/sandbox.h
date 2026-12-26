@@ -21,6 +21,7 @@
 #define MW_SANDBOX_ATTEMPT_MS 2000.0 /* One self-test run of the viewer. */
 #endif
 
+const char *mw_manual_path(void); /* Host roots from the bounded viewer probe, or NULL. */
 int mw_sandbox_mode(const char *name, int *mode);
 /* Finds the level each kind of viewer process runs at for the life of this
  * process, by running the viewer on a page of its own. Call once, before the

@@ -4,7 +4,7 @@
 #include <sys/utsname.h>
 
 /* The tool registry, and the schema and argument helpers tools share. */
-static const mw_tool *const registry[] = {&mw_search_tool, &mw_read_tool, &mw_find_tool};
+static const mw_tool *const registry[] = {&mw_search_tool, &mw_read_tool, &mw_find_tool, &mw_outline_tool, &mw_lookup_tool};
 #define TOOLS (sizeof(registry) / sizeof(registry[0]))
 
 const mw_tool *mw_tool_named(const char *name) {
@@ -32,7 +32,7 @@ void mw_schema_topic(cJSON *props, cJSON *required) {
     mw_push(required, cJSON_CreateString("topic"));
 }
 void mw_schema_section(cJSON *props) {
-    mw_schema_string(props, "section", "Optional manual section, e.g. 1, 3, 3ssl or n.", 16, "^[1-9nl][A-Za-z0-9]*$");
+    mw_schema_string(props, "section", "Optional manual section, e.g. 1, 3, 3ssl or n.", 16, "^([0-9nl][A-Za-z0-9]*|[po]|tcl)$");
 }
 cJSON *mw_tools(void) {
     cJSON *result = cJSON_CreateObject(), *tools = cJSON_CreateArray(); mw_add(result, "tools", tools);
@@ -107,6 +107,26 @@ int mw_arg_flag(mw_server *s, mw_call *c, const cJSON *args, const char *key, in
     if (!cJSON_IsBool(value)) return invalid(s, c, key, "must be true or false.");
     *out = cJSON_IsTrue(value); return 1;
 }
+/* An optional array of 1 to max strings, each 1 to bytes bytes of text on one
+ * line. The strings stay owned by the arguments; *count is 0 when it is absent. */
+int mw_arg_strings(mw_server *s, mw_call *c, const cJSON *args, const char *key, size_t max, size_t bytes, const char **out, size_t *count) {
+    const cJSON *value = mw_get(args, key);
+    char problem[160];
+    *count = 0;
+    if (!value) return 1;
+    snprintf(problem, sizeof(problem), "must be an array of 1 to %llu strings, each 1 to %llu bytes of UTF-8 text without control characters.",
+             (unsigned long long)max, (unsigned long long)bytes);
+    for (const cJSON *v = cJSON_IsArray(value) ? value->child : NULL; v; v = v->next) {
+        const unsigned char *text = (const unsigned char *)mw_string(v);
+        size_t n = text ? strlen((const char *)text) : 0;
+        int valid = n && n <= bytes && *count < max && mw_utf8((const char *)text, n);
+        for (size_t i = 0; valid && i < n; i++)
+            if (text[i] < 32 || text[i] == 127 || (text[i] == 0xc2 && text[i + 1] < 0xa0)) valid = 0;
+        if (!valid) return invalid(s, c, key, problem);
+        out[(*count)++] = (const char *)text;
+    }
+    return *count ? 1 : invalid(s, c, key, problem);
+}
 
 /* Where a result came from, so the reader can judge whether it applies. */
 void mw_describe(cJSON *data, const mw_request *r, const mw_page *page, int cached) {
@@ -121,8 +141,19 @@ void mw_describe(cJSON *data, const mw_request *r, const mw_page *page, int cach
     if (*r->query) mw_str(data, "query", r->query);
     if (!page) return;
     mw_str(data, "source", page->source.path);
-    if (*page->source.sha256) mw_str(data, "source_sha256", page->source.sha256);
+    /* Where links led, when that is another path than the viewer named. */
+    if (strcmp(page->source.real, page->source.path)) mw_str(data, "source_real", page->source.real);
+    mw_str(data, "source_sha256", page->source.sha256);
     mw_str(data, "source_trust", mw_trust_name(page->source.trust));
+    if (page->source.include_count) {
+        cJSON *includes = cJSON_CreateArray();
+        for (size_t i = 0; i < page->source.include_count; i++) {
+            cJSON *one = cJSON_CreateObject();
+            mw_str(one, "source", page->source.includes[i].path); mw_str(one, "sha256", page->source.includes[i].sha256);
+            mw_push(includes, one);
+        }
+        mw_add(data, "source_includes", includes);
+    }
     /* Other installed sections with the same name, e.g. printf(3) beside printf(1). */
     cJSON *others = cJSON_CreateArray();
     for (const char *p = page->sources ? page->sources : ""; *p && cJSON_GetArraySize(others) < 16;) {
@@ -136,9 +167,12 @@ void mw_describe(cJSON *data, const mw_request *r, const mw_page *page, int cach
         if (!end) break;
         p = end + 1;
     }
+    /* A lookup limited to one section did not look in the others: null, not an empty list. */
+    if (*page->section) { cJSON_Delete(others); others = cJSON_CreateNull(); }
     mw_add(data, "other_sections", others);
     mw_str(data, "text_sha256", mw_document_digest(page->document));
     mw_num(data, "hidden_characters_removed", (double)mw_document_hidden(page->document));
+    mw_num(data, "unknown_characters_replaced", (double)mw_document_replaced(page->document));
     mw_add(data, "cache_hit", cJSON_CreateBool(cached));
     mw_num(data, "cache_age_ms", cached ? mw_now() - page->created : 0);
 }

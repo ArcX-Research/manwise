@@ -9,7 +9,15 @@
 #include <unistd.h>
 
 static volatile sig_atomic_t stopped;
-static void stop_handler(int signum) { stopped = signum; }
+/* A signal that arrives just before the loop sleeps must still wake it, so
+ * the handler also writes to a pipe that the loop watches. */
+static int wake[2] = {-1, -1};
+static void stop_handler(int signum) {
+    int saved = errno;
+    stopped = signum;
+    if (wake[1] >= 0 && write(wake[1], "", 1) < 0) {}
+    errno = saved;
+}
 static int flush(mw_server *s) {
     ssize_t n = write(1, s->output.data + s->sent, s->output.size - s->sent);
     if (n > 0) s->sent += (size_t)n;
@@ -18,6 +26,11 @@ static int flush(mw_server *s) {
     return 1;
 }
 static int signals(void) {
+    if (wake[0] < 0) {
+        if (pipe(wake)) return 0;
+        for (int i = 0; i < 2; i++)
+            if (fcntl(wake[i], F_SETFD, FD_CLOEXEC) || fcntl(wake[i], F_SETFL, O_NONBLOCK)) return 0;
+    }
     struct sigaction action = {0}; action.sa_handler = stop_handler; sigemptyset(&action.sa_mask);
     if (sigaction(SIGTERM, &action, NULL) || sigaction(SIGINT, &action, NULL)) return 0;
     action.sa_handler = SIG_IGN; if (sigaction(SIGPIPE, &action, NULL)) return 0;
@@ -28,24 +41,31 @@ static int signals(void) {
 int mw_call_once(mw_server *s, const char *tool, const char *arguments) {
     if (!signals()) return 2;
     cJSON *parsed = mw_parse(arguments, strlen(arguments));
-    if (!cJSON_IsObject(parsed)) {
-        cJSON_Delete(parsed);
+    int object = cJSON_IsObject(parsed);
+    cJSON_Delete(parsed);
+    if (!object) {
         fprintf(stderr, "manwise: arguments must be one JSON object of at most %u bytes\n", MW_INPUT);
         return 2;
     }
-    cJSON *request = cJSON_CreateObject(), *params = cJSON_CreateObject();
-    mw_str(request, "jsonrpc", "2.0"); mw_str(request, "id", "call"); mw_str(request, "method", "tools/call");
-    mw_str(params, "name", tool); mw_add(params, "arguments", parsed); mw_add(request, "params", params);
-    char *text = cJSON_PrintUnformatted(request); cJSON_Delete(request);
-    if (!text) mw_fatal("out of memory");
+    /* The arguments go on as they were typed, as a client's would: printing
+     * them again would spell a number such as 1e0 another way. */
+    cJSON *name = cJSON_CreateString(tool);
+    char *quoted = cJSON_PrintUnformatted(name); cJSON_Delete(name);
+    if (!quoted) mw_fatal("out of memory");
+    static const char form[] = "{\"jsonrpc\":\"2.0\",\"id\":\"call\",\"method\":\"tools/call\",\"params\":{\"name\":%s,\"arguments\":%s}}";
+    size_t size = sizeof(form) + strlen(quoted) + strlen(arguments);
+    char *text = mw_alloc(size);
+    int length = snprintf(text, size, form, quoted, arguments);
+    free(quoted);
+    if (length < 0 || (size_t)length >= size) mw_fatal("out of memory");
     s->output.limit = MW_QUEUE; s->initialized = s->ready = 1;
-    mw_dispatch(s, text, strlen(text)); free(text);
+    mw_dispatch(s, text, (size_t)length); free(text);
     while (!s->output.size && !s->closing && !stopped) {
-        struct pollfd fds[2 * MW_FETCHES];
+        struct pollfd fds[1 + 2 * MW_FETCHES] = {{wake[0], POLLIN, 0}};
         int descriptors[2 * MW_FETCHES];
         size_t running = mw_engine_descriptors(s, descriptors, 2 * MW_FETCHES);
-        for (size_t i = 0; i < running; i++) fds[i] = (struct pollfd){descriptors[i], POLLIN, 0};
-        if (poll(fds, (nfds_t)running, 20) < 0 && errno != EINTR) break;
+        for (size_t i = 0; i < running; i++) fds[1 + i] = (struct pollfd){descriptors[i], POLLIN, 0};
+        if (poll(fds, (nfds_t)(1 + running), mw_engine_tick(s)) < 0 && errno != EINTR) break;
         mw_engine_poll(s);
     }
     int status = 2;
@@ -72,7 +92,10 @@ int mw_serve(mw_server *s) {
     char chunk[8192];
     size_t used = 0, chunk_size = 0, chunk_at = 0;
     int dropping = 0, failed = 0;
-    double last_write = mw_now();
+    /* When the replies now queued began to wait for the client, or when it
+     * last took some of them; negative while nothing waits. Time the client
+     * spends idle with nothing owed to it must not count. */
+    double waiting = -1;
     while (!s->closing && !stopped) {
         mw_engine_poll(s);
         /* Requests are taken only while the client keeps up with replies, so
@@ -92,22 +115,23 @@ int mw_serve(mw_server *s) {
         if (s->closing) break;
         int pending = s->output.size > s->sent;
         int reading = chunk_at == chunk_size && s->output.size - s->sent <= MW_HIGH_WATER;
-        if (!pending) last_write = mw_now();
-        else if (mw_now() - last_write > MW_STALL_MS) {
+        if (!pending) waiting = -1;
+        else if (waiting < 0) waiting = mw_now();
+        else if (mw_now() - waiting > MW_STALL_MS) {
             fprintf(stderr, "manwise: client stopped reading; the output queue made no progress\n");
             failed = 1; break;
         }
-        struct pollfd fds[2 + 2 * MW_FETCHES] = {{reading ? 0 : -1, POLLIN, 0}, {1, pending ? POLLOUT : 0, 0}};
+        struct pollfd fds[3 + 2 * MW_FETCHES] = {{reading ? 0 : -1, POLLIN, 0}, {1, pending ? POLLOUT : 0, 0}, {wake[0], POLLIN, 0}};
         int descriptors[2 * MW_FETCHES];
         size_t running = mw_engine_descriptors(s, descriptors, 2 * MW_FETCHES);
-        for (size_t i = 0; i < running; i++) fds[2 + i] = (struct pollfd){descriptors[i], POLLIN, 0};
-        int ready = poll(fds, (nfds_t)(2 + running), running ? 20 : pending ? 1000 : -1);
+        for (size_t i = 0; i < running; i++) fds[3 + i] = (struct pollfd){descriptors[i], POLLIN, 0};
+        int ready = poll(fds, (nfds_t)(3 + running), running ? mw_engine_tick(s) : pending ? 1000 : -1);
         if (ready < 0) { if (errno == EINTR) continue; failed = 1; break; }
         if (fds[1].revents & (POLLHUP | POLLERR | POLLNVAL)) { failed = 1; break; }
         if (fds[1].revents & POLLOUT) {
             size_t before = s->output.size - s->sent;
             if (!flush(s)) { failed = 1; break; }
-            if (s->output.size - s->sent < before) last_write = mw_now();
+            if (s->output.size - s->sent < before) waiting = mw_now();
         }
         if (fds[0].revents & (POLLIN | POLLHUP)) {
             ssize_t n = read(0, chunk, sizeof(chunk));

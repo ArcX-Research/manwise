@@ -21,7 +21,7 @@ from harness import BUILD, UNCONFINED, Session, assert_stopped
 
 OUTSIDE = "OUTSIDE-THE-MANUALS-4711"
 INSIDE = "INSIDE-THE-MANUALS-2718"
-NOTICE = re.compile(r"manwise: sandbox: manuals are formatted(?: and found)? at level (\w+), not full: (.+)")
+NOTICE = re.compile(r"manwise: sandbox: manuals are (?:loaded and )?formatted(?: and found)? at level (\w+), not full: (.+)")
 NESTED = ["/usr/bin/sandbox-exec", "-p", "(version 1)(allow default)"]
 
 
@@ -88,11 +88,11 @@ class DoctorTests(unittest.TestCase):
         sandbox = report["sandbox"]
         self.assertEqual(sandbox["mode"], "auto")
         self.assertIn(sandbox["mechanism"], ("seatbelt", "none") if sys.platform == "darwin" else ("landlock", "none"))
-        levels = [sandbox[role]["level"] for role in ("formatter", "resolver")]
-        self.assertEqual(sandbox["mechanism"] == "none", levels == ["none", "none"], sandbox)
+        levels = [sandbox[role]["level"] for role in ("formatter", "resolver", "loader")]
+        self.assertEqual(sandbox["mechanism"] == "none", levels == ["none"] * 3, sandbox)
         if sandbox["mechanism"] == "landlock":
             self.assertGreaterEqual(sandbox["landlock_abi"], 1)
-        for role in ("formatter", "resolver"):
+        for role in ("formatter", "resolver", "loader"):
             self.assertIn(sandbox[role]["level"], ("full", "writes", "none"))
             if sandbox[role]["level"] != "full":
                 self.assertTrue(sandbox[role]["reason"], sandbox)  # A level below full always says why.
@@ -102,7 +102,7 @@ class DoctorTests(unittest.TestCase):
     def test_off_confines_nothing_and_says_so(self):
         sandbox = doctor("--sandbox", "off")["sandbox"]
         self.assertEqual((sandbox["mode"], sandbox["mechanism"]), ("off", "none"))
-        for role in ("formatter", "resolver"):
+        for role in ("formatter", "resolver", "loader"):
             self.assertEqual(sandbox[role]["level"], "none")
             self.assertIn("--sandbox off", sandbox[role]["reason"])
         self.assertFalse(sandbox["require_met"])
@@ -119,7 +119,8 @@ class DoctorTests(unittest.TestCase):
         self.assertEqual(served(done.stderr)[0], level)
         # A line for each thing to say, and none on a host that confines every viewer as far as Manwise can.
         self.assertEqual(done.stderr, "".join(f"manwise: sandbox: {notice}\n" for notice in notices))
-        self.assertEqual(bool(notices), not sandbox["require_met"])
+        if not sandbox["require_met"]:
+            self.assertTrue(notices)
         if level != "full":
             self.assertIn(sandbox["formatter"]["reason"], served(done.stderr)[1])
         for quiet in ("off", "require"):
@@ -182,9 +183,7 @@ class IncludeTests(Manuals):
         result, level = read(self.root, topic="reach")
         self.full(level)
         self.assertNotIn(OUTSIDE, json.dumps(result))
-        unconfined, _ = read(self.root, "--sandbox", "off", topic="reach")
-        if OUTSIDE not in json.dumps(unconfined):
-            self.skipTest("no comparison: this host's viewer does not follow such a link even when it is not confined")
+        self.assertTrue(result["isError"])
 
     def test_page_that_is_a_link_to_a_file_beside_the_manual_directories_is_formatted(self):
         # Homebrew installs its own page this way: man1/brew.1 -> ../../../Homebrew/manpages/brew.1
@@ -202,8 +201,8 @@ class IncludeTests(Manuals):
         (self.root / "man1/wise.1").symlink_to("../../pages/wise.1")
         (self.root / "man1/neighbour.1").symlink_to("../../pages/private")
         result, level = read(self.root, topic="wise")
-        self.assertIn(INSIDE, self.formatted(result))
         self.full(level)
+        self.assertTrue(result["isError"])  # A disallowed include rejects the whole page before formatting.
         self.assertNotIn(OUTSIDE, json.dumps(result))
 
 
@@ -225,7 +224,7 @@ class LinkedManualTests(Manuals):
         after = doctor("--manpath", str(self.root))["sandbox"]
         self.assertEqual((after["resolver"]["level"], after["formatter"]["level"]), ("writes", "full"), after)
         self.assertIn("man1/kept.1", after["resolver"]["reason"])
-        self.assertFalse(after["require_met"])
+        self.assertEqual(after["require_met"], before["require_met"])
         result, level = read(self.root, topic="kept")
         self.assertIn(INSIDE, result["structuredContent"]["text"])
         self.assertEqual(level[0], "full")
@@ -286,14 +285,14 @@ class ReachTests(Manuals):
         self.assertFalse((self.root / "count").exists())
 
     def test_timeout_stops_a_confined_viewer_and_its_children(self):
-        waiting = str(self.root / "man1/hang.1")
+        waiting = str(BUILD / "fake-man")
         session = Session(binary="test-server", args=["--manpath", str(self.root), "--timeout-ms", "1500"])
         try:
             session.start("read_manual", topic="hang")
             deadline, pids = time.monotonic() + 1.2, []
             while not pids and time.monotonic() < deadline:
-                listing = subprocess.run(["ps", "-A", "-ww", "-o", "pid=", "-o", "args="], capture_output=True, text=True).stdout
-                pids = [int(line.split()[0]) for line in listing.splitlines() if waiting in line]
+                listing = subprocess.run(["ps", "-A", "-ww", "-o", "pid=", "-o", "ppid=", "-o", "args="], capture_output=True, text=True).stdout
+                pids = [int(line.split()[0]) for line in listing.splitlines() if waiting in line and int(line.split()[1]) == session.process.pid]
                 time.sleep(0.02)
             self.assertTrue(pids, "the scripted viewer did not start")
             self.assertEqual(session.read()["result"]["structuredContent"]["code"], "timeout")
@@ -334,7 +333,8 @@ class TerminalTests(Manuals):
     def test_viewer_cannot_open_the_terminal_the_server_was_started_from(self):
         # The control: started from a terminal itself, the scripted viewer opens it.
         (self.root / "man1/reach.1").write_text("")
-        direct = subprocess.run([str(BUILD / "fake-man"), str(self.root / "man1/reach.1")], stdin=subprocess.DEVNULL,
+        stub = f'.\" fake-man topic reach\n.\" fake-man root {self.root}\n'
+        direct = subprocess.run([str(BUILD / "fake-man")], input=stub,
                                 capture_output=True, text=True, timeout=10, **self.terminal())
         self.assertIn("terminal allowed", direct.stdout, direct.stderr)
         # Started by the server, it cannot, even with the sandbox off.

@@ -1,4 +1,5 @@
 /* cases: parser text documents styles hidden digests boundaries fuzz */
+#undef NDEBUG /* These checks are assertions: they must never be compiled out. */
 #include "manwise.h"
 #include <assert.h>
 #include <stdint.h>
@@ -10,10 +11,12 @@ static void parser(void) {
     const char *bad[] = {"", "{", "[}", "{}{}", "{\"x\":1,\"x\":2}", "{\"x\":01}",
         "{\"x\":1.}", "{\"x\":1e}", "{\"x\":1e999}", "{\"x\":NaN}",
         "{\"x\":\"\\u0000\"}", "{\"x\":\"\\ud800\"}", "{\"x\":\"\\z\"}",
-        "{\"x\":\"\xc0\xaf\"}", "{\"x\":\"\xed\xa0\x80\"}", "{\"x\":-}", "[1,]", NULL};
+        "{\"x\":\"\xc0\xaf\"}", "{\"x\":\"\xed\xa0\x80\"}", "{\"x\":-}", "[1,]",
+        /* Outside a string, no byte order mark or other non-ASCII character. */
+        "\xef\xbb\xbf{}", "{}\xef\xbb\xbf", "[\xc2\xa0" "1]", NULL};
     for (size_t i = 0; bad[i]; i++) assert(!mw_parse(bad[i], strlen(bad[i])));
     const char *good[] = {"{}", "[]", "{\"n\":-12.5e+1}", "{\"x\":\"\\\\u0000\"}",
-        "{\"x\":\"café 😀\"}", "{\"x\":\"\\ud83d\\ude00\"}", "[true,false,null]", NULL};
+        "{\"x\":\"café 😀\"}", "{\"x\":\"\\ud83d\\ude00\"}", "[true,false,null]", "{\"x\":\"\xef\xbb\xbf\"}", NULL};
     for (size_t i = 0; good[i]; i++) { cJSON *v = mw_parse(good[i], strlen(good[i])); assert(v); cJSON_Delete(v); }
     char deep[100]; memset(deep, '[', 40); memset(deep + 40, ']', 40); assert(!mw_parse(deep, 80));
     char nul[] = {'{', '}', 0, 'x'}; assert(!mw_parse(nul, sizeof(nul)));
@@ -154,6 +157,58 @@ static void styles(void) {
     mw_document_free(d);
     puts("line style, indentation and sequential reading checks passed");
 }
+/* "_\b_" is a bold underscore and an underlined one alike; its neighbours decide. */
+static void underscores(void) {
+    const char *raw =
+        "_\b__\bi_\bn_\bi_\bt plain\n"                 /* underlined _init */
+        "_\bf_\bi_\bl_\be_\b__\bn_\ba_\bm_\be\n"      /* underlined file_name */
+        "S\bSS\bSL\bL_\b_r\bre\bea\bad\bd\n"          /* bold SSL_read */
+        "_\b_e\bex\bxi\bit\bt _\b_ x\n"               /* bold _exit, then a lone one */
+        "_\b__\b__\bi_\bn_\bi_\bt_\b__\b_\n";          /* underlined __init__ */
+    const unsigned expected[][9] = {
+        {2, 2, 2, 2, 2, 0, 0, 0, 0}, {2, 2, 2, 2, 2, 2, 2, 2, 2}, {1, 1, 1, 1, 1, 1, 1, 1, 9},
+        {1, 1, 1, 1, 1, 0, 1, 0, 0}, {2, 2, 2, 2, 2, 2, 2, 2, 9}};
+    mw_document *d = document_from(raw, strlen(raw));
+    char text[MW_LINE_BYTES + 1]; unsigned char style[MW_LINE_BYTES + 1];
+    assert(mw_document_lines(d) == 5 && mw_document_seek(d, 1));
+    for (size_t line = 0; line < 5; line++) {
+        assert(mw_document_next(d, NULL, text, style));
+        for (size_t i = 0; i < 9 && expected[line][i] != 9; i++) {
+            if (style[i] != expected[line][i]) fprintf(stderr, "line %zu \"%s\" byte %zu: style %u, expected %u\n", line + 1, text, i, style[i], expected[line][i]);
+            assert(style[i] == expected[line][i]);
+        }
+    }
+    assert(!strcmp(text, "__init__"));
+    mw_document_free(d);
+}
+static void phrases(void) {
+    mw_phrase p;
+    char long_query[258], text[4097];
+    assert(!mw_phrase_set(&p, "") && !mw_phrase_in(&p, "anything", 8));
+    assert(mw_phrase_set(&p, "AaB") && mw_phrase_in(&p, "xaaab", 5) && mw_phrase_in(&p, "AAB", 3) && !mw_phrase_in(&p, "aa b", 4));
+    assert(mw_phrase_in(&p, "aaaaab", 6) && !mw_phrase_in(&p, "aab", 2) && !mw_phrase_in(&p, "", 0));
+    assert(mw_phrase_set(&p, "abcabd") && mw_phrase_in(&p, "abcabcabd", 9) && !mw_phrase_in(&p, "abcabcabc", 9));
+    assert(mw_phrase_set(&p, "--no-x") && mw_phrase_in(&p, "  --NO-X  off", 13));
+    memset(long_query, 'x', 256); long_query[256] = '\0';
+    memset(text, 'x', sizeof(text));
+    assert(mw_phrase_set(&p, long_query) && mw_phrase_in(&p, text, 256) && !mw_phrase_in(&p, text, 255));
+    long_query[255] = 'y';
+    assert(mw_phrase_set(&p, long_query) && !mw_phrase_in(&p, text, sizeof(text)));
+    text[4096] = 'y'; assert(mw_phrase_in(&p, text, sizeof(text)));
+    memset(long_query, 'x', 257); long_query[257] = '\0';
+    assert(!mw_phrase_set(&p, long_query));
+    /* Every line of a large page nearly matches: the search still ends at once. */
+    size_t lines = 4000, size = lines * 2049;
+    char *page = malloc(size + 1); assert(page);
+    for (size_t i = 0; i < lines; i++) { memset(page + i * 2049, 'x', 2048); page[i * 2049 + 2048] = '\n'; }
+    page[size] = '\0';
+    memset(long_query, 'x', 255); long_query[255] = 'y'; long_query[256] = '\0';
+    mw_document *d = document_from(page, size);
+    double begun = mw_now();
+    cJSON *found = mw_document_find(d, long_query, 1, 20, 0, mw_now() + 60000);
+    assert(found && !cJSON_GetArraySize(cJSON_GetObjectItem(found, "matches")) && mw_now() - begun < 2000);
+    cJSON_Delete(found); mw_document_free(d); free(page);
+}
 static void hidden(void) {
     const uint32_t removed[] = {0x80, 0x9f, 0xad, 0x34f, 0x61c, 0x115f, 0x1160, 0x17b4, 0x180e, 0x200b, 0x200d,
         0x200e, 0x200f, 0x202a, 0x202e, 0x2060, 0x2064, 0x2066, 0x2069, 0x206f, 0x3164, 0xfe00, 0xfe0f, 0xfeff,
@@ -173,6 +228,25 @@ static void hidden(void) {
     assert(mw_document_next(d, NULL, text, NULL) && !strcmp(text, "safe text end caf\xc3\xa9"));
     mw_document_free(d);
     char *clean = mw_clean(raw, strlen(raw)); assert(clean && !strcmp(clean, "safe text end caf\xc3\xa9\n")); free(clean);
+    const uint32_t spaces[] = {0xa0, 0x2000, 0x2003, 0x200a, 0x2028, 0x2029, 0x202f, 0x205f, 0x2800};
+    const uint32_t private[] = {0xe000, 0xf8ff, 0xfdd0, 0xfdef, 0xfffe, 0xffff, 0x1fffe, 0xf0000, 0xffffd, 0x100000, 0x10ffff};
+    const uint32_t plain[] = {0x20, 0x41, 0xe9, 0x1680, 0x2010, 0x2192, 0x27ff, 0x2801, 0x3000, 0xd7ff, 0xf900, 0xfdcf, 0xfdf0, 0xfffd, 0x1f600, 0xe1000, 0xefffd};
+    for (size_t i = 0; i < sizeof(spaces) / sizeof(spaces[0]); i++) assert(mw_char_class(spaces[i]) == MW_CHAR_SPACE);
+    for (size_t i = 0; i < sizeof(private) / sizeof(private[0]); i++) assert(mw_char_class(private[i]) == MW_CHAR_PRIVATE);
+    for (size_t i = 0; i < sizeof(plain) / sizeof(plain[0]); i++) assert(mw_char_class(plain[i]) == MW_CHAR_KEEP);
+    for (size_t i = 0; i < sizeof(removed) / sizeof(removed[0]); i++) assert(mw_char_class(removed[i]) == MW_CHAR_HIDDEN);
+    /* A no-break space, a private-use character, a line separator, a blank
+     * braille pattern and a noncharacter; then an underlined no-break space. */
+    raw = "git\xc2\xa0" "commit \xef\xa3\xbf" "one\xe2\x80\xa8two\xe2\xa0\x80\xf4\x8f\xbf\xbf _\b\xc2\xa0x\n";
+    d = document_from(raw, strlen(raw));
+    unsigned char style[MW_LINE_BYTES + 1];
+    assert(mw_document_hidden(d) == 0 && mw_document_replaced(d) == 2 && mw_document_seek(d, 1));
+    assert(mw_document_next(d, NULL, text, style) && !strcmp(text, "git commit \xef\xbf\xbd" "one two \xef\xbf\xbd  x"));
+    assert(style[3] == 0 && style[strlen(text) - 2] == MW_STYLE_UNDER);
+    cJSON *phrase = mw_document_find(d, "git commit", 1, 20, 0, mw_now() + 5000);
+    assert(phrase && cJSON_GetArraySize(cJSON_GetObjectItem(phrase, "matches")) == 1);
+    cJSON_Delete(phrase); mw_document_free(d);
+    clean = mw_clean(raw, strlen(raw)); assert(clean && !strcmp(clean, "git commit \xef\xbf\xbd" "one two \xef\xbf\xbd  x\n")); free(clean);
     char section[17];
     const char *path = "/usr/share/man/man3/SSL_read.3ssl.gz";
     assert(mw_source_section(path, strlen(path), section) && !strcmp(section, "3ssl"));
@@ -252,9 +326,9 @@ static void fuzz(void) {
 int main(int argc, char **argv) {
     const char *mode = argc > 1 ? argv[1] : "all";
     if (!strcmp(mode, "parser") || !strcmp(mode, "all")) parser();
-    if (!strcmp(mode, "text") || !strcmp(mode, "all")) text_cases();
+    if (!strcmp(mode, "text") || !strcmp(mode, "all")) { text_cases(); phrases(); }
     if (!strcmp(mode, "documents") || !strcmp(mode, "all")) documents();
-    if (!strcmp(mode, "styles") || !strcmp(mode, "all")) styles();
+    if (!strcmp(mode, "styles") || !strcmp(mode, "all")) { styles(); underscores(); }
     if (!strcmp(mode, "hidden") || !strcmp(mode, "all")) hidden();
     if (!strcmp(mode, "digests") || !strcmp(mode, "all")) digests();
     if (!strcmp(mode, "boundaries") || !strcmp(mode, "all")) boundaries();
