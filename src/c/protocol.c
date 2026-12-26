@@ -1,4 +1,5 @@
 #include "manwise.h"
+#include "audit.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -71,6 +72,13 @@ void mw_tool_result(mw_server *s, const cJSON *id, int modern, cJSON *data, int 
         data = cJSON_CreateObject(); error = 1;
         mw_str(data, "status", "error"); mw_str(data, "code", "result_too_large");
         mw_str(data, "message", "The result exceeded the reply size limit. Ask for fewer lines or matches.");
+        if (!(text = cJSON_PrintUnformatted(data))) mw_fatal("out of memory");
+    }
+    /* Every tool answer passes here. With an audit log its record is written first,
+     * and an answer that cannot be recorded is replaced by the audit error. */
+    cJSON *refusal = mw_audit_finish(s, id, data, error);
+    if (refusal) {
+        free(text); cJSON_Delete(data); data = refusal; error = 1;
         if (!(text = cJSON_PrintUnformatted(data))) mw_fatal("out of memory");
     }
     cJSON *r = cJSON_CreateObject(), *content = cJSON_CreateArray(), *item = cJSON_CreateObject();
