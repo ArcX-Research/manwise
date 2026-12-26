@@ -36,7 +36,8 @@ def manual_path(given):
     if given:
         return given.split(":")
     # The directories the server's viewer searches, not this shell's.
-    found = subprocess.run(["manpath"], env=ENVIRONMENT, capture_output=True, text=True, stdin=subprocess.DEVNULL)
+    found = subprocess.run(["manpath"], env=ENVIRONMENT, capture_output=True, text=True,
+                           stdin=subprocess.DEVNULL, timeout=10, check=True)
     return [d for d in found.stdout.strip().split(":") if d]
 
 
@@ -112,8 +113,15 @@ def main():
     parser.add_argument("--jobs", type=int, default=min(6, os.cpu_count() or 2))
     args = parser.parse_args()
 
+    if args.jobs < 1 or args.limit < 0:
+        parser.error("jobs must be positive and limit must be nonnegative")
     options = [arg for root in args.manpath.split(":") for arg in ("--manpath", root)] if args.manpath else []
-    pages, unaddressable = installed(manual_path(args.manpath))
+    try:
+        pages, unaddressable = installed(manual_path(args.manpath))
+    except (OSError, subprocess.SubprocessError) as exc:
+        parser.error(f"manual discovery failed: {exc}")
+    if not pages:
+        parser.error("found no requestable manuals, so no reads were checked")
     chosen = sorted(pages)
     if args.limit and len(chosen) > args.limit:
         chosen = chosen[:: len(chosen) // args.limit][: args.limit]

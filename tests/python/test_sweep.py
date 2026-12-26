@@ -1,9 +1,10 @@
 """Check discovery, legacy reads and the distinction between errors and changed text."""
-from contextlib import redirect_stdout
+from contextlib import redirect_stderr, redirect_stdout
 import hashlib
 from io import StringIO
 import json
 from pathlib import Path
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -16,6 +17,21 @@ import sweep
 
 
 class SweepTests(unittest.TestCase):
+    def test_empty_or_failed_discovery_cannot_pass(self):
+        with tempfile.TemporaryDirectory() as directory:
+            for args, error, message in [
+                (["--manpath", directory], None, "no reads were checked"),
+                ([], subprocess.CalledProcessError(1, "manpath"), "manual discovery failed"),
+                ([], subprocess.TimeoutExpired("manpath", 10), "manual discovery failed"),
+            ]:
+                stderr = StringIO()
+                with self.subTest(error=error), patch.object(sys, "argv", ["sweep", *args]), \
+                        patch.object(sweep.subprocess, "run", side_effect=error), redirect_stderr(stderr):
+                    with self.assertRaises(SystemExit) as exit_code:
+                        sweep.main()
+                    self.assertEqual(exit_code.exception.code, 2)
+                    self.assertIn(message, stderr.getvalue())
+
     def test_scan_uses_topic_section_and_directory_grammar(self):
         with tempfile.TemporaryDirectory() as d:
             root = Path(d)
