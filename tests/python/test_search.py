@@ -291,27 +291,26 @@ class ProcessTests(Scripted):
 
     def test_a_queued_search_times_out_without_starting_a_viewer(self):
         root = self.root()
-        (root / "asked").write_text("")  # The scripted index notes each word it is asked for here.
         with Session(args=["--manpath", str(root), "--timeout-ms", "600"]) as s:
-            # Sixteen searches arrive together. Four hang and hold every viewer; the index
-            # would need 300 ms for each of the other twelve, which wait for a viewer.
-            waiting = [f"slowq{n}" for n in range(12)]
-            calls = [s.message("tools/call", {"name": "search_manuals", "arguments": {"query": word}})
-                     for word in [f"hang{n}" for n in range(4)] + waiting]
+            # Sixteen searches arrive together. Four hang and hold every viewer; the other
+            # twelve wait for one, for words the index would need 300 ms to answer.
+            words = [f"hang{n}" for n in range(4)] + [f"slowq{n}" for n in range(12)]
+            calls = [s.message("tools/call", {"name": "search_manuals", "arguments": {"query": word}}) for word in words]
             began = time.monotonic()
             s.send_bytes(b"".join(json.dumps(call).encode() + b"\n" for call in calls))
             holders = [wait_pids(root, f"pids-{n}") for n in range(4)]
-            replies = [s.read() for _ in calls]
+            replies = {r["id"]: r["result"]["structuredContent"] for r in (s.read() for _ in calls)}
             elapsed = time.monotonic() - began
-            self.assertEqual({r["id"] for r in replies}, {call["id"] for call in calls})
-            self.assertEqual({r["result"]["structuredContent"]["code"] for r in replies}, {"timeout"})
+            self.assertEqual(set(replies), {call["id"] for call in calls})
+            self.assertEqual({r["code"] for r in replies.values()}, {"timeout"})
             # One deadline each, counted from when the call arrived: not one more for every
             # turn in the queue, which would take four times as long.
             self.assertLess(elapsed, 1.5)
-            # The waiting calls are past their deadline when a viewer is free, and end without
-            # one. Those that arrived a moment after the first four may get one for that moment.
-            reached = set((root / "asked").read_text().split()) & set(waiting)
-            self.assertLessEqual(len(reached), 8, reached)
+            # A waiting call that is past its deadline when a viewer is free ends there, and
+            # says so. One that arrived a moment after the first four may get a viewer for
+            # that moment, so a few may report the lookup's timeout instead.
+            ended = [r for call in calls[4:] if "before its lookups" in (r := replies[call["id"]])["message"]]
+            self.assertGreaterEqual(len(ended), 8, replies)
             for pair in holders:
                 assert_stopped(self, pair)
             self.assert_no_viewers(root)
