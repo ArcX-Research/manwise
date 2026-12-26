@@ -109,8 +109,11 @@ class ProtocolTests(unittest.TestCase):
                            {"start_line": -1}, {"section": "1:2"}, {"section": None},
                            {"refresh": "true"}, {"command": "ls"}]:
                 self.assertTrue(s.tool("read_manual", topic="test", **fields)["isError"])
-            for query in ["-x", ".*", "a|b", "a;id", "a\nb"]:
-                self.assertTrue(s.tool("search_manuals", query=query)["isError"])
+            for query in ["-x", ".*", "a|b", "a;id", "a\nb", "", " a", "a" * 129]:
+                self.assertEqual(s.tool("search_manuals", query=query)["structuredContent"]["code"], "invalid_arguments")
+            for fields in [{"limit": 0}, {"limit": 51}, {"limit": 1.5}, {"start": 0}, {"start": "1"},
+                           {"section": "1:2"}, {"start_line": 1}, {"command": "ls"}]:
+                self.assertEqual(s.tool("search_manuals", query="demo", **fields)["structuredContent"]["code"], "invalid_arguments")
             unknown = s.tool("read_manual", topic="test", command="ls")["structuredContent"]
             self.assertEqual(unknown["code"], "invalid_arguments")
             self.assertIn('"command"', unknown["message"])
@@ -228,8 +231,14 @@ class ManualTests(unittest.TestCase):
             self.assertEqual(s.tool("read_manual", topic="missing")["structuredContent"]["code"], "not_found")
             self.assertEqual(s.tool("read_manual", topic="broken")["structuredContent"]["code"], "backend_error")
             self.assertEqual(s.tool("read_manual", topic="placeholder")["structuredContent"]["code"], "backend_error")
-            self.assertEqual(s.tool("search_manuals", query="absent")["structuredContent"]["status"], "no_matches")
-            self.assertIn("a\\+b\\.c", s.tool("search_manuals", query="a+b.c")["structuredContent"]["text"])
+            # A manual that is not installed is an error; a search that finds nothing is an answer.
+            absent = s.tool("search_manuals", query="missing")
+            self.assertFalse(absent["isError"], absent)
+            self.assertEqual((absent["structuredContent"]["results"], absent["structuredContent"]["status"]), ([], "ok"))
+            self.assertIn("read_manual", absent["structuredContent"]["hint"])
+            # The index is given the words as text: its pattern characters are escaped.
+            literal = s.tool("search_manuals", query="a+b.c")["structuredContent"]
+            self.assertEqual([(r["topic"], r["section"]) for r in literal["results"]], [("a+b.c", "1")])
 
     def test_result_names_the_section_and_other_sections(self):
         with tempfile.TemporaryDirectory() as d:
@@ -315,8 +324,10 @@ class ManualTests(unittest.TestCase):
             self.assertGreater(len(found["matches"]), 0)
             missing = s.tool("read_manual", topic="manwise_missing_829382")
             self.assertEqual(missing["structuredContent"]["code"], "not_found")
-            search = s.tool("search_manuals", query="printf")
+            search = s.tool("search_manuals", query="man", section="1")
             self.assertFalse(search["isError"], search)
+            self.assertEqual({r["section"] for r in search["structuredContent"]["results"]}, {"1"})
+            self.assertIn("man", [r["topic"] for r in search["structuredContent"]["results"]])
 
 
 class ProcessTests(unittest.TestCase):
