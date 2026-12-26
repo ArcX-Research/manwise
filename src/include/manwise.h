@@ -210,6 +210,11 @@ const char *mw_source_inspect(const char *path, mw_source *source); /* NULL, or 
 void mw_source_free(mw_source *source);
 const char *mw_trust_name(int trust);
 cJSON *mw_excerpt(const char *text, size_t start, size_t count);
+/* A literal phrase prepared for finding it in many lines, letter case ignored.
+ * The time to search a line does not depend on how nearly the phrase matches. */
+typedef struct { unsigned char text[256]; unsigned short back[256]; size_t size; } mw_phrase;
+int mw_phrase_set(mw_phrase *phrase, const char *query); /* 0 when empty or over 256 bytes. */
+int mw_phrase_in(const mw_phrase *phrase, const char *text, size_t size);
 cJSON *mw_find(const char *text, const char *query, size_t start, size_t count, size_t context);
 
 /* document.c */
