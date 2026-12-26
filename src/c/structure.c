@@ -991,7 +991,8 @@ static int option_shape(builder *b, const row *r, shape *out, spec *specs, size_
     int chain = 0, flush = 0, styled = b->s->styled && r->style[r->start];
     memset(out, 0, sizeof(*out));
     out->option = 1; out->listing = 2;
-    if (!r->option || t[r->end - 1] == '\\') return 0;
+    /* A line that runs on after a backslash or opens a block is code. */
+    if (!r->option || in("\\{", t[r->end - 1])) return 0;
     /* A line that continues a paragraph is not a term. A list can still
      * start right under the line that announces it ("Options:"). */
     if (!r->blanks && b->last_indent == indent && !r->bullet &&

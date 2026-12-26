@@ -426,8 +426,10 @@ static void terms(void) {
         I7 "-rw-r--r--  1 root  wheel  512 Jan  1 00:00 file\n"
         D7 "A long listing line.\n\n"
         I7 "-x is used when a sentence goes on for many plain words\n"
-        D7 "Text below.\n" FOOT,
-        "x|---1----2----4----7\nx|-map\nx|-rw-r--r--\nx|-x\nc|1|0|0|0");
+        D7 "Text below.\n\n"
+        I7 "+vi-git-hook(){\n"
+        D7 "A shell function in an example.\n" FOOT,
+        "x|---1----2----4----7\nx|-map\nx|-rw-r--r--\nx|-x\nx|+vi-git-hook\nx|+vi-git-hook(){\nc|1|0|0|0");
     /* A term runs on to the next line after a comma, or when its line is full. */
     check("terms over several lines",
         HEAD "OPTIONS\n"
