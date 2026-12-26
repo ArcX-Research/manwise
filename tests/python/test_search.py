@@ -170,6 +170,13 @@ class RankingTests(Scripted):
             self.assertEqual(result["structuredContent"]["code"], "untrusted_source")
             self.assertNotIn("UNTRUSTED", json.dumps(result))
 
+    def test_missing_sibling_does_not_disable_a_trusted_index(self):
+        root = self.root()
+        (root / "man1/optional.1").symlink_to("missing.1")
+        data = self.search(root, "--source-trust", "user", query="copy")
+        self.assertEqual(data["index"], "ok")
+        self.assertIn("cp(1)", names(data))
+
     def test_untrusted_index_or_page_cannot_supply_descriptions(self):
         for entry in ("whatis", "man1/printf.1"):
             root = self.root(index="leak(1) - copy UNTRUSTED\n")
