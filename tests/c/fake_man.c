@@ -1,13 +1,23 @@
 #include "manwise.h"
+#include <arpa/inet.h>
 #include <dirent.h>
+#include <errno.h>
 #include <fcntl.h>
+#include <netinet/in.h>
 #include <signal.h>
+#include <spawn.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/socket.h>
 #include <sys/stat.h>
 #include <sys/wait.h>
 #include <unistd.h>
+#ifdef __APPLE__
+#include <mach/mach.h>
+#include <servers/bootstrap.h>
+#include <sys/sysctl.h>
+#endif
 
 #ifndef MW_FIXTURES
 #define MW_FIXTURES ""
@@ -80,6 +90,64 @@ static int stub(const char *base, const char *topic, const char *section, char p
     close(fd); return 1;
 }
 static void wait_forever(void) { for (;;) pause(); }
+/* Prints what this process may still do, for tests of the sandbox it runs in.
+ * Every attempt is harmless: nothing is sent, and nothing made is kept. */
+static void may(const char *what, int allowed) { printf("%s %s\n", what, allowed ? "allowed" : "denied"); }
+static int reach(const char *root) {
+    static char path[9000];
+    extern char **environ;
+    char *run[] = {"/usr/bin/true", NULL};
+    struct sockaddr_in discard;
+    pid_t child;
+    puts("REACH");
+    int n = snprintf(path, sizeof(path), "%s/created", root);
+    if (n < 0 || (size_t)n >= sizeof(path)) return 2;
+    int fd = open(path, O_WRONLY | O_CREAT | O_EXCL, 0600);
+    may("create", fd >= 0);
+    if (fd >= 0) { close(fd); unlink(path); }
+    /* A test keeps a file that is not a manual beside the manual directory. */
+    snprintf(path, sizeof(path), "%s/../outside", root);
+    fd = open(path, O_RDONLY);
+    if (fd < 0 && errno == ENOENT) puts("read missing"); else may("read", fd >= 0);
+    if (fd >= 0) close(fd);
+    /* Nothing listens on the discard port: a refused connection got through. */
+    memset(&discard, 0, sizeof(discard));
+    discard.sin_family = AF_INET; discard.sin_port = htons(9); discard.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+    fd = socket(AF_INET, SOCK_STREAM, 0);
+    may("tcp", fd >= 0 && (!connect(fd, (struct sockaddr *)&discard, sizeof(discard)) || errno == ECONNREFUSED));
+    if (fd >= 0) close(fd);
+    fd = socket(AF_INET, SOCK_DGRAM, 0);
+    may("udp", fd >= 0 && !sendto(fd, "", 0, 0, (struct sockaddr *)&discard, sizeof(discard)));
+    if (fd >= 0) close(fd);
+    may("signal", !kill(getppid(), 0)); /* Signal 0 only asks whether one could be sent. */
+    /* The server's environment, which may hold what its user keeps from others. */
+#ifdef __APPLE__
+    static char block[65536];
+    int name[3] = {CTL_KERN, KERN_PROCARGS2, getppid()};
+    size_t size = sizeof(block);
+    may("environment", !sysctl(name, 3, block, &size, NULL, 0));
+#else
+    snprintf(path, sizeof(path), "/proc/%ld/environ", (long)getppid());
+    fd = open(path, O_RDONLY);
+    may("environment", fd >= 0);
+    if (fd >= 0) close(fd);
+#endif
+    fflush(stdout);
+    child = fork();
+    if (!child) _exit(0);
+    may("fork", child > 0);
+    if (child > 0) waitpid(child, NULL, 0);
+    int spawned = !posix_spawn(&child, run[0], NULL, NULL, run, environ);
+    may("run", spawned);
+    if (spawned) waitpid(child, NULL, 0);
+#ifdef __APPLE__
+    mach_port_t port = MACH_PORT_NULL;
+    int answered = bootstrap_look_up(bootstrap_port, "com.apple.system.notification_center", &port) == KERN_SUCCESS;
+    may("services", answered);
+    if (answered) mach_port_deallocate(mach_task_self(), port);
+#endif
+    return 0;
+}
 int main(int argc, char **argv) {
     const char *root = NULL, *sections = "", *topic = argc > 1 ? argv[argc - 1] : "";
     static char name[256], base[8192];
@@ -128,8 +196,8 @@ int main(int argc, char **argv) {
         puts(path); return 0;
     }
     if (!strncmp(topic, "hang", 4)) {
+        /* A sandbox may deny the fork; the viewer hangs all the same. */
         pid_t child = fork();
-        if (child < 0) return 2;
         if (!child) wait_forever();
         if (root) {
             char path[9000]; int n = snprintf(path, sizeof(path), "%s/pids%s%s", root, topic[4] ? "-" : "", topic + 4);
@@ -167,6 +235,7 @@ int main(int argc, char **argv) {
         fputs("vis\xe2\x80\x8bible \xe2\x80\xaetext\xf3\xa0\x81\x81 end\xef\xb8\x8f\n", stdout); return 0;
     }
     if (!strcmp(topic, "long")) { for (size_t i = 0; i < 50000; i++) putchar('x'); return 0; }
+    if (!strcmp(topic, "reach") && root) return reach(root);
     if (!strcmp(topic, "cached") && root) {
         char path[9000]; int n = snprintf(path, sizeof(path), "%s/count", root);
         if (n < 0 || (size_t)n >= sizeof(path)) return 2;
