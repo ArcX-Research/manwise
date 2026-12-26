@@ -1,9 +1,9 @@
 # Manwise
 
-Search installed manuals from your terminal or give an AI agent access to
-the same tools over MCP. Manwise can find a flag, show its definition and
-check a proposed pipeline against the manuals on this host. It reads
-proposed commands as text and never runs them.
+Describe a terminal task, search installed manuals, or ask an AI agent for
+a command. Manwise can check a proposed pipeline against the manuals on
+this host. The six MCP tools are read-only. Only the interactive terminal
+offers optional AI agent questions and a small set of local actions.
 
 ```mermaid
 sequenceDiagram
@@ -42,17 +42,58 @@ Manwise opens the browser when standard input and output are both terminals.
 Redirecting either stream keeps the MCP interface. Use `browse` or `serve`
 to select a mode explicitly.
 
-## Search from the terminal
+## Start with a task
 
-Type **copy files** or press **F2**. Look for `cp(1)` on a host with the
-standard file utilities installed. Use **↑** and **↓** to preview a result
-and **Enter** to read it. On a narrow terminal, open a result to see the
-text. Press **Esc** to go back, **F1** for help and **Ctrl-Q** to quit.
+Type **show hidden files by size**. Manwise suggests `ls -lahS` locally.
+Press **Ctrl-R** to review the exact program and working directory. **Enter**
+on that review runs the command. **Esc** cancels. Try **where am I?** for
+`pwd` or **how big is this folder?** for `du -sh .`.
 
-From the empty search box, press **↓** to browse or **Ctrl-P** for commands.
-Select an action with the arrows and **Enter**, or press its number.
-**F3** loads `printf(3)` and **F4** checks `curl --max-tiem 10`. The examples
-are editable. On keyboards with media keys, hold **Fn** with the function key.
+The terminal can run 15 fixed, read-only forms of `pwd`, `ls`, `df`, `du`,
+`date` and `uname`. They use system programs, fixed arguments and no shell.
+They work in the directory where you opened Manwise. Extra arguments,
+pipelines and commands that change files have no Run action.
+
+Type **how do I copy files?** to look for a tool such as `cp(1)`.
+**/** starts a manual search, **@** chooses an AI agent and **Ctrl-P**
+opens a searchable command menu. **F1** shows shortcuts and **Ctrl-Q** quits.
+
+### Ask an AI agent
+
+Install and sign in to the Claude Code or Codex CLI you want to use. Type
+`@claude ` or `@codex ` followed by a question. You can also choose with
+**@**, arrows and **Enter**. To reuse a draft, type a space and **@** at
+the end of it. An installed CLI still needs a working account.
+
+1. Ask `show hidden files by size`. For a task, Manwise asks for one plain
+   command. Ask `what does -S mean?` when you want an explanation.
+2. **Tab** toggles the local reference text. A question can include up to
+   four tool descriptions or, if you pressed **@** in the reader, up to
+   12 lines from the current manual.
+3. Press **Enter** to review the destination, question and included text.
+   **Ctrl-V** toggles the full prompt. Remove secrets before continuing.
+   **Ctrl-S** sends the prompt to the selected CLI, which may send it to
+   its provider and incur charges. **Esc** edits or cancels.
+4. Review the answer. **Ctrl-T** checks a proposed command against the
+   manuals. **Ctrl-Y** requests a clipboard copy in terminals supporting
+   OSC 52. **Ctrl-R** reviews a supported local action. **Enter** on an
+   answer asks a follow-up with the previous exchange included.
+
+The CLI runs from a temporary directory using its normal authentication.
+Use trusted CLI installations and check the executable shown before sending.
+Manwise requests restricted CLI operation. Provider policy, retention,
+account settings and model behavior are outside Manwise's control.
+The manual sandbox and tool audit log cover manual lookups. They do not
+cover CLI interactions or local actions.
+
+### Search from the terminal
+
+Type **/copy files** or press **F2** to try a task. Use **↑** and **↓**
+to select a result and **Enter** to read it. In a wide terminal, a slash
+search shows a live preview. **Esc** goes back. From an empty input, **↓**
+browses common manuals. **F3** loads `printf(3)` and **F4** checks
+`curl --max-tiem 10`. On keyboards with media keys, hold **Fn** with the
+function key.
 
 You can also start with a query. Put Manwise settings before the first
 query word. Quote a whole proposed command so your shell treats pipes and

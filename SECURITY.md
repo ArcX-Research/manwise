@@ -36,6 +36,22 @@ what happened.
   will not appear in the loader's include list. Use OS isolation and
   quotas for untrusted workloads. Bound temporary storage externally.
 
+## Interactive terminal
+
+Only the interactive browser can launch an AI agent or a local action.
+Check the CLI path before sending a question. Manwise looks up the fixed
+names `claude` and `codex` on the host, skips relative PATH entries and
+uses the CLI's existing account. Use a trusted environment. An installed
+CLI, its managed settings and its provider have their own trust boundaries.
+Manual text and AI agent responses can be misleading. Inspect the prompt,
+including any excerpts and the prior turn, before sharing it.
+
+The local action review accepts only exact entries in a fixed table and
+runs system binaries with fixed arguments in the current directory.
+Command output can contain private data. Clipboard requests depend on the
+terminal. The manual resolver's sandbox and audit chain apply to manual
+lookups, not to those separate terminal operations.
+
 ## Audit evidence and privacy
 
 The audit file can contain request IDs, paths, search terms, arguments,

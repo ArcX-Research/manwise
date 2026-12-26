@@ -23,8 +23,8 @@ static const char help[] =
     "       manwise doctor [OPTIONS]\n"
     "       manwise audit-verify FILE\n"
     "       manwise --help | --version\n\n"
-    "browse         Interactive terminal search. Try manwise browse 'curl --max-time'\n"
-    "               or manwise browse 'printf(3)'. F1 opens help, Ctrl-Q quits.\n"
+    "browse         Describe a task, use / for manuals or @ to ask an AI agent.\n"
+    "               Try manwise browse 'show hidden files by size'. Ctrl-Q quits.\n"
     "serve          Run the MCP server over stdio. With no arguments, manwise\n"
     "               opens browse if stdin and stdout are terminals, else serve.\n"
     "call           Run one tool and print its result as JSON, for scripts and\n"
@@ -53,7 +53,7 @@ static const char help[] =
     "               recorded is refused.\n"
     "Manual sources are limited to 8 MiB each and 32 MiB assembled.\n\n"
     "Tools: search_manuals, read_manual, find_in_manual, outline_manual, lookup_options, check_command.\n"
-    "Requires macOS or Linux with /usr/bin/man. No documented command is executed.\n";
+    "Requires macOS or Linux with /usr/bin/man. MCP tools never run proposed commands.\n";
 
 static char *executable_path(const char *arg) {
     if (strchr(arg, '/')) return realpath(arg, NULL);

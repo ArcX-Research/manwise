@@ -109,7 +109,7 @@ static void select_hit(mw_browser *b, int which) {
     snprintf(b->section, sizeof(b->section), "%s", hit->match.section);
     b->focus = hit->line;
     b->top = hit->line > 0 ? hit->line : 1;
-    b->due = mw_now() + 90;
+    if (!mw_compact(b)) b->due = mw_now() + 90;
 }
 static void preview(mw_browser *b) {
     b->due = 0;
@@ -139,7 +139,7 @@ static void open_hit(mw_browser *b) {
     }
     if (!mw_topic(b->hits[b->selected].match.topic)) return;
     b->view = READER;
-    b->provisional = b->index.active && !b->check && b->hits[b->selected].match.topic == b->exact;
+    b->provisional = b->index.active && !b->check && !b->suggested && b->hits[b->selected].match.topic == b->exact;
     if (!b->page && b->job == IDLE) preview(b);
     b->dirty = 1;
 }
@@ -185,14 +185,28 @@ static void split_section(mw_browser *b, char *words) {
 static void rank_hits(mw_browser *b) {
     b->rerank = 0;
     const char *q = b->query.text;
-    b->check = b->manual_mode ? b->manual_mode == 1 : strstr(q, " -") || strchr(q, '|');
+    b->search_only = b->manual_mode != 1 && *q == '/';
+    if (b->search_only) { q++; q += strspn(q, " "); }
+    b->suggested = b->search_only ? NULL : mw_task_command(q);
+    b->check = !b->search_only && (b->manual_mode ? b->manual_mode == 1 : strstr(q, " -") || strchr(q, '|'));
     b->count = 0;
     *b->exact = *b->filter = 0;
     cJSON_Delete(b->command); b->command = NULL;
     select_hit(b, 0);
-    if (!*q && !b->listing) return;
+    if (!*q && !b->listing && !b->search_only) return;
     if (b->check) {
         if (*q) b->due = mw_now() + 140;
+        return;
+    }
+    if (b->suggested) {
+        /* The compact reply offers one command. Its manual must always
+         * be for that program, even when only similar names are indexed. */
+        size_t n = strcspn(b->suggested, " ");
+        if (!n || n >= sizeof(b->exact)) return;
+        memcpy(b->exact, b->suggested, n);
+        b->exact[n] = 0;
+        b->hits[b->count++] = (mw_hit){.match = {b->exact, "", "Exact lookup"}};
+        select_hit(b, 0);
         return;
     }
     q += strspn(q, " ");
@@ -206,7 +220,10 @@ static void rank_hits(mw_browser *b) {
     while (n && words[n - 1] == ' ') words[--n] = 0;
     split_section(b, words);
     mw_match list[MW_UI_HITS];
-    int count = (int)mw_catalog_search(b->catalog, words, b->filter, list, MW_UI_HITS);
+    int count = 0;
+    if (!b->search_only && !*b->filter && strchr(words, ' '))
+        count = (int)mw_catalog_tools(b->catalog, words, list, MW_UI_HITS);
+    if (!count) count = (int)mw_catalog_search(b->catalog, words, b->filter, list, MW_UI_HITS);
     /* The viewer can know aliases that the index omits, e.g. a command
      * named rsync for which the only indexed match is a protocol page. */
     int other = count && !strcmp(words, list[0].topic) && !strchr("18", list[0].section[0]);
@@ -214,7 +231,7 @@ static void rank_hits(mw_browser *b) {
     if (*b->exact && (!count || (!*b->filter && other))) {
         b->hits[b->count++] = (mw_hit){.match = {b->exact, b->filter, "Exact lookup"}};
     }
-    if (!*words && !*b->filter && count >= 10) {
+    if (!b->search_only && !*words && !*b->filter && count >= 10) {
         static const char *const common[] = {"man","curl","find","ls","grep","cp","printf","tar","git","awk"};
         for (size_t i = 0; i < sizeof(common) / sizeof(*common); i++) {
             mw_match m;
@@ -400,7 +417,7 @@ static int insert(mw_edit *e, const char *bytes, size_t count, size_t limit) {
     e->cursor += count;
     return 1;
 }
-static int edit(mw_browser *b, mw_edit *e, int key, size_t limit) {
+int mw_edit_key(mw_browser *b, mw_edit *e, int key, size_t limit) {
     char *text = e->text;
     size_t at = e->cursor, n = strlen(text), from = at, end = at;
     if (key >= 32 && key <= 255 && key != 127) {
@@ -558,7 +575,13 @@ static void browse_key(mw_browser *b, int key) {
         b->listing = b->rerank = 1;
         return;
     }
-    if (key == 13 || key == 10) { if (*b->query.text || b->count) open_hit(b); return; }
+    if (key == 18 && b->suggested) { mw_review_run(b); return; }
+    if (key == 13 || key == 10) {
+        if (!b->count && !b->check && *b->query.text && !b->index.active && !b->search_only)
+            mw_ask_open(b);
+        else if (*b->query.text || b->count) open_hit(b);
+        return;
+    }
     if (key >= MW_KEY_F2 && key <= MW_KEY_F4) {
         const char *example = mw_examples[key - MW_KEY_F2];
         b->query.cursor = strlen(example);
@@ -591,7 +614,7 @@ static void browse_key(mw_browser *b, int key) {
             int at = b->selected + (key == MW_KEY_UP || key == MW_KEY_PGUP ? -step : step);
             select_hit(b, at < 0 ? 0 : at >= b->count ? b->count - 1 : at);
         }
-    } else if (edit(b, &b->query, key == 27 ? 21 : key, MW_UI_INPUT) || key == 27 || key == 21) {
+    } else if (mw_edit_key(b, &b->query, key == 27 ? 21 : key, MW_UI_INPUT) || key == 27 || key == 21) {
         b->listing = 0;
         if (!*b->query.text) b->manual_mode = 0;
         b->rerank = 1;
@@ -647,7 +670,7 @@ static void reader_key(mw_browser *b, int key) {
             memcpy(b->phrase, b->find.text, strlen(b->find.text) + 1);
             b->matches = b->focus = b->more = 0;
             locate(b, 1);
-        } else if (edit(b, &b->find, key, 256)) *b->message = 0;
+        } else if (mw_edit_key(b, &b->find, key, 256)) *b->message = 0;
         return;
     }
     if (b->view == PINS || b->view == LINKS) {
@@ -699,10 +722,42 @@ static void reader_key(mw_browser *b, int key) {
     } else if (key == MW_KEY_PGUP || key == 'b' || key == 21)
         move_to(b, b->top - (b->rows > 7 ? b->rows - 6 : 1), 0);
 }
+static void show_pins(mw_browser *b) {
+    b->from_search = b->view == BROWSE;
+    cancel(b);
+    b->deferred_open = b->choice = 0;
+    b->view = PINS;
+    *b->message = 0;
+}
+const char *const mw_action_label[LAST_ACTION] = {
+    "", "New search", "Check a command", "Browse manuals", "Refresh index",
+    "Keyboard shortcuts", "Quit", "Ask an agent", "Pinned lines",
+    "Inspect source", "Related manuals", "Pin or unpin line", "Find in this manual"
+};
+int mw_action_match(const mw_browser *b, mw_action choice) {
+    if (choice <= CLOSED || choice >= LAST_ACTION) return 0;
+    int reader = b->view == READER && b->page && b->job == IDLE;
+    if (choice > SHOW_PINS && !reader) return 0;
+    if ((choice == ASK_AGENT || choice == SHOW_PINS) && !reader && b->view != BROWSE) return 0;
+    const char *q = b->action_query.text;
+    size_t n = strlen(q);
+    for (const char *p = mw_action_label[choice]; *p; p++) {
+        size_t i = 0;
+        while (i < n && p[i] && (p[i] | 32) == (q[i] | 32)) i++;
+        if (i == n) return 1;
+    }
+    return 0;
+}
 static void action(mw_browser *b, mw_action choice) {
     b->action = CLOSED;
     b->help = 0;
-    if (choice == QUIT) b->quit = 1;
+    if (choice == ASK_AGENT) mw_ask_open(b);
+    else if (choice == SHOW_PINS) show_pins(b);
+    else if (choice == SHOW_SOURCE) reader_key(b, 's');
+    else if (choice == SHOW_LINKS) reader_key(b, 'r');
+    else if (choice == ADD_PIN) reader_key(b, 'm');
+    else if (choice == SEARCH_PAGE) reader_key(b, '/');
+    else if (choice == QUIT) b->quit = 1;
     else if (choice == SHORTCUTS) { b->help = 1; b->scroll = 0; }
     else if (choice == REFRESH_INDEX) index_start(b);
     else {
@@ -716,22 +771,41 @@ static void action(mw_browser *b, mw_action choice) {
     }
 }
 static void action_key(mw_browser *b, int key) {
-    if (key == 27 || key == 16) b->action = CLOSED;
-    else if (key == MW_KEY_DOWN || key == 'j' || key == 9)
-        b->action = b->action == QUIT ? NEW_SEARCH : b->action + 1;
-    else if (key == MW_KEY_UP || key == 'k')
-        b->action = b->action == NEW_SEARCH ? QUIT : b->action - 1;
-    else if (key >= '1' && key <= '0' + QUIT) action(b, (mw_action)(key - '0'));
-    else if (key == 13 || key == 10) action(b, b->action);
+    if (key == 27 || key == 16) { b->action = CLOSED; return; }
+    if (key >= '1' && key <= '9' && !b->action_query.cursor) {
+        mw_action item = (mw_action)(key - '0');
+        if (mw_action_match(b, item)) action(b, item);
+        return;
+    }
+    if (key == 13 || key == 10) {
+        if (mw_action_match(b, b->action)) action(b, b->action);
+        return;
+    }
+    int at = (int)b->action;
+    int step = key == MW_KEY_UP ? -1 : 1;
+    if (key != MW_KEY_UP && key != MW_KEY_DOWN && key != 9) {
+        if (!mw_edit_key(b, &b->action_query, key, 48)) return;
+        at = 0;
+    }
+    for (int i = 1; i < LAST_ACTION; i++) {
+        at += step;
+        if (at <= 0) at = LAST_ACTION - 1;
+        if (at >= LAST_ACTION) at = 1;
+        if (mw_action_match(b, (mw_action)at)) { b->action = (mw_action)at; return; }
+    }
+    b->action = LAST_ACTION;
 }
 static void paste_key(mw_browser *b, int key) {
     mw_edit *p = &b->pasted;
     if (key == MW_KEY_PASTE_END || key == MW_KEY_PASTE_CANCEL) {
-        mw_edit *e = b->view == FIND ? &b->find : &b->query;
+        mw_edit *e = b->chat.stage == QUESTION ? &b->chat.question : b->view == FIND ? &b->find : &b->query;
         if (b->paste != 3) {
             if (key == MW_KEY_PASTE_CANCEL || b->paste == 2 ||
                 !insert(e, p->text, p->cursor, b->view == FIND ? 256 : MW_UI_INPUT)) {
-                snprintf(b->message, sizeof(b->message), "Paste one line of plain text within the input limit.");
+                if (b->chat.stage == QUESTION) snprintf(b->chat.note, sizeof(b->chat.note), "Paste one line of plain text.");
+                else snprintf(b->message, sizeof(b->message), "Paste one line of plain text within the input limit.");
+            } else if (b->chat.stage == QUESTION) {
+                *b->chat.note = 0;
             } else if (p->cursor) {
                 *b->message = 0;
                 if (b->view == BROWSE) { b->listing = 0; b->rerank = 1; }
@@ -746,32 +820,59 @@ static void paste_key(mw_browser *b, int key) {
 }
 static void handle(mw_browser *b, int key) {
     b->dirty = 1;
-    if (key == MW_KEY_RESIZE) { b->wrap = 0; return; }
+    if (key == MW_KEY_RESIZE) {
+        b->wrap = 0;
+        if (b->paste) b->paste = 3;
+        return;
+    }
+    /* Do not accept edits or approvals when their review cannot be seen.
+     * A paste spanning a resize stays inert through its end delimiter. */
+    if (b->cols < 40 || b->rows < 10) {
+        if (key == MW_KEY_PASTE_START) b->paste = 3;
+        if (key == MW_KEY_PASTE_END || key == MW_KEY_PASTE_CANCEL) b->paste = 0;
+        b->used = 0;
+        return;
+    }
     if (key < 32 || key == 127 || key > 255) b->used = 0;
     if (key == MW_KEY_PASTE_START) {
-        b->paste = !b->help && !b->action && (b->view == BROWSE || b->view == FIND) ? 1 : 3;
+        int accepts = b->chat.stage ? b->chat.stage == QUESTION : b->view == BROWSE || b->view == FIND;
+        b->paste = !b->help && !b->action && accepts ? 1 : 3;
         /* A delayed Enter must not switch views halfway through a paste. */
         if (b->paste == 1) b->deferred_open = 0;
         b->pasted.cursor = 0;
         return;
     }
     if (b->paste) { paste_key(b, key); return; }
-    if (key == 14) { action(b, NEW_SEARCH); return; }
+    if (key == 14) { mw_ask_close(b); action(b, NEW_SEARCH); return; }
+    if ((b->chat.stage == REVIEW && key == 19) || (b->chat.stage == REVIEW_RUN && key == 13)) {
+        int cols, rows;
+        mw_tty_size(&cols, &rows);
+        if (cols < 40 || rows < 10) return;
+    }
+    if (b->chat.stage == ANSWER && key == 20 && *b->chat.command) {
+        action(b, CHECK_MODE);
+        b->query.cursor = strlen(b->chat.command);
+        memcpy(b->query.text, b->chat.command, b->query.cursor + 1);
+        mw_ask_close(b);
+        return;
+    }
+    if (b->chat.stage) { mw_ask_key(b, key); return; }
     if (b->action) { action_key(b, key); return; }
-    if (key == 16) { b->action = NEW_SEARCH; return; }
+    if (key == 16) { b->action_query = (mw_edit){0}; b->action = NEW_SEARCH; return; }
     if (key == MW_KEY_F1 || (key == '?' && b->view == READER)) { b->help = !b->help; b->scroll = 0; return; }
     if (b->help) {
         if (key == 27 || key == 13 || key == 'q') { b->help = 0; b->scroll = 0; }
         else scroll_key(b, key);
         return;
     }
-    if (key == 7 && (b->view == BROWSE || (b->view == READER && b->page && !b->job))) {
-        b->from_search = b->view == BROWSE;
-        cancel(b);
-        b->deferred_open = b->choice = 0;
-        b->view = PINS;
-        *b->message = 0;
-        return;
+    if (b->view == BROWSE || (b->view == READER && b->page && !b->job)) {
+        if (key == 7) { show_pins(b); return; }
+        if (key == '@' && (b->view == READER || b->search_only || b->listing || !b->query.cursor ||
+                           b->query.text[b->query.cursor - 1] == ' ' ||
+                           (b->suggested && b->query.cursor == strlen(b->query.text)))) {
+            mw_ask_open(b);
+            return;
+        }
     }
     if (b->view == BROWSE) browse_key(b, key);
     else reader_key(b, key);
@@ -789,6 +890,7 @@ static int next_key(mw_browser *b) {
         double delay = b->due - mw_now();
         if (delay < wait) wait = delay <= 0 ? 0 : (int)delay + 1;
     }
+    if ((b->chat.stage == WAITING || b->chat.stage == RUNNING) && wait > 25) wait = 25;
     return mw_tty_key(wait, fds, count);
 }
 int mw_browse(mw_server *s, const char *query) {
@@ -811,6 +913,7 @@ int mw_browse(mw_server *s, const char *query) {
     int status = 0;
     for (;;) {
         index_poll(b);
+        mw_ask_poll(b);
         if (b->rerank) rank_hits(b);
         if (b->due > 0 && mw_now() >= b->due) preview(b);
         mw_engine_poll(s);
@@ -831,14 +934,16 @@ int mw_browse(mw_server *s, const char *query) {
          * preceding edit, even when Enter arrived in the same read. */
         for (int n = 0; key; n++) {
             if (key == MW_KEY_QUIT) goto done;
-            if (b->rerank && (key < 32 || key >= 256) && !b->paste) rank_hits(b);
+            if (b->rerank && (key < 32 || key == '@' || key >= 256) && !b->paste) rank_hits(b);
             handle(b, key);
             if (b->quit) goto done;
-            if (n == 255 || b->view != BROWSE) break;
+            if (n == 255 || key == MW_KEY_RESIZE || b->view != BROWSE ||
+                b->chat.stage == REVIEW || b->chat.stage == REVIEW_RUN) break;
             key = mw_tty_key(0, NULL, 0);
         }
     }
 done:
+    mw_ask_close(b);
     cancel(b);
     forget_trail(b);
     if (b->index.active) mw_process_free(&b->index.process);

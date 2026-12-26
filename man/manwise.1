@@ -53,7 +53,18 @@ the option.
 .SH TERMINAL BROWSER
 .B browse
 accepts host options before the first query word.
-Type a name, a description, or a topic with its section such as printf(3).
+Describe a task such as "show hidden files by size".
+For supported read-only actions, Ctrl-R displays the program and working
+directory. Enter on the review runs the fixed command without a shell.
+Esc cancels. Local actions are unavailable to MCP clients.
+.PP
+Type @ to select an installed Codex or Claude Code CLI.
+Tab toggles reference text. Enter reviews the message. Ctrl-V shows
+the full prompt. Ctrl-S sends it to the CLI and possibly its provider.
+Remove secrets before sending. Ctrl-T checks a suggested command.
+Ctrl-Y requests a clipboard copy using OSC 52.
+.PP
+Type / to search manuals by name, description or section such as /printf(3).
 The index loads in the background. Ctrl-O requests an exact manual name.
 Down on an empty search browses the index. F2, F3 and F4 load examples.
 Ctrl-P opens commands and Ctrl-N starts a new search.

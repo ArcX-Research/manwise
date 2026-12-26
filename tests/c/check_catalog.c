@@ -1,4 +1,4 @@
-/* cases: index ranking fuzzy limits */
+/* cases: index ranking fuzzy limits tasks commands */
 #include "catalog.h"
 #include "search.h"
 #include <assert.h>
@@ -102,6 +102,78 @@ static void fuzzy(void) {
     mw_catalog_free(c);
     puts("single edits, transpositions and subsequences passed");
 }
+static void tasks(void) {
+    mw_catalog *c = build(
+        "copy(9) - copy files\ncopyfile(3) - copy a file\n"
+        "cpio(1) - copy files to and from archives\ncp(1) - copy files\n"
+        "curl(1) - transfer a URL\n"
+        "find(1) - walk a file hierarchy\nfind(n) - search for classes\n"
+        "locate(1) - find filenames quickly\n"
+        "grep(1), egrep(1) - file pattern searcher\n"
+        "du(1) - display disk usage statistics\ndf(1) - display free disk space\n"
+        "compress(1) - compress and expand data\nzless(1) - view compressed files\n"
+        "ls(1) - list directory contents\n"
+        "test(1), [(1) - condition evaluation utility\n"
+        "which(1) - locate a program\ngit-commit(1) - record changes\n");
+    static const char *const cases[][2] = {
+        {"How do I copy files?", "cp"}, {"transfer a URL", "curl"},
+        {"find files by name", "find"}, {"search for text in files", "grep"},
+        {"What command can I use to show disk usage?", "du"}, {"show disk space", "df"},
+        {"compress a file", "compress"}, {"list directory contents", "ls"},
+        {"show hidden files by size", "ls"}, {"how big is this folder?", "du"},
+        {"how can I list the contents of a directory?", "ls"},
+        {"test", "test"}, {"find", "find"}, {"which", "which"}, {"[", "["}, {"git commit", "git-commit"}
+    };
+    mw_match rows[20];
+    for (size_t i = 0; i < sizeof(cases) / sizeof(*cases); i++) {
+        assert(mw_catalog_tools(c, cases[i][0], rows, 1) == 1);
+        assert(!strcmp(rows[0].topic, cases[i][1]) && !strcmp(rows[0].section, "1"));
+    }
+    assert(mw_catalog_tools(c, "copy files", rows, 20) == 2);
+    assert(!strcmp(rows[0].description, "copy files") && !strcmp(rows[1].topic, "cpio"));
+    assert(mw_catalog_tools(c, "compress a file", rows, 20) == 1);
+    assert(mw_catalog_tools(c, "find files by name", rows, 20) == 2 && !strcmp(rows[1].topic, "locate"));
+    assert(!mw_catalog_tools(c, "copy unavailableformat files", rows, 20));
+    assert(!mw_catalog_tools(c, "how do I?", rows, 20));
+    assert(!mw_catalog_tools(c, "test\xff", rows, 1));
+    assert(!mw_catalog_tools(c, "test", NULL, 1));
+    first(c, "copy", "copy", "9");
+    mw_catalog_free(c);
+
+    c = build("clone(1p) - copy files\nadmin(8) - copy files\nplay(6x) - copy files\n"
+              "hidden(3p) - copy files\nconfig(5) - copy files\n");
+    assert(mw_catalog_tools(c, "", rows, SIZE_MAX) == 3);
+    assert(mw_catalog_tools(c, "how do I copy files?", rows, 20) == 3);
+    assert(!strcmp(rows[0].topic, "clone") && !strcmp(rows[1].topic, "admin") && !strcmp(rows[2].topic, "play"));
+    assert(!mw_catalog_tools(c, "transfer a URL", rows, 20));
+    assert(!mw_catalog_tools(c, "show hidden files by size", rows, 20));
+    mw_catalog_free(c);
+    puts("question wording, local command sections and task ranking passed");
+}
+static void commands(void) {
+    static const char *const cases[][2] = {
+        {"where am I?", "pwd"}, {"list files", "ls"}, {"list files in detail", "ls -l"},
+        {"list hidden files", "ls -la"}, {"list hidden files with sizes", "ls -lah"},
+        {"list recent files", "ls -lt"}, {"list hidden files by date", "ls -lat"},
+        {"list files by size", "ls -lhS"}, {"list all files by size in bytes", "ls -laS"},
+        {"how do I show hidden files by size?", "ls -lahS"},
+        {"show disk space", "df -h ."}, {"how big is this folder?", "du -sh ."},
+        {"what time is it?", "date"}, {"what time is it in UTC?", "date -u"},
+        {"show system information", "uname -srm"}
+    };
+    for (size_t i = 0; i < sizeof(cases) / sizeof(*cases); i++) {
+        const char *suggestion = mw_task_command(cases[i][0]), *literal = mw_task_command(cases[i][1]);
+        assert(suggestion && literal && !strcmp(suggestion, cases[i][1]) && !strcmp(literal, cases[i][1]));
+    }
+    static const char *const rejected[] = {
+        "", "ls -l /tmp", "ls -L", "ls -lahs", "date -U", "ls | wc", "'pwd'", "pwd\n",
+        "show disk space and list files", "list files in /tmp", "show hidden files; date",
+        "list files -a", "list \"files\"", "ls $(pwd)", "test", "find", "search files"
+    };
+    for (size_t i = 0; i < sizeof(rejected) / sizeof(*rejected); i++) assert(!mw_task_command(rejected[i]));
+    assert(!mw_task_command(NULL));
+    puts("fixed suggestions and ambiguous or extra command text passed");
+}
 static void limits(void) {
     mw_catalog *c = build("");
     mw_match row;
@@ -119,6 +191,9 @@ static void limits(void) {
     char long_query[300];
     memset(long_query, ' ', sizeof(long_query)); long_query[sizeof(long_query) - 1] = '\0';
     assert(!mw_catalog_search(c, long_query, "", &row, 1));
+    assert(!mw_catalog_tools(c, long_query, &row, 1));
+    assert(!mw_catalog_tools(c, "item item item item item item item item item", &row, 1));
+    assert(!mw_task_command(long_query));
     assert(mw_catalog_search(c, "item", "", &row, SIZE_MAX) == 1);
     mw_document_free(doc); mw_catalog_free(c);
 
@@ -140,6 +215,8 @@ int main(int argc, char **argv) {
     if (!strcmp(mode, "index") || !strcmp(mode, "all")) check_index();
     if (!strcmp(mode, "ranking") || !strcmp(mode, "all")) ranking();
     if (!strcmp(mode, "fuzzy") || !strcmp(mode, "all")) fuzzy();
+    if (!strcmp(mode, "tasks") || !strcmp(mode, "all")) tasks();
+    if (!strcmp(mode, "commands") || !strcmp(mode, "all")) commands();
     if (!strcmp(mode, "limits") || !strcmp(mode, "all")) limits();
     return 0;
 }

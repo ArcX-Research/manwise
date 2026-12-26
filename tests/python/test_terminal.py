@@ -19,7 +19,7 @@ class TerminalTests(unittest.TestCase):
     def resize(self, rows, columns):
         fcntl.ioctl(self.slave, termios.TIOCSWINSZ, struct.pack("HHHH", rows, columns, 0, 0))
 
-    def start(self, *args, size=(24, 100)):
+    def start(self, *args, size=(24, 100), env=None):
         self.master, self.slave = os.openpty()
         self.addCleanup(os.close, self.master)
         self.addCleanup(os.close, self.slave)
@@ -28,7 +28,7 @@ class TerminalTests(unittest.TestCase):
         self.blocking = os.get_blocking(self.slave)
         self.process = subprocess.Popen(
             [str(BUILD / "test-server"), *args], stdin=self.slave, stdout=self.slave,
-            stderr=subprocess.PIPE, env=dict(os.environ, TERM="xterm-256color", NO_COLOR="1"),
+            stderr=subprocess.PIPE, env=dict(os.environ if env is None else env, TERM="xterm-256color", NO_COLOR="1"),
         )
         self.addCleanup(self.cleanup_process)
         self.pending = b""
@@ -75,16 +75,64 @@ class TerminalTests(unittest.TestCase):
             keys = keys[os.write(self.master, keys):]
         self.expect(result)
 
+    def test_missing_task_manual_does_not_open_a_similar_name(self):
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        root = Path(directory.name).resolve()
+        (root / "whatis").write_text("lister(1) - list files\n")
+        (root / "man1").mkdir()
+        (root / "man1/lister.1").write_text("LISTER(1)\n\nNAME\n      lister - list files\n")
+        self.start("browse", *UNCONFINED, "--manpath", str(root))
+        self.expect(b"indexed")
+        self.press(b"list files", b"^R review")
+        self.press(b"\x1b[B\r", b"Manual unavailable")
+        os.write(self.master, b"\x11")
+        self.expect_exit()
+
+    def test_explicit_check_accepts_an_absolute_program(self):
+        self.start("browse", *UNCONFINED)
+        self.press(b"\t", b"Check a command")
+        self.press(b"/bin/test --beta", b"mentioned")
+        os.write(self.master, b"\x11")
+        self.expect_exit()
+
+    def test_task_suggestion_and_explicit_review(self):
+        self.start("browse", *UNCONFINED)
+        self.expect(b"indexed")
+        self.press(b"show hidden files by size", b"ls -lahS")
+        self.press(b"\x12", b"Review local command")
+        self.expect(b"/bin/ls")
+        self.press(b"\x1b", b"ls -lahS")
+        self.press(b"\x0ewhere am I?", b"pwd")
+        self.press(b"\x12", b"/bin/pwd")
+        self.expect(b"Enter Run")
+        self.press(b"\r", b"Esc back")
+        self.press(b"\x1b", b"where am I?")
+        os.write(self.master, b"\x11")
+        self.expect_exit()
+
+    def test_slash_and_contextual_commands(self):
+        self.start("browse", *UNCONFINED)
+        self.expect(b"indexed")
+        self.press(b"/demo", b"Manuals")
+        self.expect(b"a manual page for tests")
+        self.press(b"\r", b"DEMO(1)")
+        self.press(b"\x10source", b"Inspect source")
+        self.press(b"\r", b"Manual source")
+        self.expect(b"Text SHA256")
+        os.write(self.master, b"\x11")
+        self.expect_exit()
+
     def test_home_modes_and_browsing(self):
         self.start("browse", *UNCONFINED)
         home = self.expect(b"indexed")
         os.write(self.master, b"\t")
         # The catalogue stays hidden until the user asks to browse.
         self.assertNotIn(b"a manual page for tests", home + self.expect(b"Check a command"))
-        self.press(b"\x1b", b"Search manuals")
+        self.press(b"\x1b", b"Find a tool")
         for key in (b"\x1b[B", b"\r"):  # Down or Enter on an empty search.
             self.press(key, b"a manual page for tests")
-            self.press(b"\x0e", b"Search manuals")  # Ctrl+N
+            self.press(b"\x0e", b"Find a tool")  # Ctrl+N
         os.write(self.master, b"\x11")
         self.expect_exit()
 
@@ -95,12 +143,12 @@ class TerminalTests(unittest.TestCase):
         for action in (b"New search", b"Check a command", b"Browse manuals",
                        b"Refresh index", b"Keyboard shortcuts", b"Quit"):
             self.expect(action)
-        self.press(b"\x1b", b"Search manuals")
+        self.press(b"\x1b", b"Find a tool")
         # Select Browse manuals with the arrows, then invoke actions by number.
         self.press(b"\x10", b"Browse manuals")
         self.press(b"\x1b[B\x1b[B\r", b"a manual page for tests")
         self.press(b"\x10", b"New search")
-        self.press(b"1", b"Search manuals")
+        self.press(b"1", b"Find a tool")
         self.press(b"\x10", b"Quit")
         os.write(self.master, b"6")
         self.expect_exit()
@@ -275,7 +323,7 @@ class TerminalTests(unittest.TestCase):
             with self.subTest(example=example):
                 # An edit distinguishes the loaded query from the home screen hint.
                 self.press(key + b"!", example + b"!")
-                self.press(b"\x0e", b"Search manuals")
+                self.press(b"\x0e", b"Find a tool")
         os.write(self.master, b"\x11")
         self.expect_exit()
 
@@ -376,7 +424,7 @@ class TerminalTests(unittest.TestCase):
         self.expect(b"listit(1)")
         self.press(b"m", b"Line 99 of 102")
         self.expect(b"Pinned")
-        self.press(b"\x0e", b"Search manuals")
+        self.press(b"\x0e", b"Find a tool")
         self.press(b"\x07", b"Pinned lines")
         self.expect(b"fetchit(1)")
         self.press(b"\r", b"Line 99 of 102")
@@ -411,7 +459,7 @@ class TerminalTests(unittest.TestCase):
         self.press(b"G", b"Line 32 of 32")
         self.expect(b"old closing line")
         self.press(b"m", b"Pinned line 32")
-        self.press(b"\x0e", b"Search manuals")
+        self.press(b"\x0e", b"Find a tool")
         # Keep the path, byte length and line count identical within the cache lifetime.
         page.write_text(original.replace("old", "new"))
         self.press(b"\x07", b"Pinned lines")

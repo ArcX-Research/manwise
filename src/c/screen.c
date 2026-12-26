@@ -107,7 +107,7 @@ static void index_label(mw_browser *b, char *buf, size_t bytes) {
     else if (n >= 1000) snprintf(buf, bytes, "%zu,%03zu indexed", n / 1000, n % 1000);
     else snprintf(buf, bytes, "%zu indexed", n);
 }
-static void prompt(screen *s, int top, int home) {
+static void frame(screen *s, int top) {
     mw_browser *b = s->b;
     int w = b->cols;
     for (int i = 0; i < 3; i++) {
@@ -123,17 +123,26 @@ static void prompt(screen *s, int top, int home) {
             control(s, i ? "╯" : "╮");
         }
     }
-    field(s, top, 4, 18, BRAND, b->check ? " Check a command " : " Manuals ");
-    if (home) {
-        field(s, top, w - 15, 13, MUTED, " tab switch ");
-    } else {
+}
+static void prompt(screen *s, int top, int home) {
+    mw_browser *b = s->b;
+    int w = b->cols;
+    frame(s, top);
+    if (b->check) field(s, top, 4, 18, BRAND, " Check a command ");
+    else if (b->search_only) field(s, top, 4, 14, BRAND, " Manuals ");
+    if (!home) {
         field(s, top, w - 13, 10, TITLE, " Manwise ");
-        char buf[64];
-        index_label(b, buf, sizeof(buf));
-        field(s, top + 3, 3, w - 4, MUTED, b->check ? "Checking against local manuals" : buf);
+        char buf[128];
+        if (b->suggested) {
+            snprintf(buf, sizeof(buf), "%s     ^R review", b->suggested);
+            field(s, top + 3, 3, w - 4, GOLD, buf);
+        } else {
+            index_label(b, buf, sizeof(buf));
+            field(s, top + 3, 3, w - 4, MUTED, b->check ? "Checking local manuals" : buf);
+        }
     }
     input_line(s, &b->query, top + 1, b->check ? "Inspect a command without running it" :
-               w >= 52 ? "Search manuals by name or purpose…" : "Search manuals…");
+               w >= 52 ? "Find a tool or describe a task…" : "Find a tool…");
 }
 /* The mark uses terminal cells only. The page edges and the bookmark
  * remain legible without a special font or a color palette. */
@@ -160,50 +169,160 @@ static void masthead(screen *s, int row) {
 }
 static void home_screen(screen *s) {
     mw_browser *b = s->b;
-    int w = b->cols, full = b->rows >= 14;
-    int top = full ? 6 : 5;
+    int w = b->cols;
+    int top = b->rows >= 11 ? 6 : 5;
     masthead(s, 1);
     prompt(s, top, 1);
-    if (w >= 66 && b->rows >= 12) {
-        int x = (w - 59) / 2 + 1;
-        static const int offsets[] = {0, 20, 39};
-        static const char *const keys[] = {"F2","F3","F4"};
-        for (int i = 0; i < 3; i++) {
-            int pos = x + offsets[i];
-            field(s, top + 4, pos, 2, ACCENT, keys[i]);
-            field(s, top + 4, pos + 3, 20, PLAIN, mw_examples[i]);
-        }
-    } else if (b->rows >= 12) {
-        field(s, top + 4, 4, w - 6, MUTED, "F2 copy files     F3 printf(3)");
-    }
-    int row = b->rows - 1;
+    int row = top + 4;
     if (*b->message) field(s, row, 2, w, WARN, b->message);
-    else if (b->index_error && !b->check)
+    else if (b->suggested) {
+        int left = (w - (int)strlen(b->suggested)) / 2 + 1;
+        field(s, row, left, w, GOLD, b->suggested);
+        const char *keys = w >= 55 ? "^R review    Enter manual    @ ask" : "^R review   @ ask";
+        field(s, b->rows, (w - (int)strlen(keys)) / 2 + 1, w, MUTED, keys);
+    } else if (*b->query.text && b->count) {
+        const mw_match *m = &b->hits[b->selected].match;
+        char label[256];
+        snprintf(label, sizeof(label), "%s%s%s%s", m->topic, *m->section ? "(" : "", m->section, *m->section ? ")" : "");
+        field(s, row, 4, w - 18, BRAND, label);
+        snprintf(label, sizeof(label), "%d / %d%s", b->selected + 1, b->count, b->count == MW_UI_HITS ? "+" : "");
+        field(s, row, w - 13, 11, MUTED, label);
+        field(s, row + 1, 4, w - 6, PLAIN, m->description);
+        field(s, row + 3, 4, w - 6, MUTED, "↑↓ Select    Enter Open    ^P Menu");
+    } else if (*b->query.text && !b->index_error) {
+        field(s, row, 4, w - 6, MUTED, b->index.active ? "Searching…" : "No match. Press Enter to ask an AI agent.");
+    } else if (b->index_error && !b->check)
         field(s, row, 2, w, MUTED, mw_catalog_size(b->catalog) ?
               "Using the previous index. F5 retries." : "Try an exact name or F5 to reload.");
     else {
-        const char *hints = w >= 60 ? "↓ browse    ^G pins    ^P commands    F1 help    ^Q quit" :
-                                      "^P commands   F1 help   ^Q quit";
-        if (b->check && w >= 60) hints = "Text only     ^P commands     F1 help     ^Q quit";
-        int cells;
-        fit(hints, strlen(hints), w, &cells, 0);
-        field(s, row, (w - cells) / 2 + 1, cells, MUTED, hints);
+        int x = (w - 35) / 2 + 1;
+        field(s, row, x, 1, ACCENT, "/");
+        field(s, row, x + 2, 6, MUTED, "search");
+        field(s, row, x + 12, 1, GOLD, "@");
+        field(s, row, x + 14, 6, MUTED, "agents");
+        field(s, row, x + 24, 2, PLAIN, "^P");
+        field(s, row, x + 27, 8, MUTED, "commands");
     }
 }
 static void commands(screen *s) {
-    static const char *const actions[] = {
-        "", "New search", "Check a command", "Browse manuals",
-        "Refresh index", "Keyboard shortcuts", "Quit"
-    };
     mw_browser *b = s->b;
     field(s, 1, 3, 14, BRAND, "Commands");
     field(s, 1, b->cols - 11, 10, MUTED, "esc close");
-    for (int i = NEW_SEARCH; i <= QUIT; i++) {
-        char label[80];
-        snprintf(label, sizeof(label), " %d    %s", i, actions[i]);
-        field(s, 2 + i, 2, b->cols - 3, (int)b->action == i ? SELECTED : PLAIN, label);
+    input_line(s, &b->action_query, 2, "Filter commands…");
+    int visible = b->rows - 4, index = 0;
+    for (int i = NEW_SEARCH; i < (int)b->action; i++)
+        if (mw_action_match(b, (mw_action)i)) index++;
+    int row = 4 - (index >= visible ? index - visible + 1 : 0);
+    if (b->action == LAST_ACTION) field(s, 4, 3, b->cols, MUTED, "No matching commands");
+    for (int i = NEW_SEARCH; i < LAST_ACTION; i++) {
+        if (!mw_action_match(b, (mw_action)i)) continue;
+        if (row >= 4 && row < b->rows) {
+            char label[80];
+            snprintf(label, sizeof(label), " %c    %s", i <= 9 ? i + '0' : ' ', mw_action_label[i]);
+            field(s, row, 2, b->cols - 3, (int)b->action == i ? SELECTED : PLAIN, label);
+        }
+        row++;
     }
-    field(s, 10, 3, b->cols, MUTED, "↑↓ Select    Enter Choose    1–6 Run");
+    field(s, b->rows, 3, b->cols, MUTED, "↑↓ Select    Enter Choose");
+}
+/* Use the same cell accounting for prompts, provider text and local
+ * output. Only the exact text passed on stdin appears in the review body. */
+static void chat_body(screen *s, const char *body, int top) {
+    mw_chat *c = &s->b->chat;
+    int room = s->b->cols - 6, height = s->b->rows - top - 1;
+    for (int draw = 0; draw <= 1; draw++) {
+        int row = 0;
+        const char *p = body;
+        while (*p) {
+            size_t n = strcspn(p, "\n");
+            do {
+                int width;
+                size_t take = fit(p, n, room, &width, 1);
+                if (draw && row >= c->scroll && row - c->scroll < height) {
+                    position(s, top + row - c->scroll, 4); style(s, PLAIN); put(s, p, take);
+                }
+                row++; p += take; n -= take;
+                if (!take) break;
+            } while (n);
+            if (*p == '\n') p++;
+        }
+        c->maximum = row > height ? row - height : 0;
+        if (c->scroll > c->maximum) c->scroll = c->maximum;
+    }
+}
+static void chat(screen *s) {
+    mw_browser *b = s->b;
+    mw_chat *c = &b->chat;
+    mw_agent *a = &c->providers[c->selected];
+    int w = b->cols;
+    const char *name = c->selected ? "@claude" : "@codex";
+    const char *hint = "Esc back";
+    if (c->stage == PICK || c->stage == QUESTION) {
+        int pick = c->stage == PICK;
+        field(s, 1, 3, w, BRAND, pick ? "Choose an agent" : "Ask a question");
+        if (pick) {
+            for (int i = 0; i < 2; i++) {
+                char label[96];
+                snprintf(label, sizeof(label), " %-12s %s", i ? "@claude" : "@codex",
+                         *c->providers[i].path ? "Installed" : "Not installed");
+                field(s, 3 + i, 2, w - 3, c->selected == i ? SELECTED : PLAIN, label);
+            }
+            field(s, 6, 3, w - 4, MUTED, a->path);
+            field(s, 7, 3, w - 4, MUTED, "Sign in with the CLI before asking.");
+            hint = "↑↓ Select    Enter Choose    Esc Back";
+        } else {
+            frame(s, 3);
+            field(s, 3, 4, 10, GOLD, c->selected ? " @claude " : " @codex ");
+            input_line(s, &c->question, 4, *c->previous ? "Follow up…" : "What do you want to do?");
+            field(s, 7, 3, w - 4, MUTED, !c->include ? "Manual context off" :
+                  b->view == READER || b->search_only || b->listing ? "Includes up to 12 manual lines" : "Includes matching tool descriptions");
+            hint = "Enter Review    Tab Context    Esc Back";
+        }
+    } else {
+        const char *title, *body;
+        char expanded[MW_AGENT_INPUT + MW_AGENT_PATH + 16];
+        int top = 4;
+        if (c->stage == REVIEW) {
+            title = "Review before sending";
+            field(s, 1, 3, w - 16, BRAND, title);
+            field(s, 2, 3, w - 4, MUTED, a->path);
+            body = c->prompt + (c->full ? 0 : c->preview);
+            if (strlen(a->path) > (size_t)(w - 4)) {
+                snprintf(expanded, sizeof(expanded), "CLI  %s\n\n%s", a->path, body);
+                body = expanded;
+            }
+            hint = w < 56 ? "^S Send   ^V Prompt   Esc Edit" : c->full ?
+                   "^S Send to provider   ^V Summary   Esc Edit" : "^S Send to provider   ^V Full prompt   Esc Edit";
+        } else if (c->stage == WAITING) {
+            title = "Waiting for a reply…";
+            body = c->question.text;
+            hint = "Esc Cancel";
+        } else if (c->stage == ANSWER) {
+            title = a->result == 1 ? name : "Agent failed";
+            body = a->answer;
+            if (a->result != 1) hint = "Enter Retry    Esc Back";
+            else if (*c->command && mw_action_program(c->command)) hint = "^R Review    ^Y Copy    ^T Check    Enter Follow up    Esc Back";
+            else if (*c->command) hint = "^Y Copy    ^T Check    Enter Follow up    Esc Back";
+            else hint = "Enter Follow up    Esc Back";
+        } else if (c->stage == REVIEW_RUN) {
+            title = "Review local command";
+            body = c->prompt;
+            hint = "Enter Run    ^Y Copy    Esc Back";
+        } else if (c->stage == RUNNING) {
+            title = "Running locally…"; body = c->command; hint = "Esc Cancel";
+        } else {
+            title = c->local.result == 1 ? c->command : "Local action failed";
+            body = *c->local.answer ? c->local.answer : "Done. No output.";
+        }
+        if (c->stage != REVIEW) field(s, 1, 3, w - 4, BRAND, title);
+        if (c->stage == REVIEW || c->stage == WAITING)
+            field(s, 1, w - 10, 8, GOLD, name);
+        rule(s, top - 1);
+        chat_body(s, body, top);
+        if (c->maximum) field(s, b->rows - 1, 3, w, MUTED, "↑↓ Scroll");
+    }
+    if (*c->note) field(s, b->rows - 1, 3, w - 4, WARN, c->note);
+    field(s, b->rows, 3, w - 4, TITLE, hint);
 }
 static void header(screen *s) {
     mw_browser *b = s->b;
@@ -304,7 +423,10 @@ static void page_body(screen *s, int row, int col, int preview) {
 }
 static void help(screen *s) {
     static const char *const keys[][2] = {
-        {"Type", "Search names and descriptions, e.g. copy files"},
+        {"Type", "Describe a task, e.g. show hidden files by size"},
+        {"/   @", "Search manuals / choose a connected AI agent"},
+        {"Ctrl-R", "Review a suggested local command before running"},
+        {"Ctrl-Y / Ctrl-T", "Copy an AI agent's command / check its flags"},
         {"F2   F3   F4", "Load an example into the search box"},
         {"printf(3)", "Limit a lookup to a section, or type 3 printf"},
         {"curl --max-tiem", "Look up a proposed flag and its closest spelling"},
@@ -379,7 +501,8 @@ static void results(screen *s) {
                 b->index.active ? "Searching the local index…" : "No matching manuals";
             if (!*b->message) field(s, 6, 3, b->cols, TITLE, msg);
             field(s, 8, 3, b->cols, MUTED, b->check ? "Use a command with literal options. Nothing runs." :
-                "Try the exact topic, a shorter word or another section.");
+                b->search_only ? "Try a shorter topic or @ to ask an AI agent." :
+                "Try a shorter topic or press Enter to choose an AI agent.");
         }
     } else {
         snprintf(buf, sizeof(buf), "%s    %d / %d%s", b->check ? "Checks" : *b->query.text ? "Results" : "Browse", b->selected + 1,
@@ -426,7 +549,7 @@ static void results(screen *s) {
         int incomplete = cJSON_IsTrue(mw_get(c, "truncated")) || cJSON_GetArraySize(mw_get(c, "not_analysed"));
         field(s, b->rows - 1, 2, b->cols, incomplete ? WARN : MUTED,
               incomplete ? "Partial check. Some command text could not be analysed." :
-                           "Manual evidence only. Commands are never executed.");
+                           "Manual evidence only. Checking does not run the command.");
     } else if (b->index_error) {
         snprintf(buf, sizeof(buf), "%s. %s", b->index_error,
                  mw_catalog_size(b->catalog) ? "Showing the previous index. F5 retries." : "Try an exact name or F5 to reload.");
@@ -434,7 +557,8 @@ static void results(screen *s) {
     }
     else if (b->index.active) field(s, b->rows - 1, 2, b->cols, MUTED, "Indexing local manuals…  Exact names are ready now.");
     else rule(s, b->rows - 1);
-    footer(s, b->cols >= 76 ? "↑↓ Select   Enter Open   Tab Switch   ^U Clear" : "↑↓ Select  Enter Open  Tab Switch");
+    footer(s, b->cols >= 76 ? b->check ? "↑↓ Select   Enter Open   ^P Commands   Tab Switch" :
+           "↑↓ Select   Enter Open   @ Ask   Tab Switch   ^U Clear" : "↑↓ Select  Enter Open  Tab Switch");
 }
 static void menu_body(screen *s) {
     mw_browser *b = s->b;
@@ -508,9 +632,16 @@ int mw_browser_draw(mw_browser *b) {
     screen s = {.b = b, .frame = {.limit = 1048576}};
     int cols, rows;
     mw_tty_size(&cols, &rows);
-    int home = b->view == BROWSE && !b->help && !b->listing && !*b->query.text;
+    int home = !b->help && mw_compact(b);
     int width = b->action ? 50 : home ? 74 : MW_UI_COLS;
-    int height = b->action ? 10 : home ? 14 : b->help ? 26 : b->view == BROWSE ? 32 : MW_UI_ROWS;
+    int height = b->action ? LAST_ACTION + 4 : home ? 13 : b->help ? 29 : b->view == BROWSE ? 32 : MW_UI_ROWS;
+    if (b->chat.stage) {
+        int compose = b->chat.stage == PICK || b->chat.stage == QUESTION;
+        width = compose ? 74 : 94;
+        height = compose ? 10 : b->chat.stage == ANSWER && *b->chat.command &&
+                 !strchr(b->chat.providers[b->chat.selected].answer, '\n') ? 10 :
+                 b->chat.stage == REVIEW && !b->chat.full && !*b->chat.context && !*b->chat.previous ? 12 : 28;
+    }
     b->cols = cols < width ? cols : width;
     b->rows = rows < height ? rows : height;
     s.dx = (cols - b->cols) / 2;
@@ -519,7 +650,8 @@ int mw_browser_draw(mw_browser *b) {
     if (b->cols < 40 || b->rows < 10) {
         field(&s, 1, 1, b->cols, TITLE, "Manwise · Resize to 40×10");
         field(&s, 2, 1, b->cols, MUTED, "Ctrl-Q Quit");
-    } else if (b->action) commands(&s);
+    } else if (b->chat.stage) chat(&s);
+    else if (b->action) commands(&s);
     else if (home) home_screen(&s);
     else {
         header(&s);
@@ -531,7 +663,7 @@ int mw_browser_draw(mw_browser *b) {
         else {
             page_body(&s, 5, 2, 0);
             footer(&s, b->view == FIND ? "Enter Find   Esc Cancel" : b->cols >= 98 ?
-                   "/ Find   o Outline   t Terms   r Related   m Pin   ^G Pins   s Source   Esc Back" :
+                   "/ Find  @ Ask  o Outline  t Terms  r Related  m Pin  ^G Pins  s Source  Esc Back" :
                    b->cols >= 78 ? "/ Find  o Outline  t Terms  r Related  m Pin  Esc Back" :
                    "/ Find  r Links  m Pin  Esc Back");
         }

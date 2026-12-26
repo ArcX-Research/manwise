@@ -165,6 +165,91 @@ static unsigned rank(const manual *m, const terms *q) {
     return worst;
 }
 
+/* Ignore question wording before applying the word limit. Keep even a
+ * question word when entered by itself: what(1) and which(1) are commands. */
+static int task_words(terms *q, const char *query) {
+    static const char *const filler[] = {
+        "a", "an", "the", "my", "how", "what", "which", "can", "do", "does",
+        "i", "is", "to", "by", "for", "in", "of", "on", "please", "use", "tool", "command"
+    };
+    static const char separators[] = " \t?!,;\"";
+    size_t n = strnlen(query, QUERY_BYTES + 1);
+    if (n > QUERY_BYTES || !mw_utf8(query, n)) return 0;
+    fold(q->bytes, query);
+    char *state = NULL, *word = strtok_r(q->bytes, separators, &state);
+    if (!word) return strspn(query, " \t") == n;
+    int first = 1;
+    while (word) {
+        char *next = strtok_r(NULL, separators, &state);
+        size_t length = strlen(word);
+        if (!next && length > 1 && word[length - 1] == '.') word[--length] = '\0';
+        int skip = 0;
+        if (!first || next) {
+            for (size_t i = 0; i < sizeof(filler) / sizeof(*filler); i++)
+                if (!strcmp(word, filler[i])) { skip = 1; break; }
+        }
+        if (!skip) {
+            if (q->count == QUERY_WORDS) return 0;
+            q->word[q->count] = word; q->length[q->count++] = length;
+        }
+        word = next;
+        first = 0;
+    }
+    return q->count != 0;
+}
+
+/* Some common tasks use different words from the one-line descriptions.
+ * Match only evidence present in the index, never a fixed list of programs. */
+static const char *alternative(const char *word, const terms *q) {
+    const char *verb = q->word[0];
+    if (!strcmp(word, "files")) return "file";
+    if (!strcmp(word, "folder") || !strcmp(word, "folders") || !strcmp(word, "directories")) return "directory";
+    if (!strcmp(word, "directory")) return "directories";
+    if (!strcmp(word, "create")) return "make";
+    if (!strcmp(word, "show")) return "display";
+    if (!strcmp(word, "name")) return "filename";
+    if (!strcmp(word, "text") && (!strcmp(verb, "search") || !strcmp(verb, "find"))) return "pattern";
+    if (!strcmp(word, "find") && q->count > 1 &&
+        (!strcmp(q->word[1], "text") || !strcmp(q->word[1], "pattern"))) return "search";
+    return NULL;
+}
+static int mentions(const manual *m, const char *word) {
+    return occurrence(m->name, word, NAME_WORD, MISS) != MISS ||
+           occurrence(m->text, word, DESCRIPTION, MISS) != MISS;
+}
+/* For the action of a multi-word task require a word or agent noun.
+ * "searcher" describes a search tool, but "view compressed files" is
+ * not evidence that the viewer can compress files. */
+static int action_word(const manual *m, const char *word) {
+    if (occurrence(m->name, word, NAME_WORD, MISS) != MISS) return 1;
+    for (const char *p = strstr(m->text, word); p; p = strstr(p + 1, word)) {
+        if (p != m->text && !strchr(" -_.:/,(", p[-1])) continue;
+        const char *end = p + strlen(word);
+        if (!strncmp(end, "er", 2) || !strncmp(end, "or", 2)) end += 2;
+        if (*end == 's') end++;
+        if (*end < 'a' || *end > 'z') return 1;
+    }
+    return 0;
+}
+static unsigned tool_rank(const manual *m, const terms *q, const char *const *also) {
+    int start = prefix(m->name, q);
+    if (start) return start == 2 ? EXACT : PREFIX;
+    int named = !strcmp(m->name, q->word[0]);
+    if (q->count == 1) return mentions(m, q->word[0]) || (also[0] && mentions(m, also[0])) ? DESCRIPTION : MISS;
+    if (!action_word(m, q->word[0]) && !(also[0] && action_word(m, also[0]))) return MISS;
+    for (size_t i = 1; i < q->count; i++) {
+        const char *word = q->word[i];
+        if (mentions(m, word) || (also[i] && mentions(m, also[i]))) continue;
+        if (!strcmp(q->word[0], "list") && !strcmp(word, "files") && mentions(m, "directory contents")) continue;
+        /* A command named by the action can leave its object implicit,
+         * e.g. "compress and expand data" or "find - walk a file hierarchy". */
+        if (named && (!strcmp(word, "file") || !strcmp(word, "files") ||
+                      (!strcmp(word, "name") && mentions(m, "file")))) continue;
+        return MISS;
+    }
+    return named ? NAME_WORD : DESCRIPTION;
+}
+
 typedef struct { unsigned tier, order, length; size_t index; } result;
 static int better(const result *a, const result *b) {
     /* Exact names always lead. Among word matches give the same preference
@@ -176,21 +261,35 @@ static int better(const result *a, const result *b) {
     if (a->length != b->length) return a->length < b->length;
     return a->index < b->index;
 }
-size_t mw_catalog_search(const mw_catalog *c, const char *query, const char *section, mw_match *out, size_t capacity) {
+static size_t lookup(const mw_catalog *c, const char *query, const char *section, mw_match *out, size_t capacity, int tools) {
     terms q = {0};
     size_t count = 0;
-    if (!c || !capacity || !out || !query || !split(&q, query)) return 0;
+    if (!c || !c->count || !capacity || !out || !query) return 0;
+    if (tools ? !task_words(&q, query) : !split(&q, query)) return 0;
+    const char *also[QUERY_WORDS] = {NULL};
+    if (tools) for (size_t i = 0; i < q.count; i++) also[i] = alternative(q.word[i], &q);
+    /* An explicit task can identify a command even if its description
+     * omits the option's purpose, e.g. listing hidden files. */
+    const char *command = tools ? mw_task_command(query) : NULL;
+    size_t name_length = command ? strcspn(command, " ") : 0;
     if (capacity > c->count) capacity = c->count;
     result *best = q.count ? mw_alloc(capacity * sizeof(*best)) : NULL;
     for (size_t i = 0; i < c->count; i++) {
         const manual *m = c->rows[i];
+        if (tools && !strchr("186", m->match.section[0])) continue;
         if (section && *section && strcmp(section, m->match.section)) continue;
         if (!q.count) {
             out[count++] = m->match;
             if (count == capacity) break;
             continue;
         }
-        result r = { rank(m, &q), m->order, m->length, i };
+        unsigned tier = tools ? tool_rank(m, &q, also) : rank(m, &q);
+        if (command && m->length == name_length && !memcmp(m->match.topic, command, name_length)) tier = EXACT;
+        /* Prefer a concise description of the requested action over a
+         * passing mention in a longer summary. Keep name ties alphabetical. */
+        unsigned length = m->length;
+        if (tools && tier == DESCRIPTION) length += (unsigned)strlen(m->text);
+        result r = { tier, m->order, length, i };
         if (r.tier == MISS || (count == capacity && !better(&r, &best[count - 1]))) continue;
         size_t low = 0, high = count;
         while (low < high) {
@@ -205,4 +304,65 @@ size_t mw_catalog_search(const mw_catalog *c, const char *query, const char *sec
     if (best) for (size_t i = 0; i < count; i++) out[i] = c->rows[best[i].index]->match;
     free(best);
     return count;
+}
+size_t mw_catalog_search(const mw_catalog *c, const char *query, const char *section, mw_match *out, size_t capacity) {
+    return lookup(c, query, section, out, capacity, 0);
+}
+size_t mw_catalog_tools(const mw_catalog *c, const char *query, mw_match *out, size_t capacity) {
+    return lookup(c, query, NULL, out, capacity, 1);
+}
+
+/* Suggestions need a narrower grammar than catalogue search. Compare the
+ * entire request, including case-sensitive flags for literal commands.
+ * The phrases describe the current directory or host only. */
+const char *mw_task_command(const char *query) {
+    static const struct { const char *command, *phrases[10]; } tasks[] = {
+        {"pwd", {"where am i", "current directory", "working directory", "current working directory",
+                 "what is my current directory", "what directory am i in"}},
+        {"ls", {"files", "directory contents", "files in this folder", "files in this directory"}},
+        {"ls -l", {"files in detail", "files in long format", "file details"}},
+        {"ls -la", {"hidden files", "all files", "files including hidden files"}},
+        {"ls -lah", {"all files with sizes", "hidden files with sizes", "all files with human readable sizes"}},
+        {"ls -lt", {"recent files", "newest files", "files by date", "files by time", "files by modification time"}},
+        {"ls -lat", {"hidden files by date", "all files by date", "hidden files by time", "all files by time"}},
+        {"ls -lhS", {"files by size", "files sorted by size", "largest files"}},
+        {"ls -laS", {"hidden files by size in bytes", "all files by size in bytes"}},
+        {"ls -lahS", {"hidden files by size", "all files by size", "all files sorted by size",
+                      "hidden files sorted by size", "largest files including hidden files"}},
+        {"df -h .", {"disk space", "free disk space", "available disk space", "how much disk space is free"}},
+        {"du -sh .", {"how big is this folder", "how big is this directory", "folder size",
+                      "directory size", "size of this folder", "size of this directory", "disk usage"}},
+        {"date", {"date", "current time", "current date", "what time is it", "what is the date"}},
+        {"date -u", {"utc time", "time in utc", "current time in utc", "what time is it in utc"}},
+        {"uname -srm", {"system information", "kernel version", "system architecture", "what system am i on"}}
+    };
+    if (!query) return NULL;
+    size_t n = strnlen(query, QUERY_BYTES + 1);
+    if (!n || n > QUERY_BYTES) return NULL;
+    for (size_t i = 0; i < sizeof(tasks) / sizeof(*tasks); i++)
+        if (!strcmp(query, tasks[i].command)) return tasks[i].command;
+
+    char text[QUERY_BYTES + 1];
+    fold(text, query);
+    while (n && text[n - 1] == ' ') text[--n] = '\0';
+    if (n && (text[n - 1] == '?' || text[n - 1] == '.')) text[--n] = '\0';
+    const char *p = text + strspn(text, " ");
+    static const char *const requests[] = {"how do i ", "how can i ", "can you ", "please "};
+    for (size_t i = 0; i < sizeof(requests) / sizeof(*requests); i++) {
+        size_t len = strlen(requests[i]);
+        if (!strncmp(p, requests[i], len)) { p += len; break; }
+    }
+    int list = !strncmp(p, "list ", 5);
+    int show = !strncmp(p, "show ", 5) || !strncmp(p, "display ", 8);
+    if (list || show) {
+        p = strchr(p, ' ') + 1;
+        if (!strncmp(p, "the ", 4)) p += 4;
+    }
+    for (size_t i = 0; i < sizeof(tasks) / sizeof(*tasks); i++) {
+        int listing = !strncmp(tasks[i].command, "ls", 2);
+        if (!show && list != listing) continue;
+        for (size_t j = 0; j < sizeof(tasks[i].phrases) / sizeof(*tasks[i].phrases) && tasks[i].phrases[j]; j++)
+            if (!strcmp(p, tasks[i].phrases[j])) return tasks[i].command;
+    }
+    return NULL;
 }
