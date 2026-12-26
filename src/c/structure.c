@@ -532,13 +532,14 @@ static int plain_spec(const builder *b, const row *r, const char *prefix, size_t
     }
     unsigned name_end = p;
     if (b->s->styled && !prefix_length && !(flags & MW_NAME_NUMERIC) && p - a > 2 && r->style[a] != MW_STYLE_UNDER) {
-        /* A name run straight into an underlined placeholder: -Idir. */
+        /* A name run straight into an underlined placeholder, or a styled
+         * name into a plain one: -Idir. */
         unsigned q = a, signs = a;
         while (signs < p && in("-+", t[signs])) signs++;
         while (q < p && r->style[q] == r->style[a]) q++;
         unsigned u = q;
-        while (u < p && r->style[u] == MW_STYLE_UNDER) u++;
-        if (q > signs && q < p && u == p) {
+        while (u < p && r->style[u] == r->style[q]) u++;
+        if (q > signs && q < p && u == p && (r->style[q] == MW_STYLE_UNDER || (r->style[a] && !r->style[q] && is_alnum((unsigned char)t[q])))) {
             name_end = q; argument = q; argument_end = e; kind = MW_ARGUMENT_REQUIRED; attach = MW_ATTACH_DIRECT;
         }
     }
@@ -713,13 +714,25 @@ static int list_mark(const char *t, unsigned n) {
     if ((digits && !letters) || (token == 1 && t[0] == 'o')) return 1;
     return letters == 1 && !digits && token > 1 && token <= 3;
 }
-/* Whether [from, to) can be a tag: short, and not ending the way a clause does. */
+/* Whether [from, to) can be a tag: short, and not ending the way a clause
+ * does. The end of a sentence before its two spaces, a line of code and a
+ * label such as "Note:" are laid out like tags and are none. */
 static int tag_shape(const char *t, unsigned from, unsigned to) {
-    unsigned n = words(t, from, to);
+    static const char *const labels[] = {"note", "notes", "warning", "caution", "important", "example", "examples", "usage", "tip", NULL};
+    static const char *const code[] = {"}", "{", "$", "#", ">", "...", "()", "|", "//", "/*", NULL};
+    unsigned n = words(t, from, to), first = from;
     char last = t[to - 1];
     if (to - from > 76 || n > 12) return 0;
-    if (n > 1 && in(",;!?", last)) return 0;
-    if (n > 1 && last == '.' && !(to - from > 3 && t[to - 2] == '.')) return 0;
+    if (in(";{", last) || (n > 1 && in(",!?", last))) return 0;
+    if (last == '.' && to - from > 2 && is_alpha((unsigned char)t[to - 2])) return 0;
+    if (last == ',' && n == 1 && to - from > 2) return 0;
+    while (first < to && t[first] != ' ') first++;
+    for (size_t i = 0; code[i]; i++) if (strlen(code[i]) == first - from && !strncmp(t + from, code[i], first - from)) return 0;
+    for (size_t i = 0; last == ':' && n == 1 && labels[i]; i++) {
+        size_t length = strlen(labels[i]), k = 0;
+        while (k < length && from + k < to && lower((unsigned char)t[from + k]) == (unsigned char)labels[i][k]) k++;
+        if (k == length && from + k + 1 == to) return 0;
+    }
     return !(n > 3 && last == ':');
 }
 static int lead_styled(const builder *b, const row *r) {
@@ -835,6 +848,9 @@ static int other_shape(builder *b, const row *r, shape *out, spec *specs, size_t
         /* Tag, gap, description. A further gap would make it a row of a table. */
         unsigned second, more = gap(t, resume, r->end, &second);
         if (!tag_shape(t, r->start, at) || words(t, r->start, at) > 6 || (more < r->end && !in(".!?:", t[more - 1]))) return 0;
+        /* What follows an operator or opens a comment is the rest of a line of code. */
+        static const char *const operators[] = {"= ", "|| ", "&& ", "# ", "{ ", "=> ", "-> ", ":= ", "== ", NULL};
+        for (size_t i = 0; operators[i]; i++) if (!strncmp(t + resume, operators[i], strlen(operators[i]))) return 0;
         int continued = next && !next->blanks && next->record.indent == resume;
         int follows = next && !next->blanks && next->record.indent == indent && tag_column(next) == resume;
         if (!continued && !follows && !sibling_behind(b, indent, resume)) return 0;
@@ -1458,8 +1474,9 @@ static void interpret(const mw_structure *s, const char *word, mw_word *out) {
     for (size_t i = 0; i < length; i++) if ((unsigned char)word[i] < 32 || word[i] == 127) return;
     out->count = 1;
     name_part(part, word, length);
-    if (!strcmp(word, "--")) { out->kind = MW_WORD_END; return; }
-    if (!strcmp(word, "-")) return;
+    /* What the manual says about -- or -, where it defines them, comes along. */
+    if (!strcmp(word, "--")) { out->kind = MW_WORD_END; resolve(s, part); return; }
+    if (!strcmp(word, "-")) { resolve(s, part); return; }
     const char *equals = memchr(word, '=', length);
     size_t stem = equals && equals > word ? (size_t)(equals - word) : length;
     int option = (word[0] == '-' || (word[0] == '+' && s->plus)) && length > 1;
@@ -1495,6 +1512,26 @@ static void interpret(const mw_structure *s, const char *word, mw_word *out) {
         if (tried.attach != MW_ATTACH_DIRECT && !(n == 2 && takes_rest(&tried))) continue;
         tried.has_value = 1; tried.value_offset = n;
         *part = tried; return;
+    }
+    /* Without styles -GN is indexed as it is printed. A word that starts the
+     * same way stands for it when no other name does: the capitals are a
+     * placeholder for what the word carries. */
+    if (!s->styled && word[0] == '-' && length > 2) {
+        size_t position = lower_bound(s, word, 2), steps = 0;
+        for (; position < s->sorted && steps < 64; position++, steps++) {
+            const name_record *n = &s->names[s->order[position]];
+            const char *held = s->text + n->text;
+            size_t tail = strlen(held);
+            if (strncmp(held, word, 2)) break;
+            if (tail < 3 || n->level != MW_FOUND_DEFINED || n->kind != MW_ARGUMENT_NONE) continue;
+            size_t k = 2;
+            while (k < tail && held[k] >= 'A' && held[k] <= 'Z') k++;
+            if (k < tail) continue;
+            name_part(part, held, tail);
+            resolve(s, part);
+            part->argument = MW_ARGUMENT_REQUIRED; part->attach = MW_ATTACH_DIRECT; part->has_value = 1; part->value_offset = 2;
+            return;
+        }
     }
     /* -xzf: one-letter options, until one takes the rest as its argument. */
     mw_word cluster; size_t known = 0, letters = 0;

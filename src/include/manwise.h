@@ -213,7 +213,7 @@ void mw_call_result(mw_server *server, mw_call *call, cJSON *data);
 void mw_call_error(mw_server *server, mw_call *call, const char *code, const char *message);
 
 /* tools.c */
-extern const mw_tool mw_search_tool, mw_read_tool, mw_find_tool;
+extern const mw_tool mw_search_tool, mw_read_tool, mw_find_tool, mw_outline_tool, mw_lookup_tool;
 cJSON *mw_tools(void);
 const mw_tool *mw_tool_named(const char *name);
 void mw_schema_string(cJSON *properties, const char *key, const char *description, int max, const char *pattern);
@@ -227,7 +227,13 @@ int mw_arg_topic(mw_server *server, mw_call *call, const cJSON *arguments, char 
 int mw_arg_section(mw_server *server, mw_call *call, const cJSON *arguments, char section[17]);
 int mw_arg_size(mw_server *server, mw_call *call, const cJSON *arguments, const char *key, size_t fallback, size_t min, size_t max, size_t *out);
 int mw_arg_flag(mw_server *server, mw_call *call, const cJSON *arguments, const char *key, int *out);
+int mw_arg_strings(mw_server *server, mw_call *call, const cJSON *arguments, const char *key, size_t max, size_t bytes, const char **out, size_t *count);
 void mw_describe(cJSON *data, const mw_request *request, const mw_page *page, int cached);
+
+/* tool_outline.c: what the tools that use a page's structure share. */
+const mw_structure *mw_call_structure(mw_server *server, mw_call *call, mw_page *page);
+size_t mw_json_cost(const char *text, size_t length);
+int mw_page_text(mw_document *document, size_t first, size_t last, size_t strip, size_t lines, size_t *budget, mw_buffer *out, size_t *taken);
 
 /* protocol.c */
 void mw_result(mw_server *server, const cJSON *id, int modern, cJSON *result);

@@ -23,7 +23,7 @@ static const char help[] =
     "--manpath DIR  Search only these installed manual directories; repeat to add.\n"
     "--timeout-ms N Set the whole lookup deadline (100-10000; default 5000).\n"
     "Manuals are streamed to temporary storage without a whole-page byte limit.\n\n"
-    "Tools: search_manuals, read_manual, find_in_manual.\n"
+    "Tools: search_manuals, read_manual, find_in_manual, outline_manual, lookup_options.\n"
     "Requires macOS or Linux with /usr/bin/man. No documented command is executed.\n";
 
 static char *executable_path(const char *arg) {
