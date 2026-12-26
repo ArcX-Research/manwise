@@ -96,6 +96,17 @@ static int lock_file(int fd, short type, double wait_ms) {
         nanosleep(&(struct timespec){0, 100000}, NULL);
     }
 }
+/* An interrupted unlock is tried again: a lock that stayed would shut every other server out. */
+static void unlock_file(int fd) {
+    struct flock whole = {0};
+    whole.l_type = F_UNLCK; whole.l_whence = SEEK_SET;
+    while (fcntl(fd, F_SETLK, &whole) && errno == EINTR) {}
+}
+/* Not blocking is for the open alone, where a FIFO would wait for its other end. */
+static void wait_for_file(int fd) {
+    int flags = fcntl(fd, F_GETFL);
+    if (flags >= 0) fcntl(fd, F_SETFL, flags & ~O_NONBLOCK);
+}
 mw_audit *mw_audit_open(const char *path, const char **reason) {
     struct stat st;
     struct sigaction action;
@@ -117,6 +128,7 @@ mw_audit *mw_audit_open(const char *path, const char **reason) {
         *reason = fd < 0 ? "it cannot be opened" : "it is not a regular file";
         return NULL;
     }
+    wait_for_file(fd);
     /* Reaching a file size limit must fail the write, not end the server. A handler,
      * unlike SIG_IGN, is not passed on to the viewers this server starts. */
     if (!sigaction(SIGXFSZ, NULL, &action) && action.sa_handler == SIG_DFL) {
@@ -204,7 +216,7 @@ const char *mw_audit_append(mw_audit *a, const cJSON *record) {
         problem = locked ? "the file cannot be locked" : "another process kept the file locked";
     else {
         problem = append_locked(a, text + 1); /* Its members follow seq, time and prev in the same object. */
-        lock_file(a->fd, F_UNLCK, 0);
+        unlock_file(a->fd);
     }
     free(text);
     return problem;
@@ -382,6 +394,7 @@ int mw_audit_check(const char *path, mw_audit_report *report) {
         if (fd >= 0) close(fd);
         return 2;
     }
+    wait_for_file(fd);
     for (off_t left = st.st_size; left > 0 && !report->reason;) {
         ssize_t n = read(fd, chunk, left > (off_t)sizeof(chunk) ? sizeof(chunk) : (size_t)left);
         if (n < 0 && errno == EINTR) continue;

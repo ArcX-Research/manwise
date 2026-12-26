@@ -732,15 +732,29 @@ static void answer(const cJSON *ids, int index, const char *result, int announce
     if (announce) mw_audit_begin(&server, id, "read_manual", NULL);
     mw_tool_result(&server, id, 0, json(result), 0);
 }
-/* The log is open once in this process, on a descriptor that a program it starts does not get. */
+/* The log is open once in this process, to append and to wait for the file, on a descriptor
+ * that a program it starts does not get. */
 static int held_privately(void) {
     struct stat named, held; int found = 0, private = 1;
     if (stat(path, &named)) return 0;
     for (int fd = 0; fd < 256; fd++) {
         if (fstat(fd, &held) || held.st_dev != named.st_dev || held.st_ino != named.st_ino) continue;
-        found++; private = private && fd > 2 && (fcntl(fd, F_GETFD) & FD_CLOEXEC);
+        found++; private = private && fd > 2 && (fcntl(fd, F_GETFD) & FD_CLOEXEC) && (fcntl(fd, F_GETFL) & (O_APPEND | O_NONBLOCK)) == O_APPEND;
     }
     return found == 1 && private;
+}
+/* Whether another process finds the log locked. */
+static int seen_locked(void) {
+    int status = -1;
+    pid_t observer = fork(); assert(observer >= 0);
+    if (!observer) {
+        struct flock whole = {0};
+        whole.l_type = F_WRLCK; whole.l_whence = SEEK_SET;
+        int fd = open(path, O_RDWR);
+        _exit(fd >= 0 && !fcntl(fd, F_GETLK, &whole) ? whole.l_type != F_UNLCK : 2);
+    }
+    assert(waitpid(observer, &status, 0) == observer && WIFEXITED(status) && WEXITSTATUS(status) < 2);
+    return WEXITSTATUS(status);
 }
 static void failures(void) {
     mw_audit_report report;
@@ -749,7 +763,7 @@ static void failures(void) {
     int status = -1, ready[2];
     unlink(path);
     mw_audit *a = open_log(); append_notes(a, 2);
-    assert(held_privately());
+    assert(held_privately() && !seen_locked()); /* Between appends a server holds no lock. */
     char *data = get_file(&size);
 
     /* Another process holds the lock: the append gives up after a bounded wait and writes nothing. */
@@ -764,6 +778,7 @@ static void failures(void) {
         for (;;) pause();
     }
     char byte; assert(!close(ready[1]) && read(ready[0], &byte, 1) == 1 && !close(ready[0]));
+    assert(seen_locked());
     double before = mw_now();
     problem = try_note(a);
     double waited = mw_now() - before;
