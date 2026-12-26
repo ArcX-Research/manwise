@@ -451,14 +451,22 @@ static void chain(void) {
         if (workers[w]) continue;
         const char *reason = NULL;
         mw_audit *a = mw_audit_open(path, &reason);
-        for (int i = 0; a && i < EACH; i++) {
+        if (!a) {
+            fprintf(stderr, "audit worker %d could not open the log: %s\n", w, reason);
+            _exit(2);
+        }
+        for (int i = 0; i < EACH; i++) {
             cJSON *r = cJSON_CreateObject();
             mw_str(r, "event", "work"); mw_num(r, "worker", w); mw_num(r, "n", i);
-            if (mw_audit_append(a, r)) _exit(1);
+            reason = mw_audit_append(a, r);
+            if (reason) {
+                fprintf(stderr, "audit worker %d could not append record %d: %s\n", w, i, reason);
+                _exit(1);
+            }
             cJSON_Delete(r);
             nanosleep(&(struct timespec){0, 500000}, NULL); /* A server does other work between calls. */
         }
-        _exit(a ? 0 : 2);
+        _exit(0);
     }
     for (int w = 0; w < WORKERS; w++) {
         int status = -1;
