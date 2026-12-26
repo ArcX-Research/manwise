@@ -221,7 +221,7 @@ static void fetch_advance(mw_server *s, mw_fetch *f) {
     int exitcode = WIFEXITED(p->status) ? WEXITSTATUS(p->status) : -1;
     const char *out = p->out.data ? p->out.data : "", *err = p->err.data ? p->err.data : "";
     /* A loader is this program: what it wrote there is this program's own complaint. */
-    if (f->phase == 3 && p->err.size) fwrite(p->err.data, 1, p->err.size, stderr);
+    if (f->phase == 3 && p->err.data && p->err.size) fwrite(p->err.data, 1, p->err.size, stderr);
     if (p->error) { supply.code = p->error; supply.message = failure_message(p->error); }
     else if (exitcode != 0) {
         int missing = !*out && (strstr(err, "No manual entry") || strstr(err, "No entry for"));

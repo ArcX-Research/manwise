@@ -683,6 +683,8 @@ static void report(void) {
     assert(!reported("{\"usable\":\"01\",\"chosen\":1," GOOD "}", two, message));
     assert(!reported("{\"usable\":\"11\",\"chosen\":0,\"real\":\"/m/man1/a.1\",\"sha256\":\"" SUM "\",\"bytes\":8388608,\"modified\":-5,\"trust\":2,"
         "\"includes\":[{\"source\":\"/m/man7/c.7\",\"sha256\":\"" SUM "\"}]}", two, message));
+    assert(reported("{\"usable\":\"\",\"chosen\":0," GOOD "}", "", message));
+    assert(reported("{\"usable\":\"1\",\"chosen\":0," GOOD "}", "/m/man1/a$.1", message));
     /* The loader read files this process does not trust: anything unexpected in its report is refused. */
     const char *bad[] = {"", "x", "[]", "{}", "{\"usable\":\"11\"}", "{\"usable\":\"1\",\"chosen\":0," GOOD "}",
         "{\"usable\":\"12\",\"chosen\":0," GOOD "}", "{\"usable\":11,\"chosen\":0," GOOD "}", "{\"usable\":\"01\",\"chosen\":0," GOOD "}",
