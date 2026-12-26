@@ -1727,8 +1727,11 @@ static int search(const mw_structure *s, mw_document *d, mw_word *words, size_t 
                 mw_word_part *part = &words[w].parts[p];
                 if (!unresolved(part)) continue;
                 size_t length = strlen(part->name);
-                for (size_t at = 0; (at = mention(joined, joined_length, part->name, length, at)) < joined_length; at++)
-                    if (at < carried_length && at + length > carried_length) { mentioned(s, part, carried_line); break; }
+                for (size_t at = 0; at < joined_length; at++) {
+                    at = mention(joined, joined_length, part->name, length, at);
+                    if (at >= carried_length) break;
+                    if (at + length > carried_length) { mentioned(s, part, carried_line); break; }
+                }
                 if (mention(text, end, part->name, length, start) < end) mentioned(s, part, number);
             }
         }

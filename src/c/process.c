@@ -10,6 +10,51 @@
 #include <unistd.h>
 
 static void close_fd(int *fd) { if (*fd >= 0) { close(*fd); *fd = -1; } }
+/* Closes every descriptor above the standard three but KEEP, in a child that
+ * runs this program's own code and so cannot leave that to close-on-exec.
+ * Returns 0 when the open descriptors cannot be listed. */
+int mw_descriptors_close(int keep) {
+    /* Closing changes the list while it is read, so read it until a pass finds nothing left. */
+    for (unsigned pass = 0; pass < 64; pass++) {
+        DIR *directory = opendir("/dev/fd");
+        if (!directory) directory = opendir("/proc/self/fd");
+        if (!directory) return 0;
+        int closed = 0, ok = 1;
+        struct dirent *entry;
+        for (;;) {
+            errno = 0;
+            entry = readdir(directory);
+            if (!entry) { if (errno) ok = 0; break; }
+            char *end = NULL;
+            long fd = strtol(entry->d_name, &end, 10);
+            if (!*entry->d_name || *end || fd < 3 || fd > 2147483647 || fd == keep || fd == dirfd(directory)) continue;
+            if (!close((int)fd)) closed = 1;
+        }
+        closedir(directory);
+        if (!ok) return 0;
+        if (!closed) return 1;
+    }
+    return 0;
+}
+/* Enters a directory that holds nothing and that nothing can be put into: one
+ * made here and removed again once this process stands in it. A page can ask
+ * its formatter for other files by relative name; from here it finds none. */
+static int vacant_directory(void) {
+    const char *base = getenv("TMPDIR");
+    char path[MW_PATH + 32];
+    if (!base || *base != '/' || strlen(base) > MW_PATH) base = "/tmp";
+    snprintf(path, sizeof(path), "%s/manwise.XXXXXX", base);
+    if (!mkdtemp(path)) return 0;
+    int fd = open(path, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
+    int entered = fd >= 0 && !fchdir(fd), removed = !rmdir(path);
+    /* A removed directory lists nothing, not even itself. Checking that ties
+     * the directory entered to the one removed, whatever the name led to. */
+    DIR *listing = fd >= 0 ? fdopendir(fd) : NULL;
+    int vacant = listing && !readdir(listing);
+    if (listing) closedir(listing);
+    else if (fd >= 0) close(fd);
+    return entered && removed && vacant;
+}
 static int protect_descriptors(void) {
     /* Enumerate actual descriptors in the single-threaded parent. CLOEXEC avoids
      * an OPEN_MAX-sized close loop (often a million syscalls per launch). */
@@ -33,7 +78,7 @@ static int protect_descriptors(void) {
 }
 /* Runs argv[0] in its own process group, in the given directory, with a fixed
  * environment and only the standard descriptors. */
-int mw_spawn(mw_process *p, char *const *argv, const char *directory, double deadline) {
+int mw_spawn(mw_process *p, char *const *argv, const char *directory, double deadline, const mw_child *child) {
     int out[2], err[2];
     memset(p, 0, sizeof(*p)); p->out_fd = -1; p->err_fd = -1;
     p->out.limit = MW_SOURCE; p->err.limit = 16384;
@@ -50,6 +95,8 @@ int mw_spawn(mw_process *p, char *const *argv, const char *directory, double dea
         int nullfd = open("/dev/null", O_RDONLY);
         if (nullfd < 0 || dup2(nullfd, 0) < 0 || dup2(out[1], 1) < 0 || dup2(err[1], 2) < 0) _exit(126);
         if (nullfd > 2) close(nullfd);
+        /* A formatter reads the manual's text as standard input, and stands where no file is. */
+        if (child->role == MW_ROLE_FORMATTER && (dup2(child->text, 0) < 0 || !vacant_directory())) _exit(126);
         struct rlimit core = {0, 0}, cpu = {5, 5};
         if (setrlimit(RLIMIT_CORE, &core) || setrlimit(RLIMIT_CPU, &cpu)) _exit(126);
         char *const env[] = {
@@ -63,6 +110,15 @@ int mw_spawn(mw_process *p, char *const *argv, const char *directory, double dea
              * keep options and phrases findable. */
             "MANOPT=--no-hyphenation --no-justification", NULL
         };
+        if (child->role == MW_ROLE_LOADER) {
+            /* A loader has no program of its own: it runs child->work in this
+             * one. The server's other descriptors are its client, its cached
+             * pages and other lookups: a process that reads files it does not
+             * trust keeps none of them, and does not start without knowing so. */
+            mw_forked();
+            if (!mw_descriptors_close(child->text)) _exit(126);
+            _exit(child->work(child->state));
+        }
         execve(argv[0], argv, env);
         _exit(127);
     }

@@ -167,7 +167,7 @@ separators (such as `Module::Name`), or the `[` command. Subsections such as
 `1ssl` and `3p` are checked against the installed source; another section is
 not silently substituted.
 
-There is no whole-manual byte limit. Large references such as `ffmpeg-all`
+There is no byte limit on a formatted manual. Large references such as `ffmpeg-all`
 are formatted into anonymous temporary files, with a disk-based line index.
 The complete manual stays available without loading it all into memory.
 Follow `next_start_line` to read it in full; individual replies remain bounded
@@ -181,6 +181,59 @@ partial manuals are never cached as complete pages.
 
 Manwise relies on your computer's tools for reading manuals. Use tools and
 manual files you trust.
+
+## Where did the text come from?
+
+Every result names the file that was read, so that you or your AI agent can
+check it:
+
+```sh
+./build/manwise call read_manual '{"topic": "ls", "limit": 1}'
+```
+
+On macOS the result includes:
+
+```json
+"source": "/usr/share/man/man1/ls.1",
+"source_sha256": "831758775fe2fdaa3d5acf913dfd5024a608fd3538281e0d1cab857ce66faa95",
+"source_trust": "system"
+```
+
+The digest is of the file as it is stored; compare it with
+`shasum -a 256 /usr/share/man/man1/ls.1` (yours may differ from the one
+above). A result also has `source_real` when links led to a file of another
+name, and `source_includes` for each file the manual pulls in, with its
+digest. The text you get is the text of exactly those files.
+
+`source_trust` says who could have changed any of them, or a folder or link on
+the way to them:
+
+- `system`: only the administrator (root).
+- `user`: also you, or a group that may write there.
+- `shared`: another user of the computer, or anyone.
+
+To refuse manuals that other users could have changed, add
+`--source-trust user` (or `system`) where you added `--manpath`:
+
+```sh
+./build/manwise call read_manual '{"topic": "ls", "limit": 1}' --source-trust user
+```
+
+A manual that does not qualify is answered with `untrusted_source` and no text.
+
+Manwise also refuses, with `unsafe_source`, a file or an included file that
+is not a regular file, has a misleading name, or lies outside the
+`man1`, `man3`, ... folders without being a manual that only you or root
+could have put there. A manual file larger than 8 MiB, or 32 MiB with what it
+includes, is answered with `source_too_large`. When your AI agent reports one
+of these, look at the file it names before you rely on that manual.
+
+The label covers the files Manwise read and the paths it was given. Your
+computer's `man` chooses the file for a name, and may follow a link or a
+one-line page that points to another page without saying so. Permissions set
+through access control lists are not taken into account. On Linux, a manual
+written to deceive can still make the formatter read one more file by its full
+path, in ways Manwise does not look for; that file is not listed.
 
 ## Tests
 

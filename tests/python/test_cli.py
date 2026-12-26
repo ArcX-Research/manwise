@@ -36,7 +36,7 @@ class CallTests(unittest.TestCase):
 
     def test_options_apply(self):
         with tempfile.TemporaryDirectory() as d:
-            slow = call("read_manual", '{"topic": "hang"}', "--timeout-ms", "300", "--manpath", d)
+            slow = call("read_manual", '{"topic": "hang"}', "--timeout-ms", "1000", "--manpath", d)
             self.assertEqual((slow.returncode, json.loads(slow.stdout)["code"]), (1, "timeout"))
             assert_stopped(self, wait_pids(d))
 

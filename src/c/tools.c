@@ -32,7 +32,7 @@ void mw_schema_topic(cJSON *props, cJSON *required) {
     mw_push(required, cJSON_CreateString("topic"));
 }
 void mw_schema_section(cJSON *props) {
-    mw_schema_string(props, "section", "Optional manual section, e.g. 1, 3, 3ssl or n.", 16, "^[1-9nl][A-Za-z0-9]*$");
+    mw_schema_string(props, "section", "Optional manual section, e.g. 1, 3, 3ssl or n.", 16, "^([0-9nl][A-Za-z0-9]*|[po]|tcl)$");
 }
 cJSON *mw_tools(void) {
     cJSON *result = cJSON_CreateObject(), *tools = cJSON_CreateArray(); mw_add(result, "tools", tools);
@@ -141,8 +141,19 @@ void mw_describe(cJSON *data, const mw_request *r, const mw_page *page, int cach
     if (*r->query) mw_str(data, "query", r->query);
     if (!page) return;
     mw_str(data, "source", page->source.path);
-    if (*page->source.sha256) mw_str(data, "source_sha256", page->source.sha256);
+    /* Where links led, when that is another path than the viewer named. */
+    if (strcmp(page->source.real, page->source.path)) mw_str(data, "source_real", page->source.real);
+    mw_str(data, "source_sha256", page->source.sha256);
     mw_str(data, "source_trust", mw_trust_name(page->source.trust));
+    if (page->source.include_count) {
+        cJSON *includes = cJSON_CreateArray();
+        for (size_t i = 0; i < page->source.include_count; i++) {
+            cJSON *one = cJSON_CreateObject();
+            mw_str(one, "source", page->source.includes[i].path); mw_str(one, "sha256", page->source.includes[i].sha256);
+            mw_push(includes, one);
+        }
+        mw_add(data, "source_includes", includes);
+    }
     /* Other installed sections with the same name, e.g. printf(3) beside printf(1). */
     cJSON *others = cJSON_CreateArray();
     for (const char *p = page->sources ? page->sources : ""; *p && cJSON_GetArraySize(others) < 16;) {
