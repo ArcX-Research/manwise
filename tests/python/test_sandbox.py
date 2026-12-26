@@ -111,12 +111,19 @@ class DoctorTests(unittest.TestCase):
         self.assertEqual((quiet.returncode, quiet.stderr), (0, ""))
 
     def test_auto_says_once_when_manuals_are_formatted_below_full(self):
-        level = doctor()["sandbox"]["formatter"]["level"]
+        sandbox = doctor()["sandbox"]
+        level, notice = sandbox["formatter"]["level"], sandbox.get("notice")
         done = subprocess.run([str(BUILD / "manwise"), "call", "read_manual", '{"topic": "man", "section": "1", "limit": 1}'],
                               capture_output=True, text=True, timeout=30)
         self.assertEqual(done.returncode, 0, done.stderr)
         self.assertEqual(served(done.stderr)[0], level)
-        self.assertEqual(done.stderr.count("manwise: sandbox:"), 0 if level == "full" else 1, done.stderr)
+        # Also said: a level full that this host cannot make as strong as its name says.
+        self.assertEqual(done.stderr.count("manwise: sandbox:"), 1 if notice else 0, done.stderr)
+        if notice:
+            self.assertIn(f"manwise: sandbox: {notice}\n", done.stderr)
+        if level != "full":
+            self.assertIn(f"manuals are formatted at level {level}, not full: ", notice or "")
+        self.assertNotIn("notice", doctor("--sandbox", "off")["sandbox"])
 
     def test_require_starts_only_with_the_strongest_confinement(self):
         for binary in ("manwise", "test-server"):

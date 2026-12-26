@@ -257,15 +257,12 @@ static int confine(int level, int further, const mw_child *child) {
 }
 static const char *mechanism(void) { return NULL; }
 static void gaps(cJSON *list) { mw_push(list, cJSON_CreateString("learning that a file exists, and its size and dates")); }
-/* What --sandbox require needs beyond the levels. */
-static const char *shortfall(void) {
+/* What --sandbox require needs of a role beyond its level. */
+static const char *shortfall(int role) {
     static char why[TEXT + 96];
-    for (int role = MW_ROLES - 1; role >= 0; role--)
-        if (!box.further[role]) {
-            snprintf(why, sizeof(why), "system services, signals and other processes' environment could not also be denied (%s)", box.without[role]);
-            return why;
-        }
-    return NULL;
+    if (box.further[role]) return NULL;
+    snprintf(why, sizeof(why), "system services, signals and other processes' environment could not also be denied (%s)", box.without[role]);
+    return why;
 }
 static const char *const *further_denials(int role) { return role == MW_ROLE_FORMATTER ? further_alone : further_together; }
 
@@ -515,9 +512,11 @@ static void gaps(cJSON *list) {
     if (!(r.fs & FS_IOCTL_DEV)) mw_push(list, cJSON_CreateString("ioctl on devices"));
     mw_push(list, cJSON_CreateString("changing file modes, owners and times"));
 }
-/* What --sandbox require needs beyond the levels: that they mean what they
- * say about truncation and TCP, which older kernels and headers cannot do. */
-static const char *shortfall(void) {
+/* What --sandbox require needs of a role beyond its level: that the level
+ * means what it says about truncation and TCP, which older kernels and
+ * headers cannot do. */
+static const char *shortfall(int role) {
+    (void)role;
 #if defined(LANDLOCK_ACCESS_FS_TRUNCATE) && defined(LANDLOCK_ACCESS_NET_BIND_TCP)
     rules r = handled(box.abi, MW_SANDBOX_WRITES);
     if (!(r.fs & FS_TRUNCATE) || !r.net) return "this kernel's Landlock is older than ABI 4 (Linux 6.7), so it cannot deny file truncation and TCP";
@@ -545,7 +544,7 @@ static const char *mechanism(void) {
 #endif
 }
 static void gaps(cJSON *list) { (void)list; }
-static const char *shortfall(void) { return NULL; }
+static const char *shortfall(int role) { (void)role; return NULL; }
 static const char *const *further_denials(int role) { (void)role; return NULL; }
 #endif
 
@@ -828,16 +827,31 @@ static const char *unmet(void) {
                 level_name(strongest[role]), box.reason[role]);
             return why;
         }
-    return shortfall();
+    for (int role = MW_ROLES - 1; role >= 0; role--) {
+        const char *weaker = shortfall(role);
+        if (weaker) return weaker;
+    }
+    return NULL;
+}
+/* What --sandbox auto says once at startup: that manuals are formatted below
+ * level full, or at a level full that this host cannot make as strong as its
+ * name says. NULL when there is neither to say. */
+static const char *notice(void) {
+    static char line[2 * TEXT + 96];
+    int level = box.level[MW_ROLE_FORMATTER];
+    const char *weaker = level == MW_SANDBOX_FULL ? shortfall(MW_ROLE_FORMATTER) : NULL;
+    if (box.mode != MW_SANDBOX_AUTO || (level == MW_SANDBOX_FULL && !weaker)) return NULL;
+    if (weaker) snprintf(line, sizeof(line), "manuals are formatted at level full, but %s", weaker);
+    else snprintf(line, sizeof(line), "manuals are formatted at level %s, not full: %s", level_name(level), box.reason[MW_ROLE_FORMATTER]);
+    return line;
 }
 int mw_sandbox_accept(void) {
-    const char *why = unmet();
+    const char *why = unmet(), *line = notice();
     if (box.mode == MW_SANDBOX_REQUIRE && why) {
         fprintf(stderr, "manwise: not started, because --sandbox require is not met: %s. `manwise doctor` describes the sandbox on this host.\n", why);
         return 0;
     }
-    if (box.mode == MW_SANDBOX_AUTO && box.level[MW_ROLE_FORMATTER] != MW_SANDBOX_FULL)
-        fprintf(stderr, "manwise: sandbox: manuals are formatted at level %s, not full: %s\n", level_name(box.level[MW_ROLE_FORMATTER]), box.reason[MW_ROLE_FORMATTER]);
+    if (line) fprintf(stderr, "manwise: sandbox: %s\n", line);
     return 1;
 }
 cJSON *mw_sandbox_describe(void) {
@@ -863,6 +877,7 @@ cJSON *mw_sandbox_describe(void) {
     }
     if (used) gaps(open);
     if (cJSON_GetArraySize(open)) mw_add(r, "not_denied", open); else cJSON_Delete(open);
+    if (notice()) mw_str(r, "notice", notice());
     mw_add(r, "require_met", cJSON_CreateBool(!why));
     if (why) mw_str(r, "require_unmet", why);
     return r;
