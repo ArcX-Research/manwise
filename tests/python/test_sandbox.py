@@ -196,6 +196,30 @@ class IncludeTests(Manuals):
         self.assertNotIn(OUTSIDE, json.dumps(result))
 
 
+class LinkedManualTests(Manuals):
+    """Where manuals are links to files kept elsewhere, finding them takes reading those files."""
+
+    def test_resolver_reads_are_limited_only_where_no_manual_links_elsewhere(self):
+        (self.root / "man1/plain.1").write_text(page("plain", INSIDE))
+        (self.root / "man1/alias.1").symlink_to("plain.1")
+        before = doctor("--manpath", str(self.root))["sandbox"]
+        if before["resolver"]["level"] != "full":
+            self.skipTest("not checked: only a viewer that finds manuals at level full is limited in what it reads, and here it "
+                          f"runs at level {before['resolver']['level']} ({before['resolver']['reason']})")
+        # As Nix, Homebrew and stow install a manual: a link to a manual directory that is kept elsewhere.
+        store = self.base / "store/share/man/man1"
+        store.mkdir(parents=True)
+        (store / "kept.1").write_text(page("kept", INSIDE))
+        (self.root / "man1/kept.1").symlink_to(store / "kept.1")
+        after = doctor("--manpath", str(self.root))["sandbox"]
+        self.assertEqual((after["resolver"]["level"], after["formatter"]["level"]), ("writes", "full"), after)
+        self.assertIn("man1/kept.1", after["resolver"]["reason"])
+        self.assertFalse(after["require_met"])
+        result, level = read(self.root, topic="kept")
+        self.assertIn(INSIDE, result["structuredContent"]["text"])
+        self.assertEqual(level[0], "full")
+
+
 class ReachTests(Manuals):
     """The scripted formatter reports what it may still do; doctor says what it must not."""
 

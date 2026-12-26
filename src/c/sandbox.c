@@ -3,6 +3,7 @@
 #define _GNU_SOURCE
 #endif
 #include "sandbox.h"
+#include <dirent.h>
 #include <errno.h>
 #include <fcntl.h>
 #include <ftw.h>
@@ -47,7 +48,11 @@
  * writing to /dev/null. Truncation is denied from ABI 3, TCP from ABI 4,
  * ioctl on devices from ABI 5, signals and abstract sockets that leave the
  * sandbox from ABI 6, and later rights where the build's headers name them.
- * Landlock cannot deny changes to file modes, owners or times.
+ * Landlock cannot deny changes to file modes, owners or times. At full, both
+ * the viewer that finds manuals and the one that formats them read only the
+ * system's own trees and the manual directories; where a manual directory
+ * holds links to pages kept elsewhere, the one that finds them runs at
+ * writes instead, because it must read wherever such a link leads.
  *
  * Before the first viewer runs, each level is tried, strongest first, on a
  * page the server writes for the purpose. A level counts when it could be
@@ -334,6 +339,61 @@ static const char *const system_files[] = {
 /* Started by root, man-db becomes the user that owns its cache, and looks that user up. */
 static const char *const root_files[] = {"/etc/nsswitch.conf", "/etc/passwd", NULL};
 
+/* A manual directory can hold links to pages that are kept elsewhere, as Nix,
+ * Homebrew and stow install them. A resolver whose reads are limited cannot
+ * read where such a link leads, and reports that manual as not installed. So
+ * the links are looked at before the resolver's reads are limited: 1, and one
+ * of them in EXAMPLE, when a link in DIRECTORIES leads outside them and the
+ * system's trees; 0 when none does; -1 when there is more to look at than
+ * LINK_ENTRIES or than LINK_MS allows. */
+#define LINK_ENTRIES 400000U /* A full distribution installs some 100000 manual files. */
+#define LINK_MS 1000.0
+#define LINK_TREES 96U
+static int links_leave(const char *directories, char *example, size_t size) {
+    char *trees[LINK_TREES], path[MW_PATH + 1], link[2 * MW_PATH + 2], target[MW_PATH + 1];
+    size_t count = 0, manuals, seen = 0;
+    double until = mw_now() + LINK_MS;
+    int leaves = 0;
+    for (size_t i = 0; system_trees[i]; i++) if ((trees[count] = realpath(system_trees[i], NULL))) count++;
+    manuals = count;
+    for (const char *p = directories ? directories : ""; *p && count < LINK_TREES; p += *p == ':') {
+        size_t n = strcspn(p, ":");
+        if (n > 1 && n <= MW_PATH && *p == '/') {
+            memcpy(path, p, n); path[n] = '\0';
+            if ((trees[count] = realpath(path, NULL))) count++;
+        }
+        p += n;
+    }
+    for (size_t t = manuals; t < count && !leaves; t++) {
+        DIR *top = opendir(trees[t]);
+        struct dirent *section, *page;
+        while (top && !leaves && (section = readdir(top))) {
+            int n = snprintf(path, sizeof(path), "%s/%s", trees[t], section->d_name);
+            if (strncmp(section->d_name, "man", 3) || n < 0 || (size_t)n >= sizeof(path)) continue;
+            DIR *pages = opendir(path);
+            while (pages && !leaves && (page = readdir(pages))) {
+                if (++seen > LINK_ENTRIES || (!(seen & 1023U) && mw_now() > until)) { leaves = -1; break; }
+                if (page->d_type != DT_LNK && page->d_type != DT_UNKNOWN) continue;
+                ssize_t length = readlinkat(dirfd(pages), page->d_name, target, sizeof(target) - 1);
+                if (length <= 0) continue; /* Not a link. */
+                target[length] = '\0';
+                if (!strchr(target, '/')) continue; /* Another name for a page in the same directory. */
+                n = snprintf(link, sizeof(link), "%s/%s", path, page->d_name);
+                char *real = n < 0 || (size_t)n >= sizeof(link) ? NULL : realpath(link, NULL);
+                if (!real) continue; /* It leads nowhere. */
+                int inside = 0;
+                for (size_t i = 0; i < count && !inside; i++) inside = beneath(trees[i], real);
+                if (!inside) { leaves = 1; first_line(link, example, size); }
+                free(real);
+            }
+            if (pages) closedir(pages);
+        }
+        if (top) closedir(top);
+    }
+    for (size_t i = 0; i < count; i++) free(trees[i]);
+    return leaves;
+}
+
 typedef struct { uint64_t fs, net, scoped; } rules;
 /* The documented best-effort pattern: handle what this kernel's ABI knows. */
 static rules handled(int abi, int level) {
@@ -414,6 +474,12 @@ static int confine(int level, int further, const mw_child *child) {
     attr.scoped = r.scoped;
 #endif
     if (child->role != MW_ROLE_RESOLVER && child->role != MW_ROLE_FORMATTER) return refuse("no sandbox is defined for this role", NULL);
+    /* Building the rules takes two descriptors at a time, and a server near
+     * its limit has none to spare. Those above the standard three are all
+     * close-on-exec, of no use to the viewer, so they go now. */
+#ifdef __NR_close_range
+    syscall(__NR_close_range, 3U, ~0U, 0U);
+#endif
     /* The kernel asks for this first: a set-user-ID viewer must not gain
      * privileges inside a sandbox that this process chose. No seccomp filter
      * is installed: man-db turns off its own, finer filters for the programs
@@ -693,6 +759,20 @@ static void choose(mw_server *s, int role, int best, const mw_source *page, cons
         }
     box.level[role] = MW_SANDBOX_NONE; box.further[role] = 0;
 }
+#ifdef MW_LANDLOCK
+/* Where manuals are links to files kept elsewhere, the resolver reads files
+ * anywhere, as it does on macOS; the formatter is still given only the
+ * directory of the one file it formats. */
+static void follow_links(mw_server *s, const mw_source *page, const char *canary, double until) {
+    char link[120];
+    int leave = links_leave(s->manpath ? s->manpath : box.manual, link, sizeof(link));
+    if (!leave) return;
+    choose(s, MW_ROLE_RESOLVER, MW_SANDBOX_WRITES, page, canary, until);
+    if (box.level[MW_ROLE_RESOLVER] != MW_SANDBOX_WRITES) return; /* choose() has said why. */
+    if (leave > 0) explain(box.reason[MW_ROLE_RESOLVER], "manuals such as ", link, "are links to files outside the manual directories, so finding them takes reading files anywhere");
+    else explain(box.reason[MW_ROLE_RESOLVER], "", "", "the manual directories hold too many files to check for links that lead outside them");
+}
+#endif
 void mw_sandbox_select(mw_server *s, int mode) {
     const char *temporary = getenv("TMPDIR"), *missing = NULL;
     char canary[MW_PATH + 1];
@@ -726,6 +806,7 @@ void mw_sandbox_select(mw_server *s, int mode) {
             char why[TEXT], said[TEXT];
             if (!manual_path(until, why, said)) { best = MW_SANDBOX_WRITES; explain(box.reason[MW_ROLE_FORMATTER], "", "", why); }
         }
+        if (box.level[MW_ROLE_RESOLVER] == MW_SANDBOX_FULL) follow_links(s, &page, canary, until);
 #endif
         choose(s, MW_ROLE_FORMATTER, best < strongest[MW_ROLE_FORMATTER] ? best : strongest[MW_ROLE_FORMATTER], &page, canary, until);
     }
