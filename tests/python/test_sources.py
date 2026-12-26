@@ -115,12 +115,17 @@ class SourceTests(unittest.TestCase):
 
     @unittest.skipIf(DARWIN, "man-db reports the target of a subsection alias")
     def test_subsection_alias_preserves_manual_root_order(self):
-        self.page("first/man7/types.7", ".TH TYPES 7\n.SH NAME\ntypes - alias target\n")
-        alias = self.page("first/man3/wise.3type", ".so man7/types.7\n")
-        direct = self.page("second/man3/wise.3type", ".TH WISE 3type\n.SH NAME\nwise - direct page\n")
         first, second = self.root / "first", self.root / "second"
-        for roots, entry, text in (((first, second), alias, "alias target"), ((second, first), direct, "direct page")):
-            result = read(roots, "--source-trust", "user", section="3type")
+        for topic, a, b in (("wise", first, second), ("other", second, first)):
+            target = self.page(a / "man7/types.7", ".TH TYPES 7\n.SH NAME\ntypes - alias target\n")
+            alias = self.page(a / f"man3/{topic}.3type", ".so man7/types.7\n")
+            direct = self.page(b / f"man3/{topic}.3type", ".TH DIRECT 3type\n.SH NAME\ndirect - direct page\n")
+            # man-db can reorder roots. Follow the viewer's actual first result.
+            paths = subprocess.check_output(
+                ["man", "-M", f"{first}:{second}", "-a", "-w", "-S", "3type", "--", topic], text=True
+            ).splitlines()
+            entry, text = (alias, "alias target") if paths[0] in (str(target), str(alias)) else (direct, "direct page")
+            result = read((first, second), "--source-trust", "user", topic=topic, section="3type")
             self.assertFalse(result["isError"], result)
             page = result["structuredContent"]
             self.assertEqual((page["section"], page["source"]), ("3type", str(entry)))

@@ -221,8 +221,8 @@ For [Gemini CLI](https://geminicli.com/docs/hooks/reference/), use
 `--client gemini` with `AfterTool` for `run_shell_command` and a nonempty
 `tool_response.error` string. For [Codex](https://developers.openai.com/codex/hooks/),
 use `--client codex` with `PostToolUse` for `Bash` only if the integration
-supplies a structured `tool_response` with `success: false` or a nonzero
-`exit_code`. Free-form output gives no feedback.
+supplies a structured `tool_response` with `success: false` or an integer
+`exit_code` from 1 through 255. Free-form output gives no feedback.
 
 Try these sample events on a host with the curl manual installed.
 Both should suggest `--max-time`. Changing the exit code to zero in the
