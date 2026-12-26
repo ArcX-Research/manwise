@@ -255,13 +255,13 @@ static int walk(const char *path, reached *r) {
 
 /* Why a manual was not loaded. The loader reports the number; the server
  * holds the words, so that no sentence comes from the process that read the
- * files. A text that starts with a verb follows the file it is about. */
+ * files. A text that starts in lower case follows the file it is about. */
 enum {
     LOAD_NONE, LOAD_SUBSECTION, LOAD_GONE, LOAD_NAME, LOAD_FILE, LOAD_OUTSIDE, LOAD_INCLUDE, LOAD_LARGE,
     LOAD_UNREADABLE, LOAD_PACKED, LOAD_PROGRAM, LOAD_STORAGE, LOAD_FAILURES
 };
 static const struct { const char *code, *text; } failures[LOAD_FAILURES] = {
-    [LOAD_NONE] = {"backend_error", "man -w did not return installed manual file paths. Install or restore the system manual tools."},
+    [LOAD_NONE] = {"backend_error", "None of the files that man -w named for this topic is a regular file."},
     [LOAD_SUBSECTION] = {"not_found", "No installed manual matched the requested subsection."},
     [LOAD_GONE] = {"not_found", "was not there when it was read."},
     [LOAD_NAME] = {"unsafe_source", "was not read: its path has control characters, characters a reader would not see as "

@@ -688,11 +688,14 @@ static void report(void) {
         reasons++;
         assert(strlen(message) > 20 && strlen(message) < 700 && message[strlen(message) - 1] == '.');
         if (!strcmp(code, "unsafe_source")) assert(strstr(message, "Tell the user; do not work around it."));
-        if (message[0] != 'N' && !strstr(message, "man -w") && !strstr(message, "The manual for this topic") && !strstr(message, "Temporary"))
-            assert(strstr(message, "The file this manual includes as man7/common.7 is compressed with xz and "));
+        /* A reason about one file names it; the others are whole sentences. */
+        int whole = !strncmp(message, "No", 2) || !strncmp(message, "The manual for this topic", 25) || !strncmp(message, "Temporary", 9);
+        assert(whole || !strncmp(message, "The file this manual includes as man7/common.7 is compressed with xz and ", 73));
     }
     assert(reasons >= 12);
     assert(!strcmp(reported("{\"usable\":\"11\",\"failure\":7}", two, message), "source_too_large"));
+    assert(!strcmp(reported("{\"usable\":\"00\",\"failure\":0}", two, message), "backend_error") &&
+        !strcmp(message, "None of the files that man -w named for this topic is a regular file."));
     assert(!strcmp(reported("{\"usable\":\"11\",\"failure\":2}", two, message), "not_found") && !strcmp(message, "The manual file for this topic was not there when it was read."));
     #undef GOOD
     #undef SUM
