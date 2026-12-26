@@ -6,6 +6,7 @@
 #include <errno.h>
 #include <fcntl.h>
 #include <limits.h>
+#include <poll.h>
 #include <stdlib.h>
 #include <string.h>
 #include <sys/stat.h>
@@ -732,6 +733,12 @@ static int only_text(void *state) {
     if (getpgrp() != getpid()) return 4;
     return mw_source_work(state);
 }
+/* A loader that does not finish: it has started a program of its own, as it does to decompress, and both wait. */
+static int stalled(void *state) {
+    (void)state;
+    if (fork() < 0) return 5;
+    for (;;) pause();
+}
 static void finish_process(mw_process *p) {
     for (int i = 0; i < 2000 && !mw_process_poll(p); i++) usleep(5000);
     assert(!p->pid && !p->error && WIFEXITED(p->status));
@@ -762,14 +769,22 @@ static void child(void) {
     finish_process(&p);
     assert(!WEXITSTATUS(p.status) && p.out.size == strlen(PAGE "COMMON\n") && !strcmp(p.out.data, PAGE "COMMON\n"));
     mw_process_free(&p);
-    /* A loader that is stopped takes its work with it. */
-    assert(mw_spawn(&p, NULL, "/", mw_now() - 1, &loader));
+    /* A loader still at work at the deadline is stopped, and what it started with it. Both hold
+     * one end of a pipe, so the other end reports the end of input only when neither is left. */
+    int held[2]; assert(!pipe(held));
+    mw_child slow = {MW_ROLE_LOADER, held[1], stalled, NULL};
+    assert(mw_spawn(&p, NULL, "/", mw_now() + 100, &slow));
+    close(held[1]);
     for (int i = 0; i < 2000 && !mw_process_poll(&p); i++) usleep(5000);
     assert(!p.pid && p.error && !strcmp(p.error, "timeout"));
+    struct pollfd left = {held[0], POLLIN, 0};
+    char byte;
+    assert(poll(&left, 1, 5000) == 1 && read(held[0], &byte, 1) == 0);
+    close(held[0]);
     mw_process_free(&p);
     fclose(other); fclose(text); close(spare[0]); close(spare[1]);
     finish();
-    puts("child process checks passed: a loader keeps no inherited descriptor, a formatter reads the text as standard input");
+    puts("child process checks passed: a loader keeps no inherited descriptor and is stopped at the deadline with what it started, a formatter reads the text as standard input");
 }
 
 /* What the loader tells the server, and how it runs as the server's child. */
