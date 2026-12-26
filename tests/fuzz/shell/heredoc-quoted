@@ -1,0 +1,3 @@
+a <<-'E' b <<<"here string"
+	body
+E
