@@ -1,13 +1,15 @@
 #!/usr/bin/env python3
 """Read every installed manual through Manwise and report what did not work.
 
-Each manual file found on the manual path is read once by topic and section.
+Each distinct topic and section pair on the manual path is requested once.
 With --compare, a second binary reads the same manuals and the text digests
 are compared, which shows whether a change altered what any manual says.
 """
 import argparse
 import collections
 import concurrent.futures
+import contextlib
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -16,20 +18,26 @@ import re
 import statistics
 import subprocess
 import sys
+import threading
 import time
 
 ROOT = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(ROOT / "tests/python"))
+from harness import Session  # noqa: E402
+
 ENVIRONMENT = {"PATH": "/usr/bin:/bin:/usr/sbin:/sbin", "LANG": "C", "LC_ALL": "C"}
-COMPRESSED = (".gz", ".bz2", ".xz", ".zst", ".lzma", ".Z")
-TOPIC = re.compile(r"^(\[|[A-Za-z0-9_][A-Za-z0-9_.+:-]{0,127})$")
-SECTION = re.compile(r"^[0-9a-z][0-9A-Za-z_+.-]{0,15}$")
+COMPRESSED = (".gz", ".bz2", ".xz", ".zst", ".lz", ".lzma", ".Z")
+TOPIC = re.compile(r"\[|[A-Za-z0-9_][A-Za-z0-9_.+:-]{0,127}")
+SECTION = re.compile(r"[0-9nl][0-9A-Za-z]{0,15}|[po]|tcl")
+DIRECTORY = re.compile(r"man(?:[0-9][0-9A-Za-z]{0,15}|[nlpo]|tcl)")
 
 
 def manual_path(given):
     if given:
         return given.split(":")
     # The directories the server's viewer searches, not this shell's.
-    found = subprocess.run(["manpath"], env=ENVIRONMENT, capture_output=True, text=True, stdin=subprocess.DEVNULL)
+    found = subprocess.run(["manpath"], env=ENVIRONMENT, capture_output=True, text=True,
+                           stdin=subprocess.DEVNULL, timeout=10, check=True)
     return [d for d in found.stdout.strip().split(":") if d]
 
 
@@ -41,7 +49,7 @@ def installed(directories):
         if not root.is_dir():
             continue
         for sub in sorted(root.glob("man*")):
-            if not sub.is_dir():
+            if not DIRECTORY.fullmatch(sub.name) or not sub.is_dir():
                 continue
             for entry in sorted(sub.iterdir()):
                 name = entry.name
@@ -50,25 +58,50 @@ def installed(directories):
                         name = name[: -len(suffix)]
                         break
                 topic, dot, section = name.rpartition(".")
-                if not dot or not section.startswith(sub.name[3:4]) or not entry.exists() or entry.is_dir():
+                if not dot or not section.startswith(sub.name[3:4]) or not entry.is_file():
                     continue
-                if not TOPIC.match(topic) or not SECTION.match(section):
+                if not TOPIC.fullmatch(topic) or not SECTION.fullmatch(section):
                     unaddressable.append(str(entry))
                     continue
                 pages.setdefault((topic, section), str(entry))
     return pages, unaddressable
 
 
-def read(binary, options, topic, section):
-    arguments = json.dumps({"topic": topic, "section": section, "limit": 1})
+def read(session, topic, section):
+    """Older servers only offer MCP and return text without a digest."""
     begun = time.monotonic()
-    try:
-        done = subprocess.run([binary, "call", "read_manual", arguments, *options], capture_output=True, text=True,
-                              stdin=subprocess.DEVNULL, timeout=60)
-        result = json.loads(done.stdout)
-    except (subprocess.TimeoutExpired, ValueError) as error:
-        result = {"status": "error", "code": "no_answer:" + type(error).__name__}
+    digest = hashlib.sha256()
+    start = 1
+    for _ in range(2048):
+        identity = session.start("read_manual", topic=topic, section=section, start_line=start, limit=200)
+        message = session.read(timeout=12)
+        if identity != message["id"] or "error" in message:
+            raise RuntimeError(message)
+        result = message["result"]["structuredContent"]
+        if result["status"] != "ok" or result.get("text_sha256"):
+            break
+        digest.update(result["text"].encode())
+        following = result["next_start_line"]
+        if following is None:
+            result["text_sha256"] = digest.hexdigest()
+            break
+        if following <= start:
+            result = {"status": "error", "code": "no_progress"}
+            break
+        start = following
+    else:
+        result = {"status": "error", "code": "pagination_limit"}
     return result, (time.monotonic() - begun) * 1000
+
+
+def outcome(result, section):
+    if result["status"] != "ok":
+        return result.get("code", "unknown")
+    # Base sections can resolve to variants or aliases. A specific subsection
+    # must match. Earlier builds omitted the resolved section altogether.
+    if len(section) > 1 and result.get("section", section) != section:
+        return "section_mismatch"
+    return "ok"
 
 
 def main():
@@ -80,25 +113,48 @@ def main():
     parser.add_argument("--jobs", type=int, default=min(6, os.cpu_count() or 2))
     args = parser.parse_args()
 
-    options = ["--manpath", args.manpath] if args.manpath else []
-    pages, unaddressable = installed(manual_path(args.manpath))
+    if args.jobs < 1 or args.limit < 0:
+        parser.error("jobs must be positive and limit must be nonnegative")
+    options = [arg for root in args.manpath.split(":") for arg in ("--manpath", root)] if args.manpath else []
+    try:
+        pages, unaddressable = installed(manual_path(args.manpath))
+    except (OSError, subprocess.SubprocessError) as exc:
+        parser.error(f"manual discovery failed: {exc}")
+    if not pages:
+        parser.error("found no requestable manuals, so no reads were checked")
     chosen = sorted(pages)
     if args.limit and len(chosen) > args.limit:
         chosen = chosen[:: len(chosen) // args.limit][: args.limit]
 
+    worker = threading.local()
+    lock = threading.Lock()
+
+    def session(binary):
+        # Reuse one pair of processes per worker. No cross-thread reads.
+        if not hasattr(worker, "clients"):
+            worker.clients = {}
+        if binary not in worker.clients:
+            client = Session(binary=Path(binary).resolve(), args=options)
+            with lock:
+                worker.clients[binary] = clients.enter_context(client)
+        return worker.clients[binary]
+
     def one(page):
         topic, section = page
-        result, elapsed = read(args.binary, options, topic, section)
-        other = read(args.compare, options, topic, section)[0] if args.compare else None
+        result, elapsed = read(session(args.binary), topic, section)
+        other = read(session(args.compare), topic, section)[0] if args.compare else None
         return page, result, elapsed, other
 
     outcomes, times, failures, different, trust = collections.Counter(), [], [], [], collections.Counter()
-    filtered = collections.Counter()
+    filtered, groups = collections.Counter(), collections.Counter()
+    mismatches, changed_text = [], 0
     begun = time.monotonic()
-    with concurrent.futures.ThreadPoolExecutor(max_workers=args.jobs) as pool:
+    with contextlib.ExitStack() as clients, concurrent.futures.ThreadPoolExecutor(max_workers=args.jobs) as pool:
         for (topic, section), result, elapsed, other in pool.map(one, chosen):
             name = f"{topic}({section})"
-            code = "ok" if result.get("status") == "ok" else result.get("code", "unknown")
+            code = outcome(result, section)
+            if result["status"] == "ok" and result.get("section", section) != section:
+                mismatches.append({"manual": name, "returned": result["section"], "file": result.get("source")})
             outcomes[code] += 1
             times.append((elapsed, name))
             if code != "ok":
@@ -108,9 +164,15 @@ def main():
                 for field in ("hidden_characters_removed", "unknown_characters_replaced"):
                     if result.get(field):
                         filtered[field] += 1
-            if other is not None and (other.get("status"), other.get("text_sha256")) != (result.get("status"), result.get("text_sha256")):
-                different.append({"manual": name, "this": result.get("text_sha256") or code,
-                                  "other": other.get("text_sha256") or other.get("code", "unknown")})
+            if other is not None:
+                previous = outcome(other, section)
+                if previous == code:
+                    if code != "ok" or result["text_sha256"] == other["text_sha256"]:
+                        continue
+                    changed_text += 1
+                groups[f"{previous} to {code}"] += 1
+                different.append({"manual": name, "this": result["text_sha256"] if code == "ok" else code,
+                                  "other": other["text_sha256"] if previous == "ok" else previous})
     times.sort()
     milliseconds = [t for t, _ in times]
     report = {
@@ -120,6 +182,8 @@ def main():
         "manuals_read": len(chosen),
         "names_that_cannot_be_requested": len(unaddressable),
         "outcomes": dict(outcomes),
+        "section_mismatches": len(mismatches),
+        "section_mismatch_examples": mismatches[:50],
         "source_trust": dict(trust),
         "manuals_with_filtered_characters": dict(filtered),
         "latency_ms": {"median": round(statistics.median(milliseconds), 1), "p95": round(milliseconds[int(len(milliseconds) * 0.95)], 1),
@@ -128,6 +192,8 @@ def main():
         "failures": failures[:50],
     }
     if args.compare:
+        report["difference_groups"] = dict(groups)
+        report["changed_text"] = changed_text
         report["compared_with"] = args.compare
         report["different"] = len(different)
         report["differences"] = different[:50]
