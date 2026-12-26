@@ -1,4 +1,4 @@
-#include "manwise.h"
+#include "sandbox.h"
 #include "audit.h"
 #include "structure.h"
 #include <stdio.h>
@@ -82,6 +82,19 @@ static void fetch_free(mw_fetch *f) {
     if (f->text) fclose(f->text);
     mw_process_free(&f->process); mw_source_free(&f->source); free(f->sources); memset(f, 0, sizeof(*f));
 }
+/* Some viewers resolve aliases internally. When the result names another
+ * topic, the loader also checks the original name in each eligible root. */
+static int redirected(const char *paths, const char *topic) {
+    size_t length = strlen(topic);
+    for (const char *p = paths; p && *p; p += *p == '\n') {
+        size_t n = strcspn(p, "\n"), begin = n;
+        while (begin && p[begin - 1] != '/') begin--;
+        if (n - begin <= length || memcmp(p + begin, topic, length) || p[begin + length] != '.') return 1;
+        p += n;
+    }
+    return 0;
+}
+
 /* Phase 0 searches the index and phase 1 asks the viewer which files a topic
  * names. Phase 3 loads the manual: a child of this program chooses among
  * those files, checks and reads them, and writes the manual's text to
@@ -90,12 +103,18 @@ static void fetch_free(mw_fetch *f) {
  * formatter is given no file name: a name can lead to another file by the
  * time it is opened again, a page can name further files, and the macOS
  * viewer is a shell script that treats file names as shell text. */
-static int start_process(mw_server *s, mw_fetch *f, int phase) {
+int mw_fetch_start(mw_server *s, mw_fetch *f, int phase) {
     char *argv[12]; size_t n = 0;
     char escaped[513]; size_t at = 0;
     char base_section[2] = {f->want.section[0], '\0'};
     const char *directory = "/";
     mw_load load = {f->sources, f->subsection_fallback ? f->want.section : NULL, f->text ? fileno(f->text) : -1, s->trust};
+    mw_roots roots = {.path = s->manpath ? s->manpath : mw_manual_path(), .trust = s->trust, .index = phase == 0};
+    int restrict_roots = phase < 2 && s->trust < MW_TRUST_SHARED;
+    if (phase == 3 && s->trust < MW_TRUST_SHARED && redirected(f->sources, f->want.topic)) {
+        restrict_roots = 1; roots.alias = f->want.topic;
+    }
+    char *path = restrict_roots ? roots.filtered : s->manpath;
     f->phase = phase;
     if (phase == 2) {
         /* The text is read from its start, and from standard input. */
@@ -108,7 +127,7 @@ static int start_process(mw_server *s, mw_fetch *f, int phase) {
 #endif
     } else if (phase != 3) {
         argv[n++] = MW_MAN;
-        if (s->manpath) { argv[n++] = "-M"; argv[n++] = s->manpath; }
+        if (path) { argv[n++] = "-M"; argv[n++] = path; }
         if (phase == 0) argv[n++] = "-k";
         /* -a lists every installed candidate; the first is the one man formats. */
         else { argv[n++] = "-a"; argv[n++] = "-w"; }
@@ -126,7 +145,8 @@ static int start_process(mw_server *s, mw_fetch *f, int phase) {
         } else argv[n++] = f->want.topic;
     }
     argv[n] = NULL;
-    mw_child child = {phase == 2 ? MW_ROLE_FORMATTER : phase == 3 ? MW_ROLE_LOADER : MW_ROLE_RESOLVER, load.text, mw_source_work, &load};
+    mw_child child = {phase == 2 ? MW_ROLE_FORMATTER : phase == 3 ? MW_ROLE_LOADER : MW_ROLE_RESOLVER, load.text,
+        mw_source_work, &load, path, f->sources, restrict_roots ? &roots : NULL};
     int started = mw_spawn(&f->process, argv, directory, f->deadline, &child);
     /* The formatter holds the text now. A loader's report is larger than a viewer's list of files, and is no page. */
     if (phase == 2) { fclose(f->text); f->text = NULL; }
@@ -161,7 +181,7 @@ static void settle(mw_server *s) {
                 memset(unused, 0, sizeof(*unused));
                 unused->process.out_fd = unused->process.err_fd = -1;
                 unused->want = c->want; unused->deadline = c->deadline;
-                if (!start_process(s, unused, c->want.kind == MW_WANT_SEARCH ? 0 : 1)) {
+                if (!mw_fetch_start(s, unused, c->want.kind == MW_WANT_SEARCH ? 0 : 1)) {
                     fetch_free(unused);
                     supply.code = "backend_unavailable"; supply.message = "Cannot start the installed manual viewer.";
                     deliver(s, c, &supply); continue;
@@ -221,9 +241,17 @@ static void fetch_advance(mw_server *s, mw_fetch *f) {
     int exitcode = WIFEXITED(p->status) ? WEXITSTATUS(p->status) : -1;
     const char *out = p->out.data ? p->out.data : "", *err = p->err.data ? p->err.data : "";
     /* A loader is this program: what it wrote there is this program's own complaint. */
-    if (f->phase == 3 && p->err.data && p->err.size) fwrite(p->err.data, 1, p->err.size, stderr);
+    if (f->phase == 3 && p->err.data && p->err.size && exitcode != MW_SANDBOX_EXIT) fwrite(p->err.data, 1, p->err.size, stderr);
     if (p->error) { supply.code = p->error; supply.message = failure_message(p->error); }
-    else if (exitcode != 0) {
+    else if (exitcode == MW_SANDBOX_EXIT) { supply.code = "sandbox_error"; supply.message = mw_sandbox_refused(err); }
+    else if (exitcode == MW_ROOTS_EXIT && f->phase != 2 && s->trust < MW_TRUST_SHARED) {
+        /* A root with one untrusted page cannot supply index descriptions.
+         * An exact lookup can still verify the individual files instead. */
+        supply.code = f->phase == 0 ? "backend_error" : "untrusted_source";
+        supply.message = f->phase == 3 ?
+            "A manual alias could not be trusted. Tell the user; do not work around it." :
+            "No manual directories meet the configured source trust policy. Tell the user; do not work around it.";
+    } else if (exitcode != 0) {
         int missing = !*out && (strstr(err, "No manual entry") || strstr(err, "No entry for"));
         int no_matches = !*out && (strstr(err, "nothing appropriate") || strstr(err, "no matches"));
         if (f->phase == 3) {
@@ -231,7 +259,7 @@ static void fetch_advance(mw_server *s, mw_fetch *f) {
         } else if (missing && f->phase == 1 && f->want.section[1] && !f->subsection_fallback) {
             f->subsection_fallback = 1;
             mw_process_free(p);
-            if (start_process(s, f, 1)) return;
+            if (mw_fetch_start(s, f, 1)) return;
             supply.code = "backend_unavailable"; supply.message = "Cannot start the installed manual viewer.";
         } else if (f->phase == 0 && no_matches) {
             supply.code = "no_matches";
@@ -250,7 +278,7 @@ static void fetch_advance(mw_server *s, mw_fetch *f) {
         } else {
             f->sources = mw_copy(out);
             mw_process_free(p);
-            if (start_process(s, f, 3)) return;
+            if (mw_fetch_start(s, f, 3)) return;
             supply.code = "backend_unavailable"; supply.message = "Cannot start the process that reads manual files.";
         }
     } else if (f->phase == 3) {
@@ -270,7 +298,7 @@ static void fetch_advance(mw_server *s, mw_fetch *f) {
             /* From here the candidates are the usable ones, as results list them. */
             free(f->sources); f->sources = usable; usable = NULL;
             mw_process_free(p);
-            if (start_process(s, f, 2)) return;
+            if (mw_fetch_start(s, f, 2)) return;
             supply.code = "backend_unavailable"; supply.message = "Cannot start the installed manual viewer.";
         }
         free(usable);

@@ -13,7 +13,7 @@ import threading
 import time
 import unittest
 
-from harness import BUILD, Session, assert_stopped, wait_pids
+from harness import BUILD, UNCONFINED, Session, assert_stopped, wait_pids
 
 FIRST = "0" * 64
 CHAINED = ("seq", "time", "prev")
@@ -74,7 +74,7 @@ class AuditTests(unittest.TestCase):
         self.addCleanup(self.directory.cleanup)
 
     def serve(self, *options, **more):
-        return Session(args=["--audit-log", str(self.log), *options], **more)
+        return Session(args=["--audit-log", str(self.log), *UNCONFINED, *options], **more)
 
     def call_record(self, record, pid, identity, tool, arguments, status, served=None):
         """A call record holds exactly this, and what the result said about the manual it served."""
@@ -225,7 +225,7 @@ class AuditTests(unittest.TestCase):
         self.assertEqual(len(chain(self.log)), 12)
         # Interrupted, the call it was running is recorded as cancelled.
         process = subprocess.Popen([str(BUILD / "test-server"), "call", "read_manual", '{"topic": "hang"}', "--manpath", str(self.manuals),
-                                    "--audit-log", str(self.log)], stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+                                    "--audit-log", str(self.log), *UNCONFINED], stdout=subprocess.PIPE, stderr=subprocess.PIPE)
         pids = wait_pids(self.manuals)
         process.terminate()
         self.assertEqual(process.communicate(timeout=5)[0], b"")

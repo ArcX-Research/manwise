@@ -1,6 +1,6 @@
 /* cases: shape trust walk outside includes packed limits loader */
 #undef NDEBUG /* These checks are assertions: they must never be compiled out. */
-#include "manwise.h"
+#include "sandbox.h"
 #include <assert.h>
 #include <dirent.h>
 #include <errno.h>
@@ -776,7 +776,10 @@ static void child(void) {
     int spare[2]; assert(!pipe(spare));
     FILE *other = tmpfile(), *text = tmpfile(); assert(other && text);
     mw_load request = {in("r/man1/main.1"), NULL, fileno(text), MW_TRUST_SHARED};
-    mw_child loader = {MW_ROLE_LOADER, fileno(text), only_text, &request};
+    static mw_server server;
+    server.trust = MW_TRUST_SHARED;
+    mw_sandbox_select(&server, MW_SANDBOX_OFF);
+    mw_child loader = {MW_ROLE_LOADER, fileno(text), only_text, &request, NULL, NULL, NULL};
     mw_process p;
     assert(mw_spawn(&p, NULL, "/", mw_now() + 10000, &loader));
     p.out.limit = MW_INPUT;
@@ -788,7 +791,7 @@ static void child(void) {
     mw_source_free(&source); free(usable); mw_process_free(&p);
     /* The formatter then reads that text, from its start, as standard input. */
     char *const argv[] = {"/bin/cat", NULL};
-    mw_child formatter = {MW_ROLE_FORMATTER, fileno(text), NULL, NULL};
+    mw_child formatter = {MW_ROLE_FORMATTER, fileno(text), NULL, NULL, NULL, NULL, NULL};
     assert(!lseek(fileno(text), 0, SEEK_SET));
     assert(mw_spawn(&p, argv, "/", mw_now() + 10000, &formatter));
     finish_process(&p);
@@ -797,7 +800,7 @@ static void child(void) {
     /* A loader still at work at the deadline is stopped, and what it started with it. Both hold
      * one end of a pipe, so the other end reports the end of input only when neither is left. */
     int held[2]; assert(!pipe(held));
-    mw_child slow = {MW_ROLE_LOADER, held[1], stalled, NULL};
+    mw_child slow = {MW_ROLE_LOADER, held[1], stalled, NULL, NULL, NULL, NULL};
     assert(mw_spawn(&p, NULL, "/", mw_now() + 100, &slow));
     close(held[1]);
     for (int i = 0; i < 2000 && !mw_process_poll(&p); i++) usleep(5000);

@@ -112,11 +112,20 @@ typedef struct {
 #define MW_ROLE_FORMATTER 1 /* Formats the text of one loaded manual, which is its standard input. */
 #define MW_ROLE_LOADER 2    /* Reads a manual's files. It is this program, forked without a new program image. */
 #define MW_ROLES 3
+#define MW_ROOTS_EXIT 124 /* A resolver with no eligible roots must not run. */
+typedef struct {
+    const char *path;
+    int trust, index;
+    const char *alias; /* Requested name if the viewer followed a redirect. */
+    char filtered[MW_SOURCE + 1]; /* -M argument filled in the child. */
+} mw_roots;
 typedef struct {
     int role;
     int text;                 /* The manual's text: a formatter reads it, a loader writes it. */
     int (*work)(void *state); /* What a loader runs; its result is the exit status. */
     void *state;
+    const char *manpath, *candidates; /* Loader read rules, restricted to these roots and resolved files. */
+    mw_roots *roots; /* Root and redirect checks for a restricted request, or NULL. */
 } mw_child;
 typedef struct {
     char topic[129], section[17];
@@ -234,6 +243,7 @@ int mw_source_section(const char *path, size_t length, char section[17]);
 /* source.c */
 size_t mw_source_root(const char *path, size_t length); /* Of ROOT in ROOT/man<section>/<file>, else 0. */
 int mw_source_plain(const char *path, size_t length);
+int mw_trusted_roots(mw_roots *roots);
 int mw_trust_of(mode_t mode, uid_t owner, gid_t group, uid_t self);
 /* Loading reads the manual that a viewer's list of candidate files names and
  * writes its text, includes in place, to a descriptor. It returns a report
@@ -286,6 +296,7 @@ void mw_process_free(mw_process *process);
 int mw_descriptors_close(int keep); /* In a child that runs no new program: all above the standard three but KEEP. */
 
 /* engine.c */
+int mw_fetch_start(mw_server *server, mw_fetch *fetch, int phase); /* 0 searches, 1 resolves, 2 formats stdin, 3 loads files. */
 void mw_call_start(mw_server *server, const cJSON *id, int modern, const cJSON *params);
 void mw_engine_poll(mw_server *server);
 int mw_engine_cancel(mw_server *server, const cJSON *id);
