@@ -224,6 +224,15 @@ use `--client codex` with `PostToolUse` for `Bash` only if the integration
 supplies a structured `tool_response` with `success: false` or a nonzero
 `exit_code`. Free-form output gives no feedback.
 
+Try these sample events on a host with the curl manual installed.
+Both should suggest `--max-time`. Changing the exit code to zero in the
+second event should produce no output.
+
+```sh
+printf '%s\n' '{"hook_event_name":"AfterTool","tool_name":"run_shell_command","tool_input":{"command":"curl --max-tiem 10"},"tool_response":{"error":"unknown option"}}' | ./build/manwise hook --client gemini
+printf '%s\n' '{"hook_event_name":"PostToolUse","tool_name":"Bash","tool_input":{"command":"curl --max-tiem 10"},"tool_response":{"exit_code":2}}' | ./build/manwise hook --client codex
+```
+
 ## Operating limits
 
 By default a whole tool call has five seconds. Set `--timeout-ms` from 100
@@ -257,6 +266,13 @@ This creates an unsigned native MCP bundle and a matching registry
 matching the version. Build on the target platform and keep each pair
 together. This command publishes nothing.
 
+On a published release the workflow builds a separate bundle and registry
+record for each supported OS and CPU. For example, the macOS ARM64 pair
+for version 0.2.0 is `manwise-0.2.0-darwin-arm64.mcpb` and
+`manwise-0.2.0-darwin-arm64.server.json`. Both appear in `SHA256SUMS`.
+Registry submission is separate. A numeric release tag such as `v0.2.0`
+must match the version printed by `manwise --version`.
+
 ```sh
 make test
 make sanitize
@@ -270,5 +286,19 @@ Python tests, no analyzer findings, a list of checked binary protections and
 a summary for each fuzzer. Sanitizers exercise only the inputs tested.
 The [contributor guide](AGENTS.md#checks) covers Boundscope, Linux, the
 official MCP client and comparing installed manuals.
+
+```sh
+python3 scripts/python/evaluate_check.py
+python3 scripts/python/sweep.py --limit 100
+```
+
+The first command compares option judgments with hand-labelled macOS 26
+manuals. It reports misses, abstentions and omissions and exits 1 on a
+false `not_found` claim. Other manual editions can disagree with the labels.
+The second checks up to 100 distinct topic and section pairs on this host.
+Inspect `outcomes` and `section_mismatches`. A base section can resolve to
+a variant. An incorrect explicit subsection counts as a failure. With
+`--compare`, any difference sets exit status 1, including a newly readable
+page. Check `changed_text` separately.
 
 [MIT license](LICENSE) · [cJSON license](vendor/cjson/LICENSE)
