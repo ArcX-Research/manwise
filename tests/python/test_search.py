@@ -350,7 +350,7 @@ class ProcessTests(Scripted):
 
 
 TOPIC = re.compile(r"^(\[|[A-Za-z0-9_][A-Za-z0-9_.+:-]{0,127})$")
-SECTION = re.compile(r"^[1-9nl][A-Za-z0-9]{0,15}$")
+SECTION = re.compile(r"^(?:[0-9nl][A-Za-z0-9]{0,15}|[po]|tcl)$")
 LAST = ("pm", "perl", "tcl", "tk")
 
 
