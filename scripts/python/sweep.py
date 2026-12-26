@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Read every installed manual through Manwise and report what did not work.
 
-Each manual file found on the manual path is read once by topic and section.
+Each distinct topic and section pair on the manual path is requested once.
 With --compare, a second binary reads the same manuals and the text digests
 are compared, which shows whether a change altered what any manual says.
 """
@@ -26,9 +26,10 @@ sys.path.insert(0, str(ROOT / "tests/python"))
 from harness import Session  # noqa: E402
 
 ENVIRONMENT = {"PATH": "/usr/bin:/bin:/usr/sbin:/sbin", "LANG": "C", "LC_ALL": "C"}
-COMPRESSED = (".gz", ".bz2", ".xz", ".zst", ".lzma", ".Z")
-TOPIC = re.compile(r"^(\[|[A-Za-z0-9_][A-Za-z0-9_.+:-]{0,127})$")
-SECTION = re.compile(r"^[0-9a-z][0-9A-Za-z_+.-]{0,15}$")
+COMPRESSED = (".gz", ".bz2", ".xz", ".zst", ".lz", ".lzma", ".Z")
+TOPIC = re.compile(r"\[|[A-Za-z0-9_][A-Za-z0-9_.+:-]{0,127}")
+SECTION = re.compile(r"[0-9nl][0-9A-Za-z]{0,15}|[po]|tcl")
+DIRECTORY = re.compile(r"man(?:[0-9][0-9A-Za-z]{0,15}|[nlpo]|tcl)")
 
 
 def manual_path(given):
@@ -47,7 +48,7 @@ def installed(directories):
         if not root.is_dir():
             continue
         for sub in sorted(root.glob("man*")):
-            if not sub.is_dir():
+            if not DIRECTORY.fullmatch(sub.name) or not sub.is_dir():
                 continue
             for entry in sorted(sub.iterdir()):
                 name = entry.name
@@ -56,9 +57,9 @@ def installed(directories):
                         name = name[: -len(suffix)]
                         break
                 topic, dot, section = name.rpartition(".")
-                if not dot or not section.startswith(sub.name[3:4]) or not entry.exists() or entry.is_dir():
+                if not dot or not section.startswith(sub.name[3:4]) or not entry.is_file():
                     continue
-                if not TOPIC.match(topic) or not SECTION.match(section):
+                if not TOPIC.fullmatch(topic) or not SECTION.fullmatch(section):
                     unaddressable.append(str(entry))
                     continue
                 pages.setdefault((topic, section), str(entry))
@@ -90,6 +91,16 @@ def read(session, topic, section):
     else:
         result = {"status": "error", "code": "pagination_limit"}
     return result, (time.monotonic() - begun) * 1000
+
+
+def outcome(result, section):
+    if result["status"] != "ok":
+        return result.get("code", "unknown")
+    # Base sections can resolve to variants or aliases. A specific subsection
+    # must match. Earlier builds omitted the resolved section altogether.
+    if len(section) > 1 and result.get("section", section) != section:
+        return "section_mismatch"
+    return "ok"
 
 
 def main():
@@ -127,12 +138,15 @@ def main():
         return page, result, elapsed, other
 
     outcomes, times, failures, different, trust = collections.Counter(), [], [], [], collections.Counter()
-    filtered = collections.Counter()
+    filtered, groups = collections.Counter(), collections.Counter()
+    mismatches, changed_text = [], 0
     begun = time.monotonic()
     with contextlib.ExitStack() as clients, concurrent.futures.ThreadPoolExecutor(max_workers=args.jobs) as pool:
         for (topic, section), result, elapsed, other in pool.map(one, chosen):
             name = f"{topic}({section})"
-            code = "ok" if result.get("status") == "ok" else result.get("code", "unknown")
+            code = outcome(result, section)
+            if result["status"] == "ok" and result.get("section", section) != section:
+                mismatches.append({"manual": name, "returned": result["section"], "file": result.get("source")})
             outcomes[code] += 1
             times.append((elapsed, name))
             if code != "ok":
@@ -142,10 +156,15 @@ def main():
                 for field in ("hidden_characters_removed", "unknown_characters_replaced"):
                     if result.get(field):
                         filtered[field] += 1
-            if other is not None and (other.get("status"), other.get("text_sha256") or other.get("code")) != (
-                    result.get("status"), result.get("text_sha256") or result.get("code")):
-                different.append({"manual": name, "this": result.get("text_sha256") or code,
-                                  "other": other.get("text_sha256") or other.get("code", "unknown")})
+            if other is not None:
+                previous = outcome(other, section)
+                if previous == code:
+                    if code != "ok" or result["text_sha256"] == other["text_sha256"]:
+                        continue
+                    changed_text += 1
+                groups[f"{previous} to {code}"] += 1
+                different.append({"manual": name, "this": result["text_sha256"] if code == "ok" else code,
+                                  "other": other["text_sha256"] if previous == "ok" else previous})
     times.sort()
     milliseconds = [t for t, _ in times]
     report = {
@@ -155,6 +174,8 @@ def main():
         "manuals_read": len(chosen),
         "names_that_cannot_be_requested": len(unaddressable),
         "outcomes": dict(outcomes),
+        "section_mismatches": len(mismatches),
+        "section_mismatch_examples": mismatches[:50],
         "source_trust": dict(trust),
         "manuals_with_filtered_characters": dict(filtered),
         "latency_ms": {"median": round(statistics.median(milliseconds), 1), "p95": round(milliseconds[int(len(milliseconds) * 0.95)], 1),
@@ -163,9 +184,8 @@ def main():
         "failures": failures[:50],
     }
     if args.compare:
-        report["difference_groups"] = dict(collections.Counter(
-            f"{d['other'] if len(d['other']) != 64 else 'ok'} to {d['this'] if len(d['this']) != 64 else 'ok'}"
-            for d in different))
+        report["difference_groups"] = dict(groups)
+        report["changed_text"] = changed_text
         report["compared_with"] = args.compare
         report["different"] = len(different)
         report["differences"] = different[:50]
