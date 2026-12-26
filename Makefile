@@ -115,7 +115,7 @@ done
 endef
 FUZZ_CC ?= $(eval FUZZ_CC := $(shell $(FUZZ_PROBE)))$(FUZZ_CC)
 
-.PHONY: all test sanitize install clean boundscope test-sdk hardening-flags check-hardening fuzz
+.PHONY: all test sanitize install clean boundscope test-sdk hardening-flags check-hardening fuzz analyze
 all: $(BUILD)/manwise
 
 $(BUILD):
@@ -163,6 +163,38 @@ fuzz: $(patsubst %,$(BUILD)/fuzz/fuzz-%,$(FUZZ_TARGETS))
 	        tail -n 60 "$$dir/fuzz.log"; echo "fuzz $$target: FAILED; the input that did it is in $$dir/artifacts/" >&2; exit 1; \
 	    fi; \
 	done
+
+# Static analysis of the program's own sources; vendor/cjson is not analysed.
+# The Clang static analyzer always runs, with $(CC) when that is Clang and with
+# clang otherwise. GCC's analyzer also runs when $(CC) is GCC 13 or later.
+# The security checkers are on, except the one that asks for C11 Annex K
+# functions, which neither glibc nor Apple's C library provides.
+ANALYZE_CLANG = --analyze --analyzer-output text -Xanalyzer -analyzer-werror -Xanalyzer -analyzer-checker=security \
+    -Xanalyzer -analyzer-disable-checker=security.insecureAPI.DeprecatedOrUnsafeBufferHandling
+ANALYZE_GCC = -O0 -U_FORTIFY_SOURCE -fanalyzer -c
+# GCC counts the value dup2 returns as a new descriptor to close. In the child
+# that value is the standard descriptor just filled, which the viewer inherits,
+# so that one warning is off for process.c alone.
+ANALYZE_GCC_SPAWN = -Wno-analyzer-fd-leak
+analyze:
+	@mkdir -p "$(BUILD)/analyze"; failed=0; \
+	is() { printf '#if %s\nmanwise_yes\n#endif\n' "$$2" | $$1 -E -P -x c - 2>/dev/null | grep -q manwise_yes; }; \
+	if is "$(CC)" 'defined(__clang__)'; then clang="$(CC)"; \
+	elif command -v clang > /dev/null 2>&1; then clang=clang; \
+	else echo "manwise: make analyze needs clang for the Clang static analyzer, and none was found" >&2; exit 1; fi; \
+	for source in $(sort $(wildcard src/c/*.c)); do \
+	    $$clang $(CPPFLAGS) $(WARN) $(ANALYZE_CLANG) "$$source" || failed=1; \
+	done; \
+	echo "Clang static analyzer ($$clang): $(words $(wildcard src/c/*.c)) files"; \
+	if is "$(CC)" 'defined(__GNUC__) && !defined(__clang__) && __GNUC__ >= 13'; then \
+	    for source in $(sort $(wildcard src/c/*.c)); do \
+	        case "$$source" in (src/c/process.c) quiet="$(ANALYZE_GCC_SPAWN)" ;; (*) quiet="" ;; esac; \
+	        $(CC) $(CPPFLAGS) $(WARN) $(ANALYZE_GCC) $$quiet "$$source" -o "$(BUILD)/analyze/$$(basename "$$source" .c).o" || failed=1; \
+	    done; \
+	    echo "GCC analyzer ($(CC)): $(words $(wildcard src/c/*.c)) files"; \
+	else echo "GCC analyzer: not run, $(CC) is not GCC 13 or later"; fi; \
+	if [ "$$failed" != 0 ]; then echo "manwise: static analysis reported findings" >&2; exit 1; fi; \
+	echo "static analysis: no findings"
 
 test: $(BUILD)/manwise $(CHECKS) $(BUILD)/test-server
 	set -e; for check in $(CHECKS); do "$$check" all; done
