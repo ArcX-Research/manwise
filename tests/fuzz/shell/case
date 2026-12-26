@@ -1,0 +1,1 @@
+case $1 in (start|stop) service "$1" ;; *) echo usage >&2 ;; esac

@@ -22,6 +22,11 @@
 /core.[0-9]*
 *.core
 vgcore.*
+/crash-*
+/leak-*
+/oom-*
+/timeout-*
+/slow-unit-*
 
 # Python and Node environments and caches
 /.venv/

@@ -1,0 +1,2 @@
+echo $'tab\there\x41\u00e9' "café" \
+ next
