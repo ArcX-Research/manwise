@@ -29,7 +29,8 @@ typedef struct {
     const mw_shell_word *words; /* Assignments first, then the command name, then its arguments. */
     size_t count, assignments;  /* An assignment-only command has count == assignments. */
     size_t offset, length;      /* The command's span in the input, including its redirections. */
-    unsigned depth;             /* 0 at top level. */
+    unsigned depth;             /* 0 at top level. In a here-document body, one more than the deeper of the
+                                 * command with the << and the list whose newline starts the body. */
     const char *joined;         /* The operator before it in its own list: "", "|", "|&", "&&", "||", ";", "&" or "\n". */
 } mw_shell_command;
 typedef struct { size_t offset, length; const char *reason; } mw_shell_note;

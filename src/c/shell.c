@@ -31,11 +31,12 @@ struct mw_shell {
 };
 /* Text being read. map gives input offsets when backtick escapes were removed. */
 typedef struct { const char *s; size_t n; const uint16_t *map; } view;
-typedef struct { char delimiter[MW_SHELL_WORD + 1]; int strip, quoted; } heredoc;
+typedef struct { char delimiter[MW_SHELL_WORD + 1]; int strip, quoted; unsigned depth; } heredoc;
 typedef struct {
     mw_shell *shell;
     size_t size;
     int halt;
+    int waiting;                     /* A here-document body starts at the next newline token. */
     char *scratch; size_t used;      /* Text of the words being read. */
     char *mode; size_t modes;        /* Open regions, innermost last. */
     size_t words, stored, capacity;  /* Words found, text bytes stored and room for them. */
@@ -60,9 +61,10 @@ typedef struct {
     size_t command, first, need_at;
     const char *joined;
     int phase, body, need, piped, prefix, timed, named;
+    int close;                             /* Within a substitution, whose ) can end a here-document. */
 } state;
 
-static size_t list(parser *p, const view *v, size_t i, unsigned depth, char end, const char *joined, size_t heredocs);
+static size_t list(parser *p, const view *v, size_t i, unsigned depth, char end, int close, const char *joined, size_t heredocs);
 
 static size_t at(const view *v, size_t i) { return v->map ? v->map[i] : i; }
 static char peek(const view *v, size_t i) { return i < v->n ? v->s[i] : '\0'; }
@@ -118,36 +120,46 @@ static void unsure(token *t, size_t position, unsigned flag) {
     if (position < t->sure) t->sure = position;
 }
 
+/* How the text around an expansion is quoted. */
+enum { BARE, DOUBLE, DOCUMENT };
+static const char CONTEXT[] = "the quoting here depends on its context; the commands inside were not analysed";
+
 /* The commands of $( ), <( ) and >( ), from after the parenthesis. */
-static size_t region(parser *p, const view *v, size_t start, size_t i, char mode, unsigned depth);
+static size_t region(parser *p, const view *v, size_t start, size_t i, char mode, int outer, unsigned depth);
 static size_t substitution(parser *p, const view *v, size_t start, size_t i, unsigned depth) {
-    if (depth == MW_SHELL_DEPTH) return region(p, v, start, i, 'C', depth);
+    if (depth == MW_SHELL_DEPTH) return region(p, v, start, i, 'C', BARE, depth);
     size_t base = p->heredocs;
-    i = list(p, v, i, depth + 1, '$', "", base);
+    i = list(p, v, i, depth + 1, '$', 1, "", base);
     if (!p->halt && p->heredocs > base) return stop(p, v, start, "the body of a here-document in this substitution cannot be located");
     return i;
 }
+/* The ` at i. quoted says whether \" stands for " inside it: 1, 0 or -1 for a
+ * context in which that is unclear, which matters only if \" occurs. */
 static size_t backtick(parser *p, const view *v, size_t i, int quoted, unsigned depth) {
     size_t start = i++, end = i, base = p->heredocs;
     int escaped = 0;
-    for (; end < v->n && v->s[end] != '`'; end++) if (v->s[end] == '\\' && end + 1 < v->n) { end++; escaped = 1; }
+    for (; end < v->n && v->s[end] != '`'; end++) {
+        if (v->s[end] != '\\' || end + 1 >= v->n) continue;
+        escaped |= v->s[++end] == '"' ? 2 : 1;
+    }
     if (end >= v->n) return fail(p, v, "unterminated ` command substitution");
     if (depth == MW_SHELL_DEPTH) { note(p, at(v, start), at(v, end + 1), TOO_DEEP); return end + 1; }
+    if (quoted < 0 && escaped & 2) { note(p, at(v, start), at(v, end + 1), CONTEXT); return end + 1; }
     if (!escaped) {
         view inner = {v->s, end, v->map};
-        list(p, &inner, i, depth + 1, 0, "", base);
+        list(p, &inner, i, depth + 1, 0, 0, "", base);
     } else {
         char *s = mw_alloc(end - i + 1);
         uint16_t *map = mw_alloc((end - i + 1) * sizeof(*map));
         size_t n = 0;
         for (size_t k = i; k < end; k++) {
             map[n] = (uint16_t)at(v, k); /* The escape, not the byte after it. */
-            if (v->s[k] == '\\' && k + 1 < end && (among(v->s[k+1], "$`\\") || (quoted && v->s[k+1] == '"'))) k++;
+            if (v->s[k] == '\\' && k + 1 < end && (among(v->s[k+1], "$`\\") || (quoted > 0 && v->s[k+1] == '"'))) k++;
             s[n++] = v->s[k];
         }
         map[n] = (uint16_t)at(v, end);
         view inner = {s, n, map};
-        list(p, &inner, 0, depth + 1, 0, "", base);
+        list(p, &inner, 0, depth + 1, 0, 0, "", base);
         free(s); free(map);
     }
     if (p->halt) return v->n;
@@ -163,12 +175,41 @@ static size_t unterminated(parser *p, const view *v, char mode) {
         mode == 'A' ? "unterminated (( arithmetic" : mode == '[' ? "unterminated [ subscript" :
         mode == 'C' ? "unterminated ( or $( command list" : "unterminated parenthesis");
 }
+/* The quoted argument of backtick() for the innermost open region. bash removes
+ * the backslash of \" when it reads a double-quoted string, but not when it reads
+ * a ${ } or (( )) within one; $[ ] is read as part of the text around it. In a
+ * here-document, or in quotes inside such a ${ } or (( )), the outcome also
+ * depends on the operator or on how a name was declared. */
+static int unescapes(const parser *p, size_t base, int outer) {
+    size_t k = p->modes;
+    while (k > base && p->mode[k-1] == '[') k--;
+    if (k == base) return outer == DOUBLE;
+    if (p->mode[k-1] != 'D') return 0;
+    if (outer != BARE) return -1;
+    while (--k > base) if (among(p->mode[k-1], "Db")) return -1;
+    return 1;
+}
+/* Whether a ${ } opened here is expanded as if in double quotes. */
+static int inside_quotes(const parser *p, size_t base) {
+    size_t k = p->modes;
+    while (k > base + 1 && p->mode[k-1] == 'P') k--;
+    return among(p->mode[k-1], "DbA[");
+}
+/* Skip '...' or $'...' whose text starts at i. In arithmetic, a subscript or a
+ * ${ } within double quotes the quotes pair up but may not stop expansions. */
+static size_t skip_single(parser *p, const view *v, size_t start, size_t i, int escapes, int literal) {
+    size_t end = single(p, v, i, escapes);
+    if (p->halt) return v->n;
+    for (size_t k = i; !literal && k < end; k++)
+        if (among(v->s[k], "$`")) { note(p, at(v, start), at(v, end + 1), CONTEXT); break; }
+    return end + 1;
+}
 /* Find the end of a construct whose text is not split into words, reporting
  * the commands substituted inside it. Modes: D double quotes, B ${ }, b ${ }
  * within double quotes, A (( )), P ( ) in a pattern or arithmetic, L an array
  * list, [ a subscript, C commands nested too deeply to report. i is just after
  * the opening, start at its first byte. */
-static size_t region(parser *p, const view *v, size_t start, size_t i, char mode, unsigned depth) {
+static size_t region(parser *p, const view *v, size_t start, size_t i, char mode, int outer, unsigned depth) {
     size_t base = p->modes, deep = mode == 'C' ? base + 1 : 0, deep_start = start;
     int fresh = 1; /* A comment or reserved word may start here. */
     p->mode[p->modes++] = mode;
@@ -178,8 +219,9 @@ static size_t region(parser *p, const view *v, size_t start, size_t i, char mode
         char m = p->mode[p->modes - 1], c = v->s[i];
         int quoted = m == 'D' || m == 'b', first = fresh, pop = 0;
         fresh = among(c, " \t\n;&|(") != 0;
+        if (c == '\n' && m == 'C' && p->waiting) return stop(p, v, start, "a here-document body starts inside commands nested too deeply");
         if (c == '\\') { fresh = first && peek(v, i + 1) == '\n'; i += 2; if (i > v->n) i = v->n; continue; }
-        if (c == '`') { i = backtick(p, v, i, quoted, depth); continue; }
+        if (c == '`') { i = backtick(p, v, i, unescapes(p, base, outer), depth); continue; }
         if (c == '$' || (m != 'D' && m != 'b' && among(c, "<>") && among(m, "BLC"))) {
             size_t j = join(v, i + 1);
             char d = peek(v, j);
@@ -196,9 +238,9 @@ static size_t region(parser *p, const view *v, size_t start, size_t i, char mode
             if (c == '$') {
                 if (d == '{') {
                     if (among(peek(v, j + 1), " \t\n|(")) return stop(p, v, i, "${ command; } substitution is not analysed");
-                    p->mode[p->modes++] = quoted ? 'b' : 'B'; i = j + 1;
+                    p->mode[p->modes] = inside_quotes(p, base) ? 'b' : 'B'; p->modes++; i = j + 1;
                 } else if (d == '[') { p->mode[p->modes++] = '['; i = j + 1; }
-                else if (d == '\'' && !quoted) i = single(p, v, j + 1, 1) + 1;
+                else if (d == '\'' && !quoted) i = skip_single(p, v, i, j + 1, 1, !inside_quotes(p, base));
                 else if (d == '#') i = j + 1;
                 else i++;
                 continue;
@@ -211,7 +253,7 @@ static size_t region(parser *p, const view *v, size_t start, size_t i, char mode
         }
         if (c == '"') { if (m == 'D') pop = 1; else p->mode[p->modes++] = 'D'; }
         else if (m == 'D') { i++; continue; }
-        else if (c == '\'') { i = single(p, v, i + 1, 0) + 1; continue; } /* bash pairs these even inside "${ }". */
+        else if (c == '\'') { i = skip_single(p, v, i, i + 1, 0, !inside_quotes(p, base)); continue; } /* bash pairs these even inside "${ }". */
         else if (m == 'b' || m == 'B') pop = c == '}';
         else if (m == '[') { if (c == '[') p->mode[p->modes++] = '['; else pop = c == ']'; }
         else if ((m == 'C' || m == 'L') && first && c == '#') { i = comment(v, i); continue; }
@@ -234,18 +276,18 @@ static size_t region(parser *p, const view *v, size_t start, size_t i, char mode
     return i;
 }
 /* The expansion at a $, reporting commands inside. Returns i for a plain $. */
-static size_t expansion(parser *p, const view *v, size_t i, int quoted, unsigned depth) {
+static size_t expansion(parser *p, const view *v, size_t i, int quoting, unsigned depth) {
     size_t j = join(v, i + 1);
     char c = peek(v, j);
     if (c == '(') {
         size_t k = join(v, j + 1);
-        return peek(v, k) == '(' ? region(p, v, i, k + 1, 'A', depth) : substitution(p, v, i, j + 1, depth);
+        return peek(v, k) == '(' ? region(p, v, i, k + 1, 'A', quoting, depth) : substitution(p, v, i, j + 1, depth);
     }
     if (c == '{') {
         if (among(peek(v, j + 1), " \t\n|(")) return stop(p, v, i, "${ command; } substitution is not analysed");
-        return region(p, v, i, j + 1, quoted ? 'b' : 'B', depth);
+        return region(p, v, i, j + 1, quoting ? 'b' : 'B', quoting, depth);
     }
-    if (c == '[') return region(p, v, i, j + 1, '[', depth);
+    if (c == '[') return region(p, v, i, j + 1, '[', quoting, depth);
     if (letter(c)) { while (letter(peek(v, j)) || digit(peek(v, j))) j++; return j; }
     return digit(c) || among(c, "*@#?-$!") ? j + 1 : i;
 }
@@ -260,7 +302,7 @@ static size_t double_quote(parser *p, const view *v, size_t i, token *t, unsigne
             if (among(v->s[i+1], "$`\"\\")) { put(p, v->s + i + 1, 1); i += 2; continue; }
         }
         if (c == '$' || c == '`') {
-            size_t j = c == '$' ? expansion(p, v, i, 1, depth) : backtick(p, v, i, 1, depth);
+            size_t j = c == '$' ? expansion(p, v, i, DOUBLE, depth) : backtick(p, v, i, 1, depth);
             if (p->halt) return v->n;
             if (j != i) { unsure(t, p->used - t->mark, MW_WORD_DYNAMIC); put(p, v->s + i, j - i); i = j; continue; }
         }
@@ -358,18 +400,18 @@ static token word(parser *p, const view *v, size_t i, unsigned depth, int kind) 
             size_t k = join(v, i + 1);
             if (peek(v, k) == '\'') { i = ansi_quote(p, v, i, k + 1, &t); continue; }
             if (peek(v, k) == '"') { i = k; continue; }
-            j = expansion(p, v, i, 0, depth);
+            j = expansion(p, v, i, BARE, depth);
         } else if (c == '<' || c == '>' || (c == '=' && !here && !t.flags)) { /* =( ) is zsh. */
             size_t k = join(v, i + 1);
             if (peek(v, k) == '(') j = substitution(p, v, i, k + 1, depth);
             else if (c != '=') break;
         } else if (c == '(') {
             if (kind != OTHER && t.equals && here == t.equals && before == '=') {
-                j = region(p, v, i, i + 1, 'L', depth);
+                j = region(p, v, i, i + 1, 'L', BARE, depth);
                 if (!p->halt && p->heredocs && memchr(v->s + i, '\n', j - i))
                     j = stop(p, v, i, "an array spans the line where a here-document body starts");
             } else if (among(before, "?*+@!") && !(kind == FIRST && here == 1 && before == '!')) {
-                j = region(p, v, i, i + 1, 'P', depth);
+                j = region(p, v, i, i + 1, 'P', BARE, depth);
                 if (p->halt) break;
                 unsure(&t, here - 1, MW_WORD_GLOB);
                 put(p, v->s + i, j - i); i = j; continue;
@@ -383,7 +425,7 @@ static token word(parser *p, const view *v, size_t i, unsigned depth, int kind) 
             if (!t.flags && name(text, here && before == '+' ? here - 1 : here)) { t.equals = here + 1; t.assigned = kind == FIRST; }
         } else if (c == '[' && kind == FIRST && named && !t.flags && name(text, here)) {
             /* A subscript here may hold blanks, as in a[1 + 2]=3. */
-            j = region(p, v, i, i + 1, '[', depth);
+            j = region(p, v, i, i + 1, '[', BARE, depth);
             if (p->halt) break;
             for (size_t k = i; k < j; k++) if (among(v->s[k], "$`'\"\\")) { unsure(&t, here + k - i, MW_WORD_DYNAMIC); break; }
             put(p, v->s + i, j - i); i = j; named = 0;
@@ -420,7 +462,9 @@ static int is(const parser *p, const token *t, const char *text) {
     return !t->flags && t->size == strlen(text) && !memcmp(p->scratch + t->mark, text, t->size);
 }
 
-/* Find the line that ends a here-document. close accepts "EOF)" as bash does. */
+/* Find the line that ends a here-document. Within a substitution bash also ends
+ * it at a line that starts with the delimiter and has a ) anywhere after it, and
+ * reads the rest of that line as commands. */
 static size_t heredoc_end(const view *v, size_t i, const heredoc *h, int close, size_t *next) {
     while (i < v->n) {
         size_t k = i, d = 0;
@@ -429,7 +473,12 @@ static size_t heredoc_end(const view *v, size_t i, const heredoc *h, int close, 
             if (!h->quoted) k = join(v, k);
             if (!h->delimiter[d] || peek(v, k) != h->delimiter[d]) break;
         }
-        if (!h->delimiter[d] && (k >= v->n || v->s[k] == '\n' || (close && v->s[k] == ')'))) {
+        int ends = !h->delimiter[d] && (k >= v->n || v->s[k] == '\n');
+        for (size_t m = k; close && !h->delimiter[d] && !ends && m < v->n && v->s[m] != '\n'; m++) {
+            if (!h->quoted && v->s[m] == '\\' && m + 1 < v->n) m++;
+            ends = v->s[m] == ')';
+        }
+        if (ends) {
             *next = k < v->n && v->s[k] == '\n' ? k + 1 : k;
             return i;
         }
@@ -440,15 +489,16 @@ static size_t heredoc_end(const view *v, size_t i, const heredoc *h, int close, 
 }
 /* Pass a newline and the here-document bodies that follow it. An unquoted body
  * is expanded by the shell, so the commands substituted in it are reported. */
-static size_t newline(parser *p, const view *v, size_t i, const state *l, char end) {
+static size_t newline(parser *p, const view *v, size_t i, const state *l) {
     i++;
     for (size_t k = l->heredocs; k < p->heredocs && !p->halt; k++) {
-        size_t next, stopped = heredoc_end(v, i, &p->pending[k], end == '$', &next);
+        size_t next, stopped = heredoc_end(v, i, &p->pending[k], l->close, &next);
         view body = {v->s, stopped, v->map};
+        unsigned depth = p->pending[k].depth > l->depth ? p->pending[k].depth : l->depth;
         while (!p->pending[k].quoted && i < stopped && !p->halt) {
             char c = v->s[i];
             if (c == '\\') { i += 2; continue; }
-            size_t j = c == '$' ? expansion(p, &body, i, 1, l->depth) : c == '`' ? backtick(p, &body, i, 0, l->depth) : i;
+            size_t j = c == '$' ? expansion(p, &body, i, DOCUMENT, depth) : c == '`' ? backtick(p, &body, i, 0, depth) : i;
             i = j == i ? i + 1 : j;
         }
         i = next;
@@ -457,12 +507,12 @@ static size_t newline(parser *p, const view *v, size_t i, const state *l, char e
     return p->halt ? v->n : i;
 }
 /* Blanks, comments and newlines. */
-static size_t gaps(parser *p, const view *v, size_t i, const state *l, char end) {
+static size_t gaps(parser *p, const view *v, size_t i, const state *l) {
     for (;;) {
         i = blanks(v, i);
         if (peek(v, i) == '#') i = comment(v, i);
         if (peek(v, i) != '\n' || p->halt) return i;
-        i = newline(p, v, i, l, end);
+        i = newline(p, v, i, l);
     }
 }
 static int redirection_at(const view *v, size_t i) {
@@ -479,8 +529,8 @@ static size_t redirection(parser *p, const view *v, size_t i, unsigned depth) {
         if (peek(v, j) == '<') i = j + 1;
         else { document = 1; if (peek(v, j) == '-') { strip = 1; i = j + 1; } }
     } else i = among(d, c == '<' ? "&>" : "&>|") ? j + 1 : i + 1;
-    if (d == '&' && c != '&' && peek(v, join(v, i)) == '-') return join(v, i) + 1; /* >&- needs no separator. */
     i = blanks(v, i);
+    if (d == '&' && c != '&' && peek(v, i) == '-') return i + 1; /* The - of >&- ends itself: >& -x is >&- x. */
     if (!word_at(v, i) || v->s[i] == '#') return stop(p, v, start, "this redirection has no target; the text from here on was not analysed");
     if (!document) return word(p, v, i, depth, OTHER).end;
     /* The shell never expands a delimiter, so nothing in it is a command. */
@@ -488,11 +538,11 @@ static size_t redirection(parser *p, const view *v, size_t i, unsigned depth) {
     token t = word(p, v, i, depth, OTHER);
     if (t.flags & MW_WORD_DYNAMIC || p->halt) { p->shell->commands = commands; p->words = words; }
     if (p->halt) return v->n;
-    if (t.flags & MW_WORD_DYNAMIC) return stop(p, v, start, "this here-document delimiter is not analysed");
+    if (t.flags & MW_WORD_DYNAMIC || memchr(p->scratch + t.mark, '\n', t.size)) return stop(p, v, start, "this here-document delimiter is not analysed");
     if (p->heredocs == HEREDOCS || t.size > MW_SHELL_WORD) return stop(p, v, start, "too many here-documents or too long a delimiter");
     heredoc *h = &p->pending[p->heredocs++];
     memcpy(h->delimiter, p->scratch + t.mark, t.size); h->delimiter[t.size] = '\0';
-    h->strip = strip; h->quoted = (t.flags & MW_WORD_QUOTED) != 0;
+    h->strip = strip; h->depth = depth; h->quoted = (t.flags & MW_WORD_QUOTED) != 0;
     return t.end;
 }
 
@@ -546,12 +596,12 @@ static void extend(parser *p, const view *v, const state *l, size_t end) {
 }
 
 /* The tests of [[ ]], which are not commands. */
-static size_t condition(parser *p, const view *v, size_t start, size_t i, const state *l, char end) {
+static size_t condition(parser *p, const view *v, size_t start, size_t i, const state *l) {
     while (!p->halt) {
         i = blanks(v, i);
         char c = peek(v, i), d = peek(v, join(v, i + 1));
         if (i >= v->n) return stop(p, v, start, UNCLOSED);
-        if (c == '\n') i = newline(p, v, i, l, end);
+        if (c == '\n') i = newline(p, v, i, l);
         else if (c == '#' || c == ';' || (c == '&' && d != '&')) return stop(p, v, i, UNEXPECTED);
         else if (word_at(v, i)) {
             token t = word(p, v, i, l->depth, OTHER);
@@ -562,10 +612,10 @@ static size_t condition(parser *p, const view *v, size_t start, size_t i, const 
     return v->n;
 }
 /* From after for or select up to the loop body. */
-static size_t loop_header(parser *p, const view *v, size_t i, const state *l, char end) {
+static size_t loop_header(parser *p, const view *v, size_t i, const state *l) {
     i = blanks(v, i);
     if (peek(v, i) == '(' && peek(v, join(v, i + 1)) == '(') {
-        i = region(p, v, i, join(v, i + 1) + 1, 'A', l->depth);
+        i = region(p, v, i, join(v, i + 1) + 1, 'A', BARE, l->depth);
         i = blanks(v, i);
         return peek(v, i) == ';' ? i + 1 : i;
     }
@@ -575,7 +625,7 @@ static size_t loop_header(parser *p, const view *v, size_t i, const state *l, ch
     if (t.flags || !name(p->scratch + t.mark, t.size)) return stop(p, v, i, UNEXPECTED);
     i = blanks(v, t.end);
     if (peek(v, i) == ';') return i + 1;
-    i = gaps(p, v, i, l, end);
+    i = gaps(p, v, i, l);
     if (!word_at(v, i)) return i;
     t = word(p, v, i, l->depth, OTHER);
     if (p->halt) return v->n;
@@ -592,8 +642,8 @@ static size_t loop_header(parser *p, const view *v, size_t i, const state *l, ch
     return v->n;
 }
 /* The patterns before a case branch, or the closing esac. */
-static size_t patterns(parser *p, const view *v, size_t i, state *l, char end) {
-    i = gaps(p, v, i, l, end);
+static size_t patterns(parser *p, const view *v, size_t i, state *l) {
+    i = gaps(p, v, i, l);
     if (i >= v->n || p->halt) return v->n;
     int parenthesis = v->s[i] == '(';
     if (parenthesis) i = blanks(v, i + 1);
@@ -608,16 +658,16 @@ static size_t patterns(parser *p, const view *v, size_t i, state *l, char end) {
         i = blanks(v, i + 1);
     }
 }
-static size_t case_header(parser *p, const view *v, size_t i, state *l, char end) {
+static size_t case_header(parser *p, const view *v, size_t i, state *l) {
     i = blanks(v, i);
     if (!word_at(v, i)) return stop(p, v, i, UNEXPECTED);
-    i = gaps(p, v, word(p, v, i, l->depth, OTHER).end, l, end);
+    i = gaps(p, v, word(p, v, i, l->depth, OTHER).end, l);
     if (i >= v->n || p->halt) return v->n;
     if (!word_at(v, i)) return stop(p, v, i, UNEXPECTED);
     token t = word(p, v, i, l->depth, OTHER);
     if (p->halt) return v->n;
     if (!is(p, &t, "in")) return stop(p, v, i, UNEXPECTED);
-    return patterns(p, v, t.end, l, end);
+    return patterns(p, v, t.end, l);
 }
 /* Between a function's name and its body. */
 static size_t function(parser *p, const view *v, const token *t, size_t i, state *l) {
@@ -626,7 +676,7 @@ static size_t function(parser *p, const view *v, const token *t, size_t i, state
     return i;
 }
 /* Act on a reserved word where a command may start. Returns 0 if t is not one. */
-static size_t reserved(parser *p, const view *v, const token *t, state *l, char end) {
+static size_t reserved(parser *p, const view *v, const token *t, state *l) {
     static const char *const parts[] = {"then", "elif", "else", "fi", "do", "done", "esac", "}", NULL};
     size_t i = t->end, part = 0;
     if (t->flags) return 0;
@@ -654,12 +704,12 @@ static size_t reserved(parser *p, const view *v, const token *t, state *l, char 
     else if (is(p, t, "while") || is(p, t, "until")) { open_block(p, v, l, 'w', t->start); enter(l, START); }
     else if (is(p, t, "for") || is(p, t, "select")) {
         open_block(p, v, l, 'f', t->start); enter(l, START);
-        i = p->halt ? v->n : loop_header(p, v, i, l, end);
+        i = p->halt ? v->n : loop_header(p, v, i, l);
     } else if (is(p, t, "case")) {
         open_block(p, v, l, 'c', t->start); enter(l, START);
-        i = p->halt ? v->n : case_header(p, v, i, l, end);
+        i = p->halt ? v->n : case_header(p, v, i, l);
     } else if (is(p, t, "[[")) {
-        i = condition(p, v, t->start, i, l, end);
+        i = condition(p, v, t->start, i, l);
         enter(l, CLOSED); l->body = 1;
     } else if (is(p, t, "!")) {
         if (l->piped) return stop(p, v, t->start, UNEXPECTED);
@@ -686,21 +736,25 @@ static size_t reserved(parser *p, const view *v, const token *t, state *l, char 
 /* A ( or (( where a command may start. */
 static size_t parentheses(parser *p, const view *v, size_t i, state *l) {
     size_t inside = join(v, i + 1);
-    if (peek(v, inside) == '(') i = region(p, v, i, inside + 1, 'A', l->depth);
-    else if (l->depth == MW_SHELL_DEPTH) i = region(p, v, i, i + 1, 'C', l->depth);
-    else i = list(p, v, i + 1, l->depth + 1, ')', l->joined, l->heredocs);
+    if (peek(v, inside) == '(') i = region(p, v, i, inside + 1, 'A', BARE, l->depth);
+    else if (l->depth == MW_SHELL_DEPTH) {
+        p->waiting = p->heredocs > l->heredocs;
+        i = region(p, v, i, i + 1, 'C', BARE, l->depth);
+        p->waiting = 0;
+    }
+    else i = list(p, v, i + 1, l->depth + 1, ')', l->close, l->joined, l->heredocs);
     enter(l, CLOSED); l->body = 1;
     return i;
 }
 /* Read ; & | and their doubled forms. */
-static size_t separator(parser *p, const view *v, size_t i, state *l, char end) {
+static size_t separator(parser *p, const view *v, size_t i, state *l) {
     size_t j = join(v, i + 1), k;
     char c = v->s[i], d = peek(v, j);
     if (c == ';' && (d == ';' || d == '&')) {
         if (top(p, l) != 'c' || l->need) return stop(p, v, i, UNEXPECTED);
         k = join(v, j + 1);
         l->joined = ";";
-        return patterns(p, v, d == ';' && peek(v, k) == '&' ? k + 1 : j + 1, l, end);
+        return patterns(p, v, d == ';' && peek(v, k) == '&' ? k + 1 : j + 1, l);
     }
     int twice = c != ';' && c == d, both = c == '|' && d == '&', ends = c != '|' && !twice;
     if (l->phase == START && !(c == ';' && l->prefix && !l->need)) return stop(p, v, i, UNEXPECTED);
@@ -709,11 +763,36 @@ static size_t separator(parser *p, const view *v, size_t i, state *l, char end) 
     if (!ends) { l->need = 1; l->need_at = i; l->piped = c == '|' && !twice; }
     return twice || both ? j + 1 : i + 1;
 }
+/* Whether a word directly before < or > names its descriptor: a number that fits
+ * an int, {name} or {name[subscript]}. Returns -1 when that is unclear. */
+static int descriptor(const parser *p, const view *v, const token *t) {
+    const char *s = p->scratch + t->mark;
+    size_t n = t->size, i = 0, open = 0;
+    if (t->flags & MW_WORD_QUOTED) { s = v->s + t->start; n = t->end - t->start; }
+    else if (n && digit(*s)) {
+        uint64_t value = 0;
+        for (; i < n && digit(s[i]) && value <= INT32_MAX; i++) value = value * 10 + (uint64_t)(s[i] - '0');
+        return i == n && value <= INT32_MAX;
+    }
+    if (n < 3 || *s != '{' || s[n-1] != '}') return 0;
+    s++; n -= 2;
+    while (i < n && (letter(s[i]) || digit(s[i]))) i++;
+    if (i == n) return !t->flags && name(s, n);
+    if (s[i] == '\\') return -1;
+    if (!name(s, i) || s[i] != '[' || s[n-1] != ']' || i + 2 == n) return 0;
+    int plain = 1;
+    for (size_t k = i; k < n; k++) if (among(s[k], "'\"\\$`")) plain = 0;
+    for (size_t k = i; k < n; k++) {
+        if (s[k] == '[') { open++; if (!plain && k > i) return -1; }
+        if (s[k] == ']' && !--open && k + 1 < n) return plain ? 0 : -1;
+    }
+    return !open;
+}
 /* Read commands until the end of the view, or past the closing parenthesis
  * when end is ')' for a subshell or '$' for a substitution. Here-documents
  * from heredocs up belong to this line; a subshell shares its parent's. */
-static size_t list(parser *p, const view *v, size_t i, unsigned depth, char end, const char *joined, size_t heredocs) {
-    state l = {.depth = depth, .blocks = p->blocks, .heredocs = heredocs, .joined = joined, .command = NOWHERE};
+static size_t list(parser *p, const view *v, size_t i, unsigned depth, char end, int close, const char *joined, size_t heredocs) {
+    state l = {.depth = depth, .blocks = p->blocks, .heredocs = heredocs, .joined = joined, .command = NOWHERE, .close = close};
     while (!p->halt) {
         i = blanks(v, i);
         if (i >= v->n) break;
@@ -721,7 +800,7 @@ static size_t list(parser *p, const view *v, size_t i, unsigned depth, char end,
         if (c == '#') { i = comment(v, i); continue; }
         if (c == '\n') {
             if (l.phase != START || (l.prefix && !l.need)) { enter(&l, START); l.joined = "\n"; l.body = 1; }
-            i = newline(p, v, i, &l, end); continue;
+            i = newline(p, v, i, &l); continue;
         }
         if (c == ')') {
             if (!end || p->blocks > l.blocks || l.need || (end == ')' && !l.body && l.phase == START)) return stop(p, v, i, UNEXPECTED);
@@ -729,7 +808,7 @@ static size_t list(parser *p, const view *v, size_t i, unsigned depth, char end,
         }
         int redirects = redirection_at(v, i);
         if (top(p, &l) == 'f' && !word_at(v, i)) return stop(p, v, i, UNEXPECTED);
-        if (!redirects && among(c, ";&|")) { i = separator(p, v, i, &l, end); continue; }
+        if (!redirects && among(c, ";&|")) { i = separator(p, v, i, &l); continue; }
         if (c == '(') {
             if (l.phase != START) return stop(p, v, i, UNEXPECTED);
             i = parentheses(p, v, i, &l); continue;
@@ -738,25 +817,22 @@ static size_t list(parser *p, const view *v, size_t i, unsigned depth, char end,
         if (!redirects) {
             token t = word(p, v, i, depth, l.phase == START || (l.phase == COMMAND && !l.named) ? FIRST : ARGUMENT);
             if (p->halt) break;
-            const char *text = p->scratch + t.mark;
-            size_t digits = 0;
-            while (digits < t.size && digit(text[digits])) digits++;
-            redirects = !t.flags && t.size && redirection_at(v, t.end) && v->s[t.end] != '&' &&
-                (digits == t.size || (t.size > 2 && text[0] == '{' && text[t.size-1] == '}' && name(text + 1, t.size - 2)));
+            if (redirection_at(v, t.end) && v->s[t.end] != '&') redirects = descriptor(p, v, &t);
+            if (redirects < 0) return stop(p, v, i, "this redirection is not analysed, nor is the text after it");
             if (redirects) {
                 if (top(p, &l) == 'f') return stop(p, v, i, UNEXPECTED);
                 i = t.end;
             }
             else {
                 if (l.phase != COMMAND) {
-                    size_t next = reserved(p, v, &t, &l, end);
+                    size_t next = reserved(p, v, &t, &l);
                     if (next) { i = next; continue; }
                     if (l.phase == CLOSED || top(p, &l) == 'f') return stop(p, v, i, UNEXPECTED);
                     next = blanks(v, t.end);
                     if (peek(v, next) == '(') {
-                        size_t close = blanks(v, next + 1);
-                        if (t.flags || peek(v, close) != ')') return stop(p, v, i, UNEXPECTED);
-                        i = function(p, v, &t, close + 1, &l); continue;
+                        size_t after = blanks(v, next + 1);
+                        if (t.flags || peek(v, after) != ')') return stop(p, v, i, UNEXPECTED);
+                        i = function(p, v, &t, after + 1, &l); continue;
                     }
                 }
                 add_word(p, v, &l, &t);
@@ -805,13 +881,13 @@ mw_shell *mw_shell_parse(const char *input, size_t size) {
     if (memchr(input, '\0', size)) { r->error = "the command line contains a NUL byte"; return r; }
     if (!mw_utf8(input, size)) { r->error = "the command line is not valid UTF-8"; return r; }
     parser p; /* Its tables are written before they are read, so they are not cleared. */
-    p.shell = r; p.size = size; p.halt = 0;
+    p.shell = r; p.size = size; p.halt = p.waiting = 0;
     p.used = p.modes = p.words = p.stored = p.blocks = p.heredocs = 0;
     p.scratch = mw_alloc(size); p.mode = mw_alloc(size + 1);
     p.capacity = size * (MW_SHELL_DEPTH + 1) + MW_SHELL_WORDS;
     r->text = mw_alloc(p.capacity);
     view v = {input, size, NULL};
-    list(&p, &v, 0, 0, 0, "", 0);
+    list(&p, &v, 0, 0, 0, 0, "", 0);
     if (r->error) { r->commands = r->notes = 0; r->truncated = 0; }
     else arrange(&p);
     free(p.scratch); free(p.mode);

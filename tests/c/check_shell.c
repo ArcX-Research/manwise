@@ -39,7 +39,7 @@ static void render(const mw_shell *r, mw_buffer *b) {
 }
 /* What must hold for any input. */
 static void check(const mw_shell *r, const char *input, size_t size) {
-    size_t words = 0, commands = mw_shell_commands(r), notes = mw_shell_notes(r), previous = 0;
+    size_t words = 0, stored = 0, commands = mw_shell_commands(r), notes = mw_shell_notes(r);
     assert(commands <= MW_SHELL_COMMANDS && notes <= MW_SHELL_NOTES);
     assert(!mw_shell_command_at(r, commands) && !mw_shell_note_at(r, notes));
     if (mw_shell_error(r)) assert(!commands && !notes && !mw_shell_truncated(r));
@@ -47,22 +47,22 @@ static void check(const mw_shell *r, const char *input, size_t size) {
         const mw_shell_command *c = mw_shell_command_at(r, i);
         size_t end = c->offset + c->length, last = c->offset;
         assert(c->count && c->assignments <= c->count && c->depth <= MW_SHELL_DEPTH && c->joined);
-        assert(c->offset <= size && c->length <= size - c->offset && c->offset >= previous);
-        previous = c->offset; words += c->count;
+        assert(c->offset <= size && c->length <= size - c->offset && (!i || c->offset > mw_shell_command_at(r, i - 1)->offset)); /* Never reported twice. */
+        words += c->count;
         for (size_t j = 0; j < c->count; j++) {
             const mw_shell_word *w = &c->words[j];
             size_t length = 0;
             while (length <= MW_SHELL_WORD && w->text[length]) length++;
             assert(length <= MW_SHELL_WORD && mw_utf8(w->text, length) && w->literal <= length);
             assert(w->length && w->offset >= last && w->offset <= end && w->length <= end - w->offset);
-            last = w->offset + w->length;
+            last = w->offset + w->length; stored += length;
             assert(((w->flags & MW_WORD_ASSIGNMENT) != 0) == (j < c->assignments));
             if (!(w->flags & (MW_WORD_DYNAMIC | MW_WORD_GLOB))) assert(w->literal == length);
             if (!w->flags && !memchr(input + w->offset, '\\', w->length))
                 assert(w->length == length && !memcmp(w->text, input + w->offset, length));
         }
     }
-    assert(words <= MW_SHELL_WORDS);
+    assert(words <= MW_SHELL_WORDS && stored <= size * (MW_SHELL_DEPTH + 1));
     for (size_t i = 0; i < notes; i++) {
         const mw_shell_note *n = mw_shell_note_at(r, i);
         assert(n->offset <= size && n->length <= size - n->offset && n->reason && *n->reason);
@@ -209,6 +209,28 @@ static const example expansions_cases[] = {
     {"${a:-${b:-${c}}}", "<${a:-${b:-${c}}}>D0"},
     {"${x:-`a`}", "<${x:-`a`}>D0 1<a>"},
     {"${x//\"$(a)\"/}", "<${x//\"$(a)\"/}>D0 1<a>"},
+    {"a \"${u:-`b \\\"c d\\\"`}\"", "<a><${u:-`b \\\"c d\\\"`}>QD0 1<b><\"c>Q<d\">Q"},
+    {"a \"${u:-\"`b \\\"c d\\\"`\"}\"", "<a><${u:-\"`b \\\"c d\\\"`\"}>QD0 !9+11"},
+    {"a \"${u:-\"`b c`\"}\"", "<a><${u:-\"`b c`\"}>QD0 1<b><c>"},
+    {"a ${u:-\"`b \\\"c d\\\"`\"}", "<a><${u:-\"`b \\\"c d\\\"`\"}>D0 1<b><c d>Q"},
+    {"a ${u:-`b \\\"c d\\\"`}", "<a><${u:-`b \\\"c d\\\"`}>D0 1<b><\"c>Q<d\">Q"},
+    {"a \"$[ `b \\\"c d\\\"` ]\"", "<a><$[ `b \\\"c d\\\"` ]>QD0 1<b><c d>Q"},
+    {"a \"$[ (1+`b \\\"c d\\\"`) ]\"", "<a><$[ (1+`b \\\"c d\\\"`) ]>QD0 1<b><c d>Q"},
+    {"a $[ `b \\\"c d\\\"` ]", "<a><$[ `b \\\"c d\\\"` ]>D0 1<b><\"c>Q<d\">Q"},
+    {"a \"$((`b \\\"c d\\\"`))\"", "<a><$((`b \\\"c d\\\"`))>QD0 1<b><\"c>Q<d\">Q"},
+    {"a \"$((\"`b \\\"c d\\\"`\"))\"", "<a><$((\"`b \\\"c d\\\"`\"))>QD0 !7+11"},
+    {"a $((\"`b \\\"c d\\\"`\"))", "<a><$((\"`b \\\"c d\\\"`\"))>D0 1<b><c d>Q"},
+    {"a \"${u:-$[`b \\\"c d\\\"`]}\"", "<a><${u:-$[`b \\\"c d\\\"`]}>QD0 1<b><\"c>Q<d\">Q"},
+    {"a @(\"`b \\\"c d\\\"`\")", "<a><@(\"`b \\\"c d\\\"`\")>G0 1<b><c d>Q"},
+    {"a[\"`b \\\"c d\\\"`\"]=1", "<a[\"`b \\\"c d\\\"`\"]=1>AD2 1<b><c d>Q"},
+    {"a[${u:-\"`b \\\"c d\\\"`\"}]=1", "<a[${u:-\"`b \\\"c d\\\"`\"}]=1>AD2 !8+11"},
+    {"a=(\"`b \\\"c d\\\"`\")", "<a=(\"`b \\\"c d\\\"`\")>AD2 1<b><c d>Q"},
+    {"a \"${u:-'$(b)'}\"", "<a><${u:-'$(b)'}>QD0 !8+6"},
+    {"a ${u:-'$(b)'}", "<a><${u:-'$(b)'}>D0"},
+    {"a \"${u#'x'}\"", "<a><${u#'x'}>QD0"},
+    {"a $(( '`b`' ))", "<a><$(( '`b`' ))>D0 !6+5"},
+    {"a $(( ${u:-$'`b`'} ))", "<a><$(( ${u:-$'`b`'} ))>D0 !12+5"},
+    {"a $(( (${u:-<(b)}) ))", "<a><$(( (${u:-<(b)}) ))>D0"},
 };
 static const example globs_cases[] = {
     {"*.c", "<*.c>G0"},
@@ -303,6 +325,27 @@ static const example redirections_cases[] = {
     {"a >\\\n> f", "<a>"},
     {"a 2>&1 >f -x | b", "<a><-x> | <b>"},
     {"a > f; b", "<a> ; <b>"},
+    {"a p <& -x", "<a><p><x>"},
+    {"a p 2>& -x q", "<a><p><x><q>"},
+    {"a p >&-x", "<a><p><x>"},
+    {"a >& \\\n -x", "<a><x>"},
+    {"a >& \"-\" x", "<a><x>"},
+    {"a 2147483647>f b", "<a><b>"},
+    {"a 2147483648>f b", "<a><2147483648><b>"},
+    {"a 0002147483647>f b", "<a><b>"},
+    {"a 99999999999999999999999>f b", "<a><99999999999999999999999><b>"},
+    {"a {v[1]}>f b", "<a><b>"},
+    {"{v[1]}>f b", "<b>"},
+    {"a {v[\"k\"]}>f b", "<a><b>"},
+    {"a {v[$n]}>f b", "<a><b>"},
+    {"a {v[$(b)]}>f c", "<a><c> 1<b>"},
+    {"a {v[a[0]]}>f b", "<a><b>"},
+    {"a {v[]}>f b", "<a><{v[]}><b>"},
+    {"a {v[a]b]}>f c", "<a><{v[a]b]}>G2<c>"},
+    {"a {v}[1]>f b", "<a><{v}[1]>G3<b>"},
+    {"a {1v[1]}>f b", "<a><{1v[1]}>G3<b>"},
+    {"a {v[\"]\"]}>f b", "<a> !2+12"},
+    {"a {v\\\n[\"k\"]}>f b", "<a> !2+14"},
 };
 static const example documents_cases[] = {
     {"a <<E", "<a>"},
@@ -326,6 +369,26 @@ static const example documents_cases[] = {
     {"a <<E\nx\\\nE\nE\nb", "<a> NL <b>"},
     {"a <<E\nit's \"\nE\nb", "<a> NL <b>"},
     {"a <<\"\"\nx\n\nb", "<a> NL <b>"},
+    {"a <<\"E\nF\"\nx\nE\nF\nb", "<a> !2+15"},
+    {"a <<$'E\\nF'\nx\nE\nF\nb", "<a> !2+17"},
+    {"a <<E\\\nF\nx\nEF\nb", "<a> NL <b>"},
+    {"$(a <<E\nx\nE b)\n( c\nE\n)", "<$(a <<E\nx\nE b)>D0 1<a> NL 1<b> NL 1<c> NL 1<E>"},
+    {"x=$(a <<E\nhello\nE )\nb", "<x=$(a <<E\nhello\nE )>AD2 1<a> NL <b>"},
+    {"x=$( (a <<E\ny\nE) )\nb", "<x=$( (a <<E\ny\nE) )>AD2 2<a> NL <b>"},
+    {"$(a <<E\n$(b)\nEx \"q)\"\n)", "<$(a <<E\n$(b)\nEx \"q)\"\n)>D0 1<a> 2<b> NL 1<x><q)>Q"},
+    {"$(a <<\\E\ny\nE\\) c)", "<$(a <<\\E\ny\nE\\) c)>D0 1<a> NL 1<)>Q<c>"},
+    {"$(a <<E\ny\nE\\\n b)", "<$(a <<E\ny\nE\\\n b)>D0 1<a> NL 1<b>"},
+    {"a <(b <<E\ny\nE c)", "<a><<(b <<E\ny\nE c)>D0 1<b> NL 1<c>"},
+    {"(a <<E\ny\nE b)\nE\n)", "1<a>"},
+    {"$(a <<E <<F\ny\nE F b)\nF\n)", "<$(a <<E <<F\ny\nE F b)\nF\n)>D0 1<a>"},
+    {"$(a <<E\ny\nE c\nE\n)", "<$(a <<E\ny\nE c\nE\n)>D0 1<a>"},
+    {"a <<E\n${u:-`b \\\"c d\\\"`}\nE", "<a> 1<b><\"c>Q<d\">Q"},
+    {"a <<E\n`b \\\"c d\\\"`\nE", "<a> 1<b><\"c>Q<d\">Q"},
+    {"a <<E\n${u:-\"`b \\\"c d\\\"`\"}\nE", "<a> !12+11"},
+    {"(a <<E)\n$(b)\nE", "1<a> 2<b>"},
+    {"(a <<E\n$(b)\nE\n)", "1<a> 2<b>"},
+    {"a <<E; (b\n$(c)\nE\n)", "<a> ; 1<b> 2<c>"},
+    {"a <<E; ((1+\n1))\nx\nE\nb", "<a> NL <b>"},
 };
 static const example nesting_cases[] = {
     {"echo $(a)", "<echo><$(a)>D0 1<a>"},
@@ -406,6 +469,8 @@ static const example reserved_cases[] = {
     {"i\\\nf a; then b; fi", "<a> ; <b>"},
     {"{a; }", "<{a> !4+1"},
     {"if a; then { b; (c); }; fi; d", "<a> ; <b> ; 1<c> ; <d>"},
+    {"for x \"do\" b; done", "!6+12"},
+    {"for x { c; }", "<c>"},
 };
 static const example comments_cases[] = {
     {"# a", ""},
@@ -492,6 +557,9 @@ static const example notes_cases[] = {
     {"$(a; )) b", "<$(a; )>D0 1<a> !6+3"},
     {"f() ; a", "!0+3 !4+3"},
     {"a; f() b", "<a> ; <b> !3+3"},
+    {"for x $(a); do b; done", "1<a> !6+16"},
+    {"for x `a` <(b); do c; done", "1<a> !6+20"},
+    {"select x \"$(a)\" in b; do c; done", "1<a> !9+23"},
 };
 static const example depth_cases[] = {
     {"((((((1))))))", ""},
@@ -506,6 +574,9 @@ static const example depth_cases[] = {
     {"a $(b $(c $(d $(e <<F))))", "<a> 1<b> 2<c> 3<d> 4<e> !14+11"},
     {"a $(b $(c $(d $(e <<<\")\")))) z", "<a><$(b $(c $(d $(e <<<\")\"))))>D0<z> 1<b><$(c $(d $(e <<<\")\")))>D0 2<c><$(d $(e <<<\")\"))>D0 3<d><$(e <<<\")\")>D0 4<e>"},
     {"${a:-${b:-$(c $(d $(e $(f $(g h)))))}}", "<${a:-${b:-$(c $(d $(e $(f $(g h)))))}}>D0 1<c><$(d $(e $(f $(g h))))>D0 2<d><$(e $(f $(g h)))>D0 3<e><$(f $(g h))>D0 4<f><$(g h)>D0 !26+6"},
+    {"a <<E; ( ( ( ( ( b\nc\nE\n) ) ) ) )\nd", "<a> !15+19"},
+    {"a <<E\nx\nE\n( ( ( ( ( b\n) ) ) ) ); d", "<a> ; <d> !18+5"},
+    {"( ( ( (a <<E; (b\nE\n) ) ) ) )\nd", "4<a> !14+16"},
 };
 
 /* Spans, as {command} followed by its [words], cut from the input. */
@@ -611,11 +682,24 @@ static void limits(void) {
     }
     r = repeated("a ", "${b:-", 600, ""); assert(mw_shell_error(r)); mw_shell_free(r);
 
+    /* The text of a word is kept at every depth, at most once in each. */
+    static const char *const headers[] = {"", "a ", "for x ", "for x in ", "select x ", "case ", "case x in ", "a <<", "a >", "a=", "a[", "[[ ", "function "};
+    for (size_t i = 0; i < sizeof(headers) / sizeof(headers[0]); i++) for (size_t depth = 1; depth <= MW_SHELL_DEPTH + 2; depth++)
+        for (size_t n = 90; n <= MW_SHELL_INPUT - 32; n += n < 260 ? 1 : 767) {
+            size_t size = strlen(headers[i]);
+            memcpy(line, headers[i], size);
+            for (size_t k = 0; k < depth; k++) { line[size++] = '$'; line[size++] = '('; }
+            memset(line + size, 'a', n); size += n;
+            memset(line + size, ')', depth); size += depth;
+            mw_shell_free(parse(line, size));
+        }
+
     /* Each reason names what was not understood. */
     static const example reasons[] = {
         {"a )", "unexpected token"}, {"a &&", "missing"}, {"{ a;", "not closed"}, {"[[ a", "not closed"}, {"a >", "no target"},
         {"f() { a; }", "function"}, {"coproc a", "coproc"}, {"a ${ b; }", "${ command; }"}, {"((a); b)", "not arithmetic"},
-        {"a $(b <<E)\nx\nE", "cannot be located"}, {"a <<$b", "delimiter"}, {"( ( ( ( ( a ) ) ) ) )", "too deeply"},
+        {"a $(b <<E)\nx\nE", "cannot be located"}, {"a <<$b", "delimiter"}, {"a <<'E\nF'", "delimiter"}, {"a {v[\"]\"]}>f", "redirection"},
+        {"a \"${b:-'$(c)'}\"", "context"}, {"a \"${b:-\"`c \\\"d\\\"`\"}\"", "context"}, {"a <<E; ( ( ( ( ( b\nE\n) ) ) ) )", "body starts inside"}, {"( ( ( ( ( a ) ) ) ) )", "too deeply"},
         {"a $(b $(c $(d $(e `f`))))", "too deeply"}, {"a <<E b=(1\n2)\nE", "array"},
         {"a $(b $(c $(d $(e $(case x in x) f;; esac)))))", "too deeply"}, {"a $(b $(c $(d $(e $(f <<E\n)\nE\n)))))", "too deeply"}};
     for (size_t i = 0; i < sizeof(reasons) / sizeof(reasons[0]); i++)
@@ -623,9 +707,29 @@ static void limits(void) {
     puts("input, table and nesting limit checks passed");
 }
 
+/* A long line that nests properly, so that its words are kept at every depth. */
+static size_t nested(uint32_t *state, char *data, size_t capacity);
 static uint32_t random_word(uint32_t *state) {
     *state = *state * 1664525U + 1013904223U;
     return *state >> 8; /* The low bits of this generator repeat quickly. */
+}
+static size_t nested(uint32_t *state, char *data, size_t capacity) {
+    static const char *const starts[] = {"", "for x ", "for x in ", "select x ", "case ", "case x in ", "a[", "a=", "a <<", "a >", "a <<E; ", "[[ ", "{v["};
+    static const struct { const char *open, *close; } pairs[] = {{"$(", ")"}, {"$(", ")"}, {"$(", ")"}, {"\"$(", ")\""}, {"<(", ")"}, {"( ", " )"},
+        {"${u:-", "}"}, {"$((", "))"}, {"b=(", ")"}, {"`", "`"}, {"$(a ", " b)"}, {"$(for x ", "; do b; done)"}, {"\"", "\""}, {"$(a <<E\n", "\nE )"}};
+    size_t open[12], depth = random_word(state) % 12, n = 0, tail = 0;
+    const char *start = starts[random_word(state) % (sizeof(starts) / sizeof(starts[0]))];
+    n = strlen(start); memcpy(data, start, n);
+    for (size_t i = 0; i < depth; i++) {
+        open[i] = random_word(state) % (sizeof(pairs) / sizeof(pairs[0]));
+        size_t size = strlen(pairs[open[i]].open);
+        memcpy(data + n, pairs[open[i]].open, size); n += size; tail += strlen(pairs[open[i]].close);
+    }
+    size_t body = random_word(state) % 4 ? random_word(state) % 400 : random_word(state) % (capacity - n - tail);
+    uint32_t space = random_word(state) % 3 ? 0 : 1 + random_word(state) % 60;
+    for (size_t i = 0; i < body; i++) data[n++] = space && random_word(state) % space == 0 ? ' ' : 'a';
+    while (depth--) { size_t size = strlen(pairs[open[depth]].close); memcpy(data + n, pairs[open[depth]].close, size); n += size; }
+    return n;
 }
 static void fuzz(void) {
     static const char *const fragments[] = {" ", " ", "\n", "\t", ";", "&", "|", "&&", "||", "|&", ";;", ";&", "(", ")", "((", "))",
@@ -639,11 +743,12 @@ static void fuzz(void) {
     uint32_t state = 0x7368656cU;
     size_t read = 0, found = 0, refusals = 0;
     for (size_t i = 0; i < total; i++) {
-        size_t n = 0, kind = i % 8, most = i % 512 == 1 ? sizeof(data) - 32 : random_word(&state) % 96;
-        while (n < most) {
+        size_t n = 0, kind = i % 8, most = i % 256 == 1 ? sizeof(data) - 32 : random_word(&state) % 96;
+        if (kind == 3) n = nested(&state, data, MW_SHELL_INPUT);
+        else while (n < most) {
             uint32_t r = random_word(&state);
             if (kind == 0) data[n++] = (char)(r >> 8);                             /* Any byte. */
-            else if (kind == 1 && i % 512 != 1) data[n++] = (char)(32 + r % 95);  /* Printable ASCII. */
+            else if (kind == 1 && i % 256 != 1) data[n++] = (char)(32 + r % 95);  /* Printable ASCII. */
             else if (kind == 2 && r % 16 == 0) data[n++] = (char)(r >> 8);         /* Damaged fragments. */
             else { const char *f = fragments[r % count]; size_t size = strlen(f); memcpy(data + n, f, size); n += size; }
         }
