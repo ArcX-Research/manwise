@@ -99,7 +99,7 @@ static loaded load(const char *candidates, const char *subsection) {
     loaded l;
     memset(&l, 0, sizeof(l));
     FILE *file = tmpfile(); assert(file);
-    mw_load request = {candidates, subsection, fileno(file)};
+    mw_load request = {candidates, subsection, fileno(file), MW_TRUST_SHARED};
     char *report = mw_source_load(&request); assert(report);
     l.code = mw_source_report(report, strlen(report), candidates, &l.source, &l.usable, l.message, sizeof(l.message));
     free(report);
@@ -773,7 +773,7 @@ static void child(void) {
     /* As the server runs it: forked without a new program, in its own process group, holding nothing of its parent's. */
     int spare[2]; assert(!pipe(spare));
     FILE *other = tmpfile(), *text = tmpfile(); assert(other && text);
-    mw_load request = {in("r/man1/main.1"), NULL, fileno(text)};
+    mw_load request = {in("r/man1/main.1"), NULL, fileno(text), MW_TRUST_SHARED};
     mw_child loader = {MW_ROLE_LOADER, fileno(text), only_text, &request};
     mw_process p;
     assert(mw_spawn(&p, NULL, "/", mw_now() + 10000, &loader));

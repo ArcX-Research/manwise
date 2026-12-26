@@ -141,6 +141,21 @@ class RankingTests(Scripted):
         self.assertEqual(names(printf), ["printf(1)", "printf(3)", "fprintf(3)", "sprintf(3)"])
         self.assertEqual(printf["results"][0]["description"], "formatted output")
 
+    def test_unlisted_names_are_checked_before_they_reach_search(self):
+        root = self.root(index="", pages=["man1/exact.1", "man3/exact.3"])
+        # Even when the first result qualifies, do not add an untrusted alternative.
+        (root / "man3/exact.3").chmod(0o666)
+        self.assertEqual(names(self.search(root, query="exact")), ["exact(1)", "exact(3)"])
+        self.assertEqual(names(self.search(root, "--source-trust", "user", query="exact")), ["exact(1)"])
+        # Refuse the chosen page before even trying to decompress untrusted bytes.
+        page = root / "man1/exact.1"
+        page.write_bytes(b"\x1f\x8btruncated")
+        page.chmod(0o666)
+        with Session(args=["--manpath", str(root), "--source-trust", "user"]) as s:
+            result = s.tool("search_manuals", query="exact")
+        self.assertTrue(result["isError"], result)
+        self.assertEqual(result["structuredContent"]["code"], "untrusted_source")
+
     def test_section_is_exact_and_applied_by_the_server(self):
         root = self.root()
         # The scripted viewer ignores -S, as mandoc does.
