@@ -216,6 +216,9 @@ class IndexStateTests(Scripted):
         self.assertIn("different or more general word", data["hint"])
         self.assertIn("read_manual", data["hint"])
         self.assertNotIn("without a section", data["hint"])
+        # A small index of a custom manual directory is recognised as working too.
+        small = self.search(self.root(index="frob(3) - widget functions\n", pages=()), query="zebra")
+        self.assertEqual((small["results"], small["index"]), ([], "ok"))
 
     def test_empty_index_still_finds_exact_names(self):
         root = self.root(index="")
