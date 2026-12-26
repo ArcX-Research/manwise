@@ -364,6 +364,14 @@ class SourceTests(unittest.TestCase):
         self.addCleanup(os.chmod, self.root / "man3", 0o755)
         self.refused(read(self.root, "--source-trust", "user", topic="alias", section="3"), "untrusted_source")
 
+    def test_shared_alias_cannot_borrow_the_trust_of_its_target(self):
+        self.page("man1/wise.1")
+        self.page("man1/alias.1", ".so man1/wise.1\n").chmod(0o666)
+        with Session(binary="manwise", args=["--manpath", str(self.root), "--source-trust", "user"]) as s:
+            self.refused(s.tool("read_manual", topic="alias"), "untrusted_source")
+            self.refused(s.tool("search_manuals", query="alias"), "untrusted_source")
+            self.assertFalse(s.tool("read_manual", topic="wise")["isError"])
+
     def test_shared_section_cannot_redirect_to_a_trusted_page_or_supply_descriptions(self):
         target = self.page("man1/wise.1")
         self.page("man3/unsafe.3", '.TH UNSAFE 3\n.SH NAME\nunsafe \\- PRIVATE index text\n')

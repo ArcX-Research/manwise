@@ -116,6 +116,7 @@ typedef struct {
 typedef struct {
     const char *path;
     int trust, index;
+    const char *alias; /* Requested name if the viewer followed a redirect. */
     char filtered[MW_SOURCE + 1]; /* -M argument filled in the child. */
 } mw_roots;
 typedef struct {
@@ -124,7 +125,7 @@ typedef struct {
     int (*work)(void *state); /* What a loader runs; its result is the exit status. */
     void *state;
     const char *manpath, *candidates; /* Loader read rules, restricted to these roots and resolved files. */
-    mw_roots *roots; /* A resolver with a trust restriction, or NULL. */
+    mw_roots *roots; /* Root and redirect checks for a restricted request, or NULL. */
 } mw_child;
 typedef struct {
     char topic[129], section[17];

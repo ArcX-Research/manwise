@@ -121,9 +121,10 @@ static void lower(struct rlimit *limit, rlim_t most) {
 }
 /* Whether PATH is in one of the colon-separated directories. */
 static int beneath(const char *directories, const char *path) {
+    size_t length = strlen(path);
     for (const char *p = directories ? directories : ""; *p; p += *p == ':') {
         size_t n = strcspn(p, ":");
-        if (n && !strncmp(path, p, n) && (n == 1 || path[n] == '/' || !path[n])) return 1;
+        if (n && n <= length && !memcmp(path, p, n) && (n == 1 || n == length || path[n] == '/')) return 1;
         p += n;
     }
     return 0;
@@ -673,8 +674,11 @@ static void wait_for(mw_process *p) {
 }
 static int has_line(const char *text, const char *line) {
     size_t n = strlen(line);
-    for (const char *p = text; p && *p; p = strchr(p, '\n'), p += p != NULL)
+    for (const char *p = text; p && *p;) {
         if (!strncmp(p, line, n) && (p[n] == '\n' || !p[n])) return 1;
+        p = strchr(p, '\n');
+        if (p) p++;
+    }
     return 0;
 }
 /* Says in WHY how a viewer run ended when it did not end well, and in SAID

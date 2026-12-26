@@ -270,14 +270,14 @@ static int walk(const char *path, reached *r) { return inspect_path(path, r, 0);
  * A rejection leaves exact resolution available where the loader can
  * still check individual files. Never invoke the viewer with an empty -M,
  * which would add the default directories back on some systems. */
-static int trusted_tree(const char *path, int trust, int index, unsigned depth, unsigned *budget) {
+static int trusted_tree(const char *path, int trust, int index, const char *alias, unsigned depth, unsigned *budget) {
     reached r;
     if (inspect_path(path, &r, 1) != REACHED || r.trust > trust) return 0;
     if (!S_ISDIR(r.st.st_mode)) return depth != 0;
     /* A sticky parent is fine while walking to a directory the user owns.
      * As a manual directory itself it would still allow new entries. */
     if (mw_trust_of((mode_t)(r.st.st_mode & ~(mode_t)S_ISVTX), r.st.st_uid, r.st.st_gid, geteuid()) > trust) return 0;
-    if (depth && !index) return 1;
+    if (depth && !index && !alias) return 1;
     if (depth >= 4) return 0;
     DIR *dir = opendir(path);
     if (!dir) return 0;
@@ -292,13 +292,14 @@ static int trusted_tree(const char *path, int trust, int index, unsigned depth, 
         (*budget)--;
         if (!depth && strncmp(name, "man", 3) && strncmp(name, "cat", 3) &&
             (!index || (strncmp(name, "whatis", 6) && strncmp(name, "index.", 6)))) continue;
+        if (depth && alias && (strncmp(name, alias, strlen(alias)) || name[strlen(alias)] != '.')) continue;
         struct stat st;
         if (fstatat(dirfd(dir), name, &st, AT_SYMLINK_NOFOLLOW) ||
             mw_trust_of(st.st_mode, st.st_uid, st.st_gid, geteuid()) > trust) { ok = 0; break; }
         if (S_ISREG(st.st_mode)) continue;
         char child[MW_PATH + 1];
         int n = snprintf(child, sizeof(child), "%s/%s", path, name);
-        if (n < 0 || (size_t)n >= sizeof(child) || !trusted_tree(child, trust, index, depth + 1, budget)) { ok = 0; break; }
+        if (n < 0 || (size_t)n >= sizeof(child) || !trusted_tree(child, trust, index, alias, depth + 1, budget)) { ok = 0; break; }
     }
     closedir(dir);
     return ok;
@@ -311,7 +312,10 @@ int mw_trusted_roots(mw_roots *roots) {
         if (n > 1 && n <= MW_PATH && *p == '/') {
             char path[MW_PATH + 1];
             memcpy(path, p, n); path[n] = 0;
-            if (!strpbrk(path, "\n\r") && trusted_tree(path, roots->trust, roots->index, 0, &budget)) {
+            if (!strpbrk(path, "\n\r") && trusted_tree(path, roots->trust, roots->index, NULL, 0, &budget)) {
+                /* Some viewers replace a first-line .so stub with its target.
+                 * Never let the target's trust conceal an untrusted alias. */
+                if (roots->alias && !trusted_tree(path, roots->trust, 0, roots->alias, 0, &budget)) return 0;
                 if (used + (used != 0) + n > MW_SOURCE) return 0;
                 if (used) roots->filtered[used++] = ':';
                 memcpy(roots->filtered + used, path, n); used += n;
