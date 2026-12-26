@@ -39,8 +39,11 @@ def native_binary(binary, staging):
     if sys.platform == "darwin":
         archs = subprocess.check_output(["/usr/bin/lipo", "-archs", binary], text=True, timeout=10).split()
         if archs and set(archs) <= {"arm64", "x86_64"}:
-            # Preserve the Mach-O code signature. Debug symbols live in the separate dSYM.
-            return ("universal" if len(archs) > 1 else archs[0]), binary
+            # Even with a separate dSYM the Mach-O debug map names local
+            # source and object paths. Strip only the copy being bundled.
+            stripped = staging / "manwise"
+            subprocess.run(["/usr/bin/strip", "-S", "-o", stripped, binary], timeout=15, check=True)
+            return ("universal" if len(archs) > 1 else archs[0]), stripped
     if sys.platform == "linux":
         with binary.open("rb") as stream:
             header = stream.read(20)

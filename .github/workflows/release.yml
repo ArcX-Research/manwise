@@ -50,7 +50,7 @@ jobs:
           test "$(uname -m)" = "$ARCH"
           docker run --name manwise-release --init --network none --env TAG --env REPOSITORY manwise-release:ci \
             sh -ec 'gcc --version | head -n 1
-              make test CC=gcc
+              make test CC=gcc CFLAGS=-O2
               make check-hardening CC=gcc
               python3 scripts/python/package.py --release-tag "$TAG" --repository "$REPOSITORY"'
           mkdir dist
@@ -89,7 +89,7 @@ jobs:
         run: |
           test "$(uname -m)" = "$ARCH"
           cc --version
-          make test
+          make test CFLAGS=-O2
           make check-hardening
           python3 scripts/python/package.py --release-tag "$TAG" --repository "$REPOSITORY"
           cp build/manwise "dist/manwise-macos-$ARCH"

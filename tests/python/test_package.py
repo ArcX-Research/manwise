@@ -30,8 +30,10 @@ class PackageTests(unittest.TestCase):
                 [archive] = out.glob("*.mcpb")
                 return archive.read_bytes()
 
+            original = hashlib.sha256((BUILD / "manwise").read_bytes()).digest()
             first = archive_bytes()
             self.assertEqual(first, archive_bytes())
+            self.assertEqual(hashlib.sha256((BUILD / "manwise").read_bytes()).digest(), original)
             [bundle] = out.glob("*.mcpb")
             registry = json.loads((out / "server.json").read_bytes())
             [package] = registry["packages"]
@@ -48,6 +50,7 @@ class PackageTests(unittest.TestCase):
                 server = manifest["server"]
                 self.assertEqual(server["type"], "binary")
                 entry = server["entry_point"]
+                self.assertFalse(bytes(ROOT) in archive.read(entry), "bundle contains the absolute build directory")
                 self.assertEqual(server["mcp_config"]["command"], "${__dirname}/" + entry)
                 mode = archive.getinfo(entry).external_attr >> 16
                 self.assertEqual(mode, stat.S_IFREG | 0o755)
