@@ -48,7 +48,7 @@ int mw_source_plain(const char *path, size_t length) {
     size_t tail = length, slashes = 0;
     if (!length || length > MW_PATH || *path != '/') return 0;
     while (tail && slashes < 2) if (path[--tail] == '/') slashes++;
-    for (size_t i = 0; i < length; i++) {
+    for (size_t i = 1; i < length; i++) { /* The first character is already known to be '/'. */
         unsigned char c = (unsigned char)path[i];
         if (c < 32 || c == 127) return 0;
         if (c < 128) {
