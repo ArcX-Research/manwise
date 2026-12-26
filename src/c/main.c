@@ -53,6 +53,9 @@ static char *executable_path(const char *arg) {
     free(copy); return result;
 }
 int main(int argc, char **argv) {
+    /* The JSON library reports a failed allocation as an empty answer, which
+     * reads as bad input. Running out of memory ends the program instead. */
+    cJSON_InitHooks(&(cJSON_Hooks){mw_alloc, free});
     server.timeout_ms = 5000; server.trust = MW_TRUST_SHARED;
     if (atexit(cleanup)) return 2;
     int config = argc > 1 && !strcmp(argv[1], "client-config"), call = argc > 1 && !strcmp(argv[1], "call");
