@@ -10,10 +10,12 @@ static void parser(void) {
     const char *bad[] = {"", "{", "[}", "{}{}", "{\"x\":1,\"x\":2}", "{\"x\":01}",
         "{\"x\":1.}", "{\"x\":1e}", "{\"x\":1e999}", "{\"x\":NaN}",
         "{\"x\":\"\\u0000\"}", "{\"x\":\"\\ud800\"}", "{\"x\":\"\\z\"}",
-        "{\"x\":\"\xc0\xaf\"}", "{\"x\":\"\xed\xa0\x80\"}", "{\"x\":-}", "[1,]", NULL};
+        "{\"x\":\"\xc0\xaf\"}", "{\"x\":\"\xed\xa0\x80\"}", "{\"x\":-}", "[1,]",
+        /* Outside a string, no byte order mark or other non-ASCII character. */
+        "\xef\xbb\xbf{}", "{}\xef\xbb\xbf", "[\xc2\xa0" "1]", NULL};
     for (size_t i = 0; bad[i]; i++) assert(!mw_parse(bad[i], strlen(bad[i])));
     const char *good[] = {"{}", "[]", "{\"n\":-12.5e+1}", "{\"x\":\"\\\\u0000\"}",
-        "{\"x\":\"café 😀\"}", "{\"x\":\"\\ud83d\\ude00\"}", "[true,false,null]", NULL};
+        "{\"x\":\"café 😀\"}", "{\"x\":\"\\ud83d\\ude00\"}", "[true,false,null]", "{\"x\":\"\xef\xbb\xbf\"}", NULL};
     for (size_t i = 0; good[i]; i++) { cJSON *v = mw_parse(good[i], strlen(good[i])); assert(v); cJSON_Delete(v); }
     char deep[100]; memset(deep, '[', 40); memset(deep + 40, ']', 40); assert(!mw_parse(deep, 80));
     char nul[] = {'{', '}', 0, 'x'}; assert(!mw_parse(nul, sizeof(nul)));

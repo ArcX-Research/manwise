@@ -162,7 +162,8 @@ static int lexical(const char *s, size_t n, number_span *numbers, size_t *count)
             if (i < n && !strchr(" \t\r\n,}]", s[i])) return 0;
             if (*count == 2048) return 0;
             numbers[*count].start = begin; numbers[*count].size = i - begin; (*count)++;
-        } else if (c < 32 && c != '\t' && c != '\r' && c != '\n') return 0;
+        /* No byte above 127 belongs outside a string: cJSON would skip a byte order mark. */
+        } else if (c >= 128 || (c < 32 && c != '\t' && c != '\r' && c != '\n')) return 0;
     }
     return depth == 0;
 }
