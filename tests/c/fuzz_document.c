@@ -10,7 +10,6 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#include <unistd.h>
 
 /* Always on: defining NDEBUG must not turn the checks off. */
 #define CHECK(condition) \
@@ -65,11 +64,11 @@ static int forbidden(unsigned long c) {
 
 /* Choices that depend on the input but not on the fuzzer's own state. */
 static uint32_t pick(uint32_t *state) { *state = *state * 1664525U + 1013904223U; return *state >> 8; }
-static int lowest_free_descriptor(void) {
-    int fd = open("/dev/null", O_RDONLY);
-    CHECK(fd >= 0);
-    close(fd);
-    return fd;
+/* How many of the low descriptors are open: a document holds three of them. */
+static int open_descriptors(void) {
+    int count = 0;
+    for (int fd = 0; fd < 128; fd++) if (fcntl(fd, F_GETFD) != -1) count++;
+    return count;
 }
 
 /* All of a finished document: line i is at text + records[i].offset, and every
@@ -192,7 +191,7 @@ int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size) {
     mw_line record;
     if (size > MW_INPUT) return 0;
     for (size_t i = 0; i < size; i++) state = (state ^ data[i]) * 16777619U;
-    int descriptor = lowest_free_descriptor();
+    int descriptors = open_descriptors();
 
     mw_document *d = mw_document_create();
     CHECK(d && !*mw_document_digest(d));
@@ -272,6 +271,6 @@ int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size) {
 
     release(&whole); release(&pieces);
     mw_document_free(d); mw_document_free(p);
-    CHECK(lowest_free_descriptor() == descriptor); /* Every temporary file was closed. */
+    CHECK(open_descriptors() == descriptors); /* Every temporary file was closed. */
     return 0;
 }
