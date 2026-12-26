@@ -96,7 +96,7 @@ static void move_to(mw_browser *b, int line, int wrap) {
 static void select_hit(mw_browser *b, int which) {
     cancel(b);
     cJSON_Delete(b->page); b->page = NULL;
-    b->message[0] = b->phrase[0] = 0;
+    b->message[0] = b->phrase[0] = b->pin_digest[0] = 0;
     b->matches = b->total = b->focus = b->wrap = 0;
     b->top = 1;
     b->provisional = 0;
@@ -251,6 +251,39 @@ static void menu(mw_browser *b, mw_view view, int first) {
     mw_num(args, "limit", 200);
     request(b, view == OUTLINE ? HEADINGS : OPTIONS, view == OUTLINE ? "outline_manual" : "lookup_options", args);
 }
+/* Search the current excerpt plus a bounded excerpt under SEE ALSO. A
+ * reference is inert until selected, even if the page names other pages. */
+static void collect_links(mw_browser *b, const cJSON *page) {
+    mw_references_add(&b->links, mw_ui_str(page, "text"), mw_ui_num(page, "start_line"),
+                      b->topic, mw_ui_str(b->page, "section"));
+}
+static void related(mw_browser *b) {
+    b->links.count = b->links.truncated = b->choice = 0;
+    b->view = LINKS;
+    if (mw_ui_num(b->page, "start_line") == 1 && mw_ui_num(b->page, "end_line") == b->total) {
+        collect_links(b, b->page);
+        return;
+    }
+    cJSON *args = page_args(b);
+    mw_str(args, "query", "SEE ALSO");
+    mw_num(args, "context", 0);
+    mw_num(args, "limit", 20);
+    request(b, SEE_ALSO, "find_in_manual", args);
+}
+static void read_links(mw_browser *b, const cJSON *data) {
+    const cJSON *match;
+    cJSON_ArrayForEach(match, mw_get(data, "matches")) {
+        const char *text = mw_ui_str(match, "text");
+        text += strspn(text, " ");
+        if (strncmp(text, "SEE ALSO", 8) || text[8 + strspn(text + 8, " \r\n")]) continue;
+        cJSON *args = page_args(b);
+        mw_num(args, "start_line", mw_ui_num(match, "line"));
+        mw_num(args, "limit", 200);
+        request(b, RELATED, "read_manual", args);
+        return;
+    }
+    collect_links(b, b->page);
+}
 static void receive(mw_browser *b) {
     mw_server *s = b->server;
     cJSON *reply = cJSON_ParseWithLength(s->output.data, s->output.size);
@@ -272,13 +305,17 @@ static void receive(mw_browser *b) {
         } else if (job == READ && b->page) {
             b->top = mw_ui_num(b->page, "start_line"); b->wrap = 0;
         }
-    } else if (b->page && (job == LOCATE || job == HEADINGS || job == OPTIONS) &&
+    } else if (b->page && (job == LOCATE || job == HEADINGS || job == OPTIONS || job == SEE_ALSO || job == RELATED) &&
                strcmp(mw_ui_str(data, "text_sha256"), mw_ui_str(b->page, "text_sha256"))) {
         /* The cache can expire while a reader is idle. Do not apply line
          * numbers from a new edition to an excerpt from the old one. */
         b->view = READER;
         b->focus = b->matches = 0;
         snprintf(b->message, sizeof(b->message), "Manual changed. Press F5 to reload it.");
+    } else if (job == SEE_ALSO) read_links(b, data);
+    else if (job == RELATED) {
+        collect_links(b, data);
+        collect_links(b, b->page);
     } else if (job == CHECK) {
         cJSON_Delete(b->command);
         b->command = data; data = NULL;
@@ -293,6 +330,22 @@ static void receive(mw_browser *b) {
         read_page(b, 0);
     } else if (job == READ) {
         b->provisional = 0;
+        if (*b->pin_digest && strcmp(b->pin_digest, mw_ui_str(data, "text_sha256"))) {
+            /* Reopen a changed page from the beginning, never highlight
+             * unrelated text at the formerly pinned line number. */
+            *b->pin_digest = 0;
+            b->focus = 0;
+            if (mw_ui_num(data, "start_line") > 1) {
+                b->top = 1;
+                read_page(b, 0);
+                cJSON_Delete(data);
+                snprintf(b->message, sizeof(b->message), "Manual changed. Check the pinned line again.");
+                return;
+            }
+            b->top = 1;
+            snprintf(b->message, sizeof(b->message), "Manual changed. Check the pinned line again.");
+        }
+        *b->pin_digest = 0;
         if (b->page && strcmp(mw_ui_str(data, "text_sha256"), mw_ui_str(b->page, "text_sha256"))) {
             b->focus = b->matches = 0; *b->phrase = 0;
             snprintf(b->message, sizeof(b->message), "Manual changed. Search again to refresh matches.");
@@ -377,11 +430,118 @@ static int edit(mw_browser *b, mw_edit *e, int key, size_t limit) {
     e->cursor = from;
     return from != end;
 }
+static void forget_trail(mw_browser *b) {
+    while (b->trail_count) cJSON_Delete(b->trail[--b->trail_count].page);
+}
+static void save_position(mw_browser *b) {
+    mw_return *p = &b->trail[b->trail_count++];
+    p->page = b->page; b->page = NULL;
+    memcpy(p->topic, b->topic, sizeof(p->topic));
+    memcpy(p->section, b->section, sizeof(p->section));
+    memcpy(p->phrase, b->phrase, sizeof(p->phrase));
+    memcpy(p->found, b->found, sizeof(p->found));
+    p->top = b->top; p->wrap = b->wrap; p->width = b->cols; p->focus = b->focus;
+    p->matches = b->matches; p->occurrence = b->occurrence; p->more = b->more;
+}
+static void return_to_page(mw_browser *b) {
+    mw_return *p = &b->trail[--b->trail_count];
+    cJSON_Delete(b->page);
+    b->page = p->page; p->page = NULL;
+    b->total = mw_ui_num(b->page, "total_lines");
+    memcpy(b->topic, p->topic, sizeof(b->topic));
+    memcpy(b->section, p->section, sizeof(b->section));
+    memcpy(b->phrase, p->phrase, sizeof(b->phrase));
+    memcpy(b->found, p->found, sizeof(b->found));
+    b->top = p->top; b->wrap = p->width == b->cols ? p->wrap : 0; b->focus = p->focus;
+    b->matches = p->matches; b->occurrence = p->occurrence; b->more = p->more;
+}
+static void remove_pin(mw_browser *b, int index) {
+    b->pin_count--;
+    memmove(b->pins + index, b->pins + index + 1, (size_t)(b->pin_count - index) * sizeof(mw_pin));
+}
+static void pin(mw_browser *b) {
+    const char *section = mw_ui_str(b->page, "section");
+    const char *digest = mw_ui_str(b->page, "text_sha256");
+    int line = b->top;
+    for (int i = 0; i < b->pin_count; i++) {
+        const mw_pin *p = &b->pins[i];
+        if (line == p->ref.line && !strcmp(p->ref.topic, b->topic) &&
+            !strcmp(section, p->ref.section) && !strcmp(digest, p->digest)) {
+            remove_pin(b, i);
+            snprintf(b->message, sizeof(b->message), "Removed pin at line %d.", line);
+            return;
+        }
+    }
+    if (b->pin_count == MW_UI_SAVED) {
+        snprintf(b->message, sizeof(b->message), "Pins full. Ctrl-G opens pins for removal.");
+        return;
+    }
+    mw_pin *p = &b->pins[b->pin_count++];
+    snprintf(p->ref.topic, sizeof(p->ref.topic), "%s", b->topic);
+    snprintf(p->ref.section, sizeof(p->ref.section), "%s", section);
+    snprintf(p->digest, sizeof(p->digest), "%s", digest);
+    p->ref.line = line;
+    const char *text = mw_ui_str(b->page, "text");
+    for (int i = mw_ui_num(b->page, "start_line"); i < line && *text; i++) {
+        text += strcspn(text, "\n");
+        if (*text) text++;
+    }
+    text += strspn(text, " ");
+    size_t n = strcspn(text, "\n");
+    if (n >= sizeof(p->note)) {
+        n = sizeof(p->note) - 1;
+        while (n && ((unsigned char)text[n] & 192U) == 128U) n--;
+    }
+    memcpy(p->note, text, n); p->note[n] = 0;
+    snprintf(b->message, sizeof(b->message), "Pinned line %d. Ctrl-G opens pinned lines.", line);
+}
+static void follow(mw_browser *b) {
+    int pins = b->view == PINS;
+    const mw_reference *ref = pins ? &b->pins[b->choice].ref : &b->links.entries[b->choice];
+    if (b->trail_count == MW_UI_SAVED) {
+        snprintf(b->message, sizeof(b->message), "Return to a previous manual with Esc before following more links.");
+        return;
+    }
+    if (pins && b->from_search) {
+        cJSON_Delete(b->page); b->page = NULL;
+        b->count = 0;
+    } else save_position(b);
+    b->view = READER;
+    b->matches = b->total = b->wrap = b->provisional = 0;
+    *b->phrase = *b->pin_digest = 0;
+    memcpy(b->topic, ref->topic, sizeof(b->topic));
+    memcpy(b->section, ref->section, sizeof(b->section));
+    if (pins) memcpy(b->pin_digest, b->pins[b->choice].digest, sizeof(b->pin_digest));
+    b->focus = pins ? ref->line : 0;
+    b->top = pins ? ref->line : 1;
+    read_page(b, pins);
+}
+static void link_key(mw_browser *b, int key) {
+    int n = b->view == PINS ? b->pin_count : b->links.count;
+    if (!n || b->job) return;
+    int step = b->rows > 7 ? b->rows - 6 : 1;
+    if (key == MW_KEY_UP || key == 'k') b->choice--;
+    else if (key == MW_KEY_DOWN || key == 'j') b->choice++;
+    else if (key == MW_KEY_PGUP) b->choice -= step;
+    else if (key == MW_KEY_PGDN || key == ' ') b->choice += step;
+    else if (key == MW_KEY_HOME || key == 'g') b->choice = 0;
+    else if (key == MW_KEY_END || key == 'G') b->choice = n - 1;
+    else if (key == 'd' && b->view == PINS) { remove_pin(b, b->choice); n--; }
+    else if (key == 13 || key == 10) { follow(b); return; }
+    if (b->choice >= n) b->choice = n - 1;
+    if (b->choice < 0) b->choice = 0;
+}
 static void back(mw_browser *b) {
     int retry = b->page != NULL;
     cancel(b);
-    b->message[0] = 0;
-    if (b->view == READER) {
+    b->message[0] = b->pin_digest[0] = 0;
+    if (b->view == PINS && b->from_search) {
+        b->view = BROWSE;
+        if (!b->count) b->rerank = 1;
+        else if (!b->page) select_hit(b, b->selected);
+    } else if (b->view == READER && b->trail_count) {
+        return_to_page(b);
+    } else if (b->view == READER) {
         b->view = BROWSE;
         if (!b->count) b->rerank = 1;
         else {
@@ -490,6 +650,11 @@ static void reader_key(mw_browser *b, int key) {
         } else if (edit(b, &b->find, key, 256)) *b->message = 0;
         return;
     }
+    if (b->view == PINS || b->view == LINKS) {
+        if ((key == 7 && b->view == PINS) || (key == 'r' && b->view == LINKS)) back(b);
+        else link_key(b, key);
+        return;
+    }
     if (b->view == SOURCE) {
         if (key == 's' || key == 13) back(b);
         else scroll_key(b, key);
@@ -508,7 +673,9 @@ static void reader_key(mw_browser *b, int key) {
         b->view = FIND; b->find = (mw_edit){0}; *b->message = 0; return;
     }
     *b->message = 0;
-    if (key == 'o' || key == 't' || key == 9) {
+    if (key == 'r' || key == 'R') related(b);
+    else if (key == 'm' || key == 'M') pin(b);
+    else if (key == 'o' || key == 't' || key == 9) {
         b->depth = 0; menu(b, key == 't' ? TERMS : OUTLINE, 1);
     } else if (key == 's') { b->view = SOURCE; b->scroll = 0; }
     else if (key == MW_KEY_F5) {
@@ -539,6 +706,7 @@ static void action(mw_browser *b, mw_action choice) {
     else if (choice == SHORTCUTS) { b->help = 1; b->scroll = 0; }
     else if (choice == REFRESH_INDEX) index_start(b);
     else {
+        forget_trail(b);
         b->view = BROWSE;
         b->query = (mw_edit){0};
         b->manual_mode = choice == CHECK_MODE;
@@ -595,6 +763,14 @@ static void handle(mw_browser *b, int key) {
     if (b->help) {
         if (key == 27 || key == 13 || key == 'q') { b->help = 0; b->scroll = 0; }
         else scroll_key(b, key);
+        return;
+    }
+    if (key == 7 && (b->view == BROWSE || (b->view == READER && b->page && !b->job))) {
+        b->from_search = b->view == BROWSE;
+        cancel(b);
+        b->deferred_open = b->choice = 0;
+        b->view = PINS;
+        *b->message = 0;
         return;
     }
     if (b->view == BROWSE) browse_key(b, key);
@@ -664,6 +840,7 @@ int mw_browse(mw_server *s, const char *query) {
     }
 done:
     cancel(b);
+    forget_trail(b);
     if (b->index.active) mw_process_free(&b->index.process);
     mw_catalog_free(b->catalog);
     cJSON_Delete(b->id); cJSON_Delete(b->page); cJSON_Delete(b->command); cJSON_Delete(b->menu);

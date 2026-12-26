@@ -3,6 +3,7 @@
 
 #include "catalog.h"
 #include "tty.h"
+#include "references.h"
 
 #define MW_UI_HITS 100
 #define MW_UI_INPUT 4096
@@ -19,8 +20,20 @@ typedef struct {
 } mw_hit;
 typedef struct { char text[MW_UI_INPUT + 1]; size_t cursor; } mw_edit;
 typedef enum { CLOSED, NEW_SEARCH, CHECK_MODE, SHOW_LIST, REFRESH_INDEX, SHORTCUTS, QUIT } mw_action;
-typedef enum { BROWSE, READER, FIND, OUTLINE, TERMS, SOURCE } mw_view;
-typedef enum { IDLE, CHECK, SUGGEST, READ, LOCATE, HEADINGS, OPTIONS } mw_job;
+typedef enum { BROWSE, READER, FIND, OUTLINE, TERMS, SOURCE, LINKS, PINS } mw_view;
+typedef enum { IDLE, CHECK, SUGGEST, READ, LOCATE, HEADINGS, OPTIONS, SEE_ALSO, RELATED } mw_job;
+#define MW_UI_SAVED 16
+typedef struct {
+    mw_reference ref;
+    char digest[65], note[193];
+} mw_pin;
+/* A return point owns just the former excerpt and its reader state.
+ * No new tool call is needed when stepping back through related pages. */
+typedef struct {
+    cJSON *page;
+    char topic[129], section[17], phrase[257];
+    int top, wrap, width, focus, found[512], occurrence, matches, more;
+} mw_return;
 typedef struct {
     mw_server *server;
     mw_catalog *catalog;
@@ -43,6 +56,11 @@ typedef struct {
     int choice, menu_start, menu_stack[128], depth;
     char phrase[257];
     int found[512], occurrence, matches, more;
+    mw_references links;
+    mw_pin pins[MW_UI_SAVED];
+    mw_return trail[MW_UI_SAVED];
+    int pin_count, trail_count, from_search;
+    char pin_digest[65];
     mw_job job;
     double due;
     cJSON *id;

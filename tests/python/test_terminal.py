@@ -12,7 +12,7 @@ import termios
 import time
 import unittest
 
-from harness import BUILD, Session, UNCONFINED, assert_stopped, wait_pids
+from harness import BUILD, Session, UNCONFINED, assert_none_running, assert_stopped, wait_pids
 
 
 class TerminalTests(unittest.TestCase):
@@ -266,6 +266,187 @@ class TerminalTests(unittest.TestCase):
         self.assertIn(b"terminal", done.stderr.lower())
         with Session() as server:
             self.assertIn("result", server.call("ping"))
+
+    def test_function_keys_load_editable_examples(self):
+        self.start("browse", *UNCONFINED)
+        self.expect(b"indexed")
+        for key, example in ((b"\x1bOQ", b"copy files"), (b"\x1bOR", b"printf(3)"),
+                             (b"\x1bOS", b"curl --max-tiem 10")):
+            with self.subTest(example=example):
+                # An edit distinguishes the loaded query from the home screen hint.
+                self.press(key + b"!", example + b"!")
+                self.press(b"\x0e", b"Search manuals")
+        os.write(self.master, b"\x11")
+        self.expect_exit()
+
+    def test_end_scrolls_help_and_source_in_a_short_terminal(self):
+        self.start("browse", *UNCONFINED, "demo(5)", size=(10, 40))
+        self.press(b"\r", b"DEMO(5)")
+        self.press(b"\x1bOP", b"Keyboard shortcuts")
+        self.press(b"\x1b[F", b"Quit and return to the shell")
+        self.press(b"\x1b", b"Line 1 of 9")
+        self.press(b"s", b"Host")
+        self.press(b"\x1b[F", b"Footer")
+        self.expect(b"Manwise")
+        self.press(b"\x1b[H", b"Host")
+        os.write(self.master, b"\x11")
+        self.expect_exit()
+
+    def test_escape_cancels_lookup_without_starting_a_preview(self):
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.start("browse", *UNCONFINED, "--manpath", directory.name,
+                   "--timeout-ms", "10000")
+        self.expect(b"Index unavailable")
+        self.press(b"hang\r", b"Opening manual")
+        self.expect(b"Quit")
+        pids = wait_pids(directory.name)
+        self.press(b"\x1b", b"No preview available")
+        self.expect(b"Quit")
+        assert_stopped(self, pids)
+        assert_none_running(self, directory.name, self)
+        self.assertEqual(wait_pids(directory.name), pids)
+        os.write(self.master, b"\x11")
+        self.expect_exit()
+
+    def test_closing_pins_preserves_search_selection(self):
+        self.start("browse", *UNCONFINED, "demo")
+        self.expect(b"a manual page for tests")
+        self.press(b"\x1b[B", b"2 / 2")
+        self.press(b"\x07", b"No pinned lines")
+        self.press(b"\x1b", b"2 / 2")
+        os.write(self.master, b"\x11")
+        self.expect_exit()
+
+    def test_section_prefix_opens_the_ranked_manual(self):
+        root = Path("tests/fixtures").resolve()
+        self.start("browse", *UNCONFINED, "--manpath", str(root))
+        self.expect(b"indexed")
+        self.press(b"5 dem", b"configuration for the test page")
+        self.press(b"\r", b"DEMO(5)")
+        self.expect(b"One key=value pair on each line.")
+        os.write(self.master, b"\x11")
+        self.expect_exit()
+
+    def test_related_manual_and_back_preserve_reader_and_find(self):
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        root = Path(directory.name).resolve()
+        (root / "whatis").write_text("origin(1) - starting page\nother(1) - linked page\n")
+        (root / "man1").mkdir()
+        # The only reference is beyond the first 200 lines fetched by the reader.
+        (root / "man1/origin.1").write_text(
+            "ORIGIN(1)\n\nNAME\n       origin - starting page\n\nDESCRIPTION\n" +
+            "       Introduction.\n" * 32 +
+            "       Earlier context.\n       Return here.\n       A compass points north.\n" +
+            "       More details.\n" * 170 +
+            "\nSEE ALSO\n       other(1)\n\nORIGIN(1)\n"
+        )
+        (root / "man1/other.1").write_text("OTHER(1)\n\nNAME\n       other - linked page\n")
+        self.start("browse", *UNCONFINED, "--manpath", str(root), "origin(1)")
+        self.expect(b"indexed")
+        self.press(b"\r", b"Line 1 of 216")
+        self.expect(b"ORIGIN(1)")
+        self.press(b"/compass\r", b"Line 39 of 216")
+        self.expect(b"Match 1/1")
+        self.expect(b"A compass points north.")
+        # Move off the initial find position, so repeating the search cannot pass.
+        self.press(b"j", b"Line 40 of 216")
+        self.expect(b"Return here.")
+        self.press(b"r", b"Related manuals")
+        self.expect(b"other(1)")
+        self.press(b"\r", b"Line 1 of 4")
+        self.expect(b"OTHER(1)")
+        self.expect(b"other - linked page")
+        self.press(b"\x1b", b"Line 40 of 216")
+        self.expect(b"Match 1/1")
+        self.assertIn(b"compass", self.expect(b"Return here."))
+        self.expect(b"A compass points north.")
+        self.press(b"n", b"Line 39 of 216")
+        self.expect(b"Earlier context.")
+        os.write(self.master, b"\x11")
+        self.expect_exit()
+
+    def test_pinned_line_survives_new_search_and_can_be_removed(self):
+        self.start("browse", *UNCONFINED, "fetchit(1)")
+        self.press(b"\r", b"FETCHIT(1)")
+        self.press(b"o", b"Sections")
+        self.expect(b"SEE ALSO")
+        self.press(b"G\r", b"Line 99 of 102")
+        self.expect(b"listit(1)")
+        self.press(b"m", b"Line 99 of 102")
+        self.expect(b"Pinned")
+        self.press(b"\x0e", b"Search manuals")
+        self.press(b"\x07", b"Pinned lines")
+        self.expect(b"fetchit(1)")
+        self.press(b"\r", b"Line 99 of 102")
+        self.expect(b"SEE ALSO")
+        self.expect(b"listit(1)")
+        self.press(b"\x07", b"Pinned lines")
+        self.expect(b"fetchit(1)")
+        self.press(b"d", b"No pinned lines")
+        self.press(b"\x1b", b"Line 99 of 102")
+        self.expect(b"listit(1)")
+        self.press(b"t", b"Options and terms")
+        self.expect(b"--output=file")
+        self.press(b"\x1b[B\r", b"Line 24 of 102")
+        self.expect(b"Write to file instead")
+        os.write(self.master, b"\x11")
+        self.expect_exit()
+
+    def test_changed_pin_reopens_revised_manual_from_the_start(self):
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        root = Path(directory.name).resolve()
+        (root / "whatis").write_text("edition(1) - changing manual\n")
+        (root / "man1").mkdir()
+        page = root / "man1/edition.1"
+        original = ("EDITION(1)\n\nNAME\n       edition - old version\n" +
+                    "       Details.\n" * 27 + "       old closing line\n")
+        page.write_text(original)
+        self.start("browse", *UNCONFINED, "--manpath", str(root), "edition(1)")
+        self.expect(b"indexed")
+        self.press(b"\r", b"Line 1 of 32")
+        self.expect(b"edition - old version")
+        self.press(b"G", b"Line 32 of 32")
+        self.expect(b"old closing line")
+        self.press(b"m", b"Pinned line 32")
+        self.press(b"\x0e", b"Search manuals")
+        # Keep the path, byte length and line count identical within the cache lifetime.
+        page.write_text(original.replace("old", "new"))
+        self.press(b"\x07", b"Pinned lines")
+        self.expect(b"old closing line")
+        os.write(self.master, b"\r")
+        self.assertNotIn(b"Line 32 of 32", self.expect(b"Line 1 of 32"))
+        self.expect(b"edition - new version")
+        self.expect(b"Manual changed. Check the pinned line again.")
+        os.write(self.master, b"\x11")
+        self.expect_exit()
+
+    def test_escape_returns_from_a_missing_related_manual(self):
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        root = Path(directory.name).resolve()
+        (root / "whatis").write_text("origin(1) - starting manual\n")
+        (root / "man1").mkdir()
+        (root / "man1/origin.1").write_text(
+            "ORIGIN(1)\n\nNAME\n       origin - starting manual\n\nSEE ALSO\n       absent(1)\n"
+        )
+        self.start("browse", *UNCONFINED, "--manpath", str(root), "origin(1)")
+        self.expect(b"indexed")
+        self.press(b"\r", b"Line 1 of 7")
+        self.press(b"G", b"Line 7 of 7")
+        self.expect(b"absent(1)")
+        self.press(b"r", b"Related manuals")
+        self.expect(b"absent(1)")
+        self.press(b"\r", b"Manual unavailable")
+        self.press(b"\x1b", b"Line 7 of 7")
+        self.expect(b"absent(1)")
+        self.press(b"g", b"Line 1 of 7")
+        self.expect(b"origin - starting manual")
+        os.write(self.master, b"\x11")
+        self.expect_exit()
+
 
 
 if __name__ == "__main__":

@@ -132,7 +132,7 @@ static void prompt(screen *s, int top, int home) {
         index_label(b, buf, sizeof(buf));
         field(s, top + 3, 3, w - 4, MUTED, b->check ? "Checking against local manuals" : buf);
     }
-    input_line(s, &b->query, top + 1, b->check ? "Check a command without running it" :
+    input_line(s, &b->query, top + 1, b->check ? "Inspect a command without running it" :
                w >= 52 ? "Search manuals by name or purpose…" : "Search manuals…");
 }
 /* The mark uses terminal cells only. The page edges and the bookmark
@@ -182,7 +182,7 @@ static void home_screen(screen *s) {
         field(s, row, 2, w, MUTED, mw_catalog_size(b->catalog) ?
               "Using the previous index. F5 retries." : "Try an exact name or F5 to reload.");
     else {
-        const char *hints = w >= 60 ? "↓ browse     ^P commands     F1 help     ^Q quit" :
+        const char *hints = w >= 60 ? "↓ browse    ^G pins    ^P commands    F1 help    ^Q quit" :
                                       "^P commands   F1 help   ^Q quit";
         if (b->check && w >= 60) hints = "Text only     ^P commands     F1 help     ^Q quit";
         int cells;
@@ -213,6 +213,9 @@ static void header(screen *s) {
     if (b->help) {
         field(s, 1, 14, width, ACCENT, "Keyboard shortcuts");
         field(s, 3, 3, width, TITLE, "Find a manual, check an option, or read the source lines.");
+    } else if (b->view == PINS) {
+        field(s, 1, 14, width, ACCENT, "Pinned lines");
+        field(s, 3, 3, width, TITLE, "Saved for this session");
     } else {
         char buf[384];
         const char *section = mw_ui_str(b->page, "section");
@@ -220,14 +223,15 @@ static void header(screen *s) {
         snprintf(buf, sizeof(buf), "%s%s%s%s", b->topic, *section ? "(" : "", section, *section ? ")" : "");
         field(s, 1, 14, width - 30, ACCENT, buf);
         field(s, 1, width - 13, 12, MUTED, mw_ui_str(b->page, "source_trust"));
-        if (b->view == FIND) input_line(s, &b->find, 3, "Find literal text in this manual");
+        if (b->view == LINKS) field(s, 3, 3, width, TITLE, "Related manuals");
+        else if (b->view == FIND) input_line(s, &b->find, 3, "Find literal text in this manual");
         else if (b->view == READER) {
             snprintf(buf, sizeof(buf), "Line %d of %d", b->top, b->total);
             field(s, 3, 3, 24, TITLE, b->total ? buf : b->job ? "Opening manual…" : "Manual unavailable");
             if (b->matches) {
                 snprintf(buf, sizeof(buf), "Match %d/%d%s   %s", b->occurrence + 1, b->matches, b->more ? "+" : "", b->phrase);
                 field(s, 3, 28, width, MARK, buf);
-            } else if (b->focus && b->count && b->focus == b->hits[b->selected].line && b->hits[b->selected].suggestion) {
+            } else if (!b->trail_count && b->focus && b->count && b->focus == b->hits[b->selected].line && b->hits[b->selected].suggestion) {
                 snprintf(buf, sizeof(buf), "Suggested spelling   %s", b->hits[b->selected].suggestion);
                 field(s, 3, 28, width, WARN, buf);
             } else field(s, 3, 28, width, MUTED, mw_ui_str(b->page, "source"));
@@ -314,6 +318,8 @@ static void help(screen *s) {
         {"g G", "First or last manual line"},
         {"/   n N", "Find text, next match, previous match"},
         {"o   t", "Jump to a section or term. Tab switches lists"},
+        {"r", "Follow a related manual. Esc returns to this line"},
+        {"m   Ctrl-G", "Pin the top line / open pinned lines"},
         {"s", "Inspect the source, trust level and digests"},
         {"F5", "Reload the index or current manual"},
         {"Esc", "Go back or clear the query"},
@@ -446,6 +452,26 @@ static void menu_body(screen *s) {
     }
     footer(s, "↑↓ Select   Enter Jump   Tab Switch   Esc Back");
 }
+static void link_list(screen *s) {
+    mw_browser *b = s->b;
+    int pins = b->view == PINS;
+    int n = pins ? b->pin_count : b->links.count;
+    int shown = b->rows - 6;
+    if (shown <= 0 || n < 0 || n > (pins ? MW_UI_SAVED : MW_REFERENCE_LIMIT)) return;
+    int first = b->choice >= shown && b->choice < n ? b->choice - shown + 1 : 0;
+    if (!n && !b->job && !*b->message)
+        field(s, 6, 3, b->cols, MUTED, pins ? "No pinned lines. Press m in a manual." :
+              "No references in this excerpt or SEE ALSO.");
+    for (int i = first; i >= 0 && i < n && i - first < shown; i++) {
+        const mw_reference *ref = pins ? &b->pins[i].ref : &b->links.entries[i];
+        char buf[512];
+        snprintf(buf, sizeof(buf), " %s(%s)    %s %d    %s", ref->topic, ref->section,
+                 pins ? "line" : "cited at line", ref->line, pins ? b->pins[i].note : "");
+        field(s, 5 + i - first, 2, b->cols - 3, i == b->choice ? SELECTED : PLAIN, buf);
+    }
+    if (!pins && b->links.truncated) field(s, b->rows - 1, 2, b->cols, WARN, "Reference list truncated.");
+    footer(s, pins ? "Enter Open  d Remove  Esc Back" : "Enter Follow  Esc Back");
+}
 static void provenance(screen *s) {
     const cJSON *page = s->b->page;
     static const char *const fields[][2] = {{"Host","os"},{"OS release","os_release"},{"Trust","source_trust"},
@@ -500,18 +526,27 @@ int mw_browser_draw(mw_browser *b) {
         if (b->help) help(&s);
         else if (b->view == BROWSE) results(&s);
         else if (b->view == SOURCE) provenance(&s);
+        else if (b->view == LINKS || b->view == PINS) link_list(&s);
         else if (b->view == TERMS || b->view == OUTLINE) menu_body(&s);
         else {
             page_body(&s, 5, 2, 0);
-            footer(&s, b->view == FIND ? "Enter Find   Esc Cancel" : b->cols >= 78 ?
-                   "/ Find   n N   o Outline   t Terms   s Source   Esc Back" : "/ Find  o Outline  t Terms  Esc Back");
+            footer(&s, b->view == FIND ? "Enter Find   Esc Cancel" : b->cols >= 98 ?
+                   "/ Find   o Outline   t Terms   r Related   m Pin   ^G Pins   s Source   Esc Back" :
+                   b->cols >= 78 ? "/ Find  o Outline  t Terms  r Related  m Pin  Esc Back" :
+                   "/ Find  r Links  m Pin  Esc Back");
         }
         if (!b->help && *b->message) {
             position(&s, b->rows - 1, 1); control(&s, "\033[0m\033[K");
             field(&s, b->rows - 1, 2, b->cols, WARN, b->message);
         }
-        else if (!b->help && b->view != BROWSE)
-            field(&s, b->rows - 1, 2, b->cols, MUTED, b->job ? "Loading…" : "");
+        else if (!b->help && b->view != BROWSE && b->job)
+            field(&s, b->rows - 1, 2, b->cols, MUTED, "Loading…");
+        else if (b->view == READER && !b->help && b->trail_count) {
+            const mw_return *p = &b->trail[b->trail_count - 1];
+            char buf[256];
+            snprintf(buf, sizeof(buf), "Esc returns to %s at line %d", p->topic, p->top);
+            field(&s, b->rows - 1, 2, b->cols, ACCENT, buf);
+        }
     }
     control(&s, "\033[0m");
     if (s.cursor) { position(&s, s.cursor_row, s.cursor); control(&s, "\033[?25h"); }

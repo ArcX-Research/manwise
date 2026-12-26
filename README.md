@@ -79,8 +79,23 @@ value, the whole command or its effects.
 | Scroll the reader | **↑ ↓**, **j k**, **Page Up**, **Page Down**, **g G** |
 | Find a phrase and follow matches | **/** then **Enter**, **n** or **N** |
 | Jump to a section or option | **o** or **t**, arrows, then **Enter** |
+| Follow a reference and return to your place | **r**, arrows, **Enter**, then **Esc** |
+| Pin or unpin the top line | **m** in the reader |
+| Open pinned lines or remove one | **Ctrl-G** from search or the reader, then **Enter** or **d** |
 | Inspect the manual path, host and digests | **s** in the reader |
 | Refresh the index or the open page | **F5** |
+
+For example, open `cp(1)`, press **r**, and select `mv(1)` if your copy
+of the manual cites it. **Esc** restores the earlier excerpt, scroll
+position and active find results. Manwise looks for references such as
+`name(section)` in the current excerpt and under **SEE ALSO**. A citation
+can name a manual that is missing on this host.
+
+Use **m** to pin a useful line before starting a new search with **Ctrl-N**.
+**Ctrl-G** brings it back. Opening a pin reloads the manual and checks its
+text digest. If the text changed, Manwise warns you and starts at the top.
+Up to 16 pins and 16 return points stay in memory. A new search clears the
+return points. Quitting discards both.
 
 The browser loads the system manual index once per session in the
 background. Exact lookups can start immediately. Searches rank names,
