@@ -422,6 +422,8 @@ int mw_audit_check(const char *path, mw_audit_report *report) {
 }
 int mw_audit_verify(const char *path) {
     mw_audit_report report;
+    /* A line that cannot be parsed for want of memory must not be taken for a damaged one. */
+    cJSON_InitHooks(&(cJSON_Hooks){mw_alloc, free});
     int status = mw_audit_check(path, &report);
     if (status == 2) { fprintf(stderr, "manwise: cannot check the audit log %s: %s\n", path, report.reason); return 2; }
     cJSON *r = cJSON_CreateObject();
