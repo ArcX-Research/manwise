@@ -333,7 +333,7 @@ class TerminalTests(Manuals):
     def test_viewer_cannot_open_the_terminal_the_server_was_started_from(self):
         # The control: started from a terminal itself, the scripted viewer opens it.
         (self.root / "man1/reach.1").write_text("")
-        stub = f'.\" fake-man topic reach\n.\" fake-man root {self.root}\n'
+        stub = f'.\\" fake-man topic reach\n.\\" fake-man root {self.root}\n'
         direct = subprocess.run([str(BUILD / "fake-man")], input=stub,
                                 capture_output=True, text=True, timeout=10, **self.terminal())
         self.assertIn("terminal allowed", direct.stdout, direct.stderr)

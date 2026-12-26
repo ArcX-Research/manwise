@@ -9,7 +9,7 @@ import tempfile
 import time
 import unittest
 
-from harness import BUILD, Session
+from harness import BUILD, UNCONFINED, Session
 
 PAGE = '.TH WISE 1\n.SH NAME\nwise \\- a page for source checks\n'
 NOTES = "PRIVATE-NOTES\n"
@@ -102,7 +102,7 @@ class SourceTests(unittest.TestCase):
 
     def test_formatter_gets_the_text_and_no_file_name(self):
         # The scripted viewer reports how it was started to format.
-        with Session() as s:
+        with Session(args=UNCONFINED) as s:
             lines = s.tool("read_manual", topic="arguments")["structuredContent"]["text"].splitlines()
         arguments = [line.removeprefix("argument ") for line in lines if line.startswith("argument ")]
         self.assertEqual(arguments, ["-O", "width=100"] if DARWIN else ["-l", "-"])

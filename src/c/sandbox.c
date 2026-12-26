@@ -462,9 +462,7 @@ static int allow_reads(int ruleset, const mw_child *child, uint64_t fs) {
         if (!allow_each(ruleset, system_trees, FS_READS, fs, 1) || !allow(ruleset, MW_MAN, FS_READS, fs, 0) ||
             (!geteuid() && !allow_each(ruleset, root_files, LANDLOCK_ACCESS_FS_READ_FILE, fs, 0))) return 0;
     } else {
-        /* Decompressors close all descriptors above stderr before exec. */
-        if (!allow_each(ruleset, unpack, FS_READS, fs, 0) ||
-            !allow(ruleset, "/proc/self/fd", LANDLOCK_ACCESS_FS_READ_DIR, fs, 1)) return 0;
+        if (!allow_each(ruleset, unpack, FS_READS, fs, 0)) return 0;
         for (const char *p = child->candidates; p && *p; p += *p == '\n') {
             size_t n = strcspn(p, "\n");
             if (n && n <= MW_PATH && *p == '/') {

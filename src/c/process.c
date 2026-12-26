@@ -1,3 +1,7 @@
+#ifdef __linux__
+#define _GNU_SOURCE
+#include <sys/syscall.h>
+#endif
 #include "sandbox.h"
 #include <dirent.h>
 #include <errno.h>
@@ -14,6 +18,11 @@ static void close_fd(int *fd) { if (*fd >= 0) { close(*fd); *fd = -1; } }
  * runs this program's own code and so cannot leave that to close-on-exec.
  * Returns 0 when the open descriptors cannot be listed. */
 int mw_descriptors_close(int keep) {
+#ifdef __NR_close_range
+    /* A decompressor forked inside Landlock cannot enumerate its new
+     * /proc/self/fd. On kernels with close_range, close without listing. */
+    if (keep < 0 && !syscall(__NR_close_range, 3U, ~0U, 0U)) return 1;
+#endif
     /* Closing changes the list while it is read, so read it until a pass finds nothing left. */
     for (unsigned pass = 0; pass < 64; pass++) {
         DIR *directory = opendir("/dev/fd");
