@@ -219,13 +219,17 @@ class AuditTests(unittest.TestCase):
         self.call_record(records[7], records[6]["pid"], "call", "read_manual", {"topic": "man", "section": "1", "limit": 5}, "ok", served)
         self.assertEqual(records[7]["source_sha256"], digest(Path(served["source"]).read_bytes()))
         self.assertEqual([r["calls"] for r in records[2::3]], [1, 1, 1])
+        # The arguments are recorded as they were typed, not as a parser would print them again.
+        run("call", "read_manual", '{"topic": "demo", "limit": 2e0, "start_line": 9007199254740993}', "--audit-log", self.log)
+        self.assertIn('"arguments":{"topic":"demo","limit":2e0,"start_line":9007199254740993}', self.log.read_text())
+        self.assertEqual(len(chain(self.log)), 12)
         # Interrupted, the call it was running is recorded as cancelled.
         process = subprocess.Popen([str(BUILD / "test-server"), "call", "read_manual", '{"topic": "hang"}', "--manpath", str(self.manuals),
                                     "--audit-log", str(self.log)], stdout=subprocess.PIPE, stderr=subprocess.PIPE)
         pids = wait_pids(self.manuals)
         process.terminate()
         self.assertEqual(process.communicate(timeout=5)[0], b"")
-        self.assertEqual([(r["event"], r.get("status"), r.get("calls")) for r in chain(self.log)[9:]],
+        self.assertEqual([(r["event"], r.get("status"), r.get("calls")) for r in chain(self.log)[12:]],
                          [("start", None, None), ("call", "cancelled", None), ("stop", None, 1)])
         assert_stopped(self, pids)
 
