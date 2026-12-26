@@ -153,10 +153,21 @@ static uint32_t add_name(mw_structure *s, const char *name, size_t length, const
 static unsigned negation(const char *p, size_t n) {
     return n > 5 && !strncmp(p, "[no-]", 5) ? 5U : n > 4 && !strncmp(p, "[no]", 4) ? 4U : 0U;
 }
-/* An option begins with one or two dashes and a name character or a
- * placeholder for a number, with + and a letter or digit, or with a sign
- * choice such as [-+]O or --[no-]verify. A
- * lone - or -- counts here so that lists stay intact; it is never indexed. */
+/* A placeholder that stands for a number: <number>, NUM, n. */
+static int numeric_placeholder(const char *t, unsigned n) {
+    static const char *const words_[] = {"number", "num", "n", "digit", "digits", "count", NULL};
+    char word[8]; unsigned w = 0;
+    if (n && t[0] == '<') { t++; n--; if (n && t[n - 1] == '>') n--; }
+    if (!n || n >= sizeof(word)) return 0;
+    for (; w < n; w++) word[w] = (char)lower((unsigned char)t[w]);
+    word[w] = '\0';
+    for (size_t i = 0; words_[i]; i++) if (!strcmp(word, words_[i])) return 1;
+    return 0;
+}
+/* An option begins with one or two dashes and a name character, with a dash
+ * and a placeholder for a number, with + and a letter or digit, or with a
+ * sign choice such as [-+]O or --[no-]verify. A lone - or -- counts here so
+ * that lists stay intact; it is never indexed. */
 static int option_start(const char *p, size_t n) {
     size_t dashes = 0;
     if (n >= 4 && p[0] == '[') {
@@ -170,7 +181,12 @@ static int option_start(const char *p, size_t n) {
     if (dashes == n) return 1;
     if (p[dashes] == ' ') return dashes + 1 < n && p[dashes + 1] == ' ';
     if (is_alnum((unsigned char)p[dashes]) || in("?#@%:,!^_.$", p[dashes])) return 1;
-    if (dashes == 1 && p[1] == '<' && n > 3 && is_alpha((unsigned char)p[2])) return 1; /* -<number> */
+    if (dashes == 1 && p[1] == '<') {
+        /* -<number>, but not the -<field_spec> that only shows an argument. */
+        size_t close = 2;
+        while (close < n && close < 10 && p[close] != '>') close++;
+        return close < n && p[close] == '>' && numeric_placeholder(p + 1, (unsigned)close);
+    }
     return negation(p + dashes, n - dashes) != 0;
 }
 static int lone_dashes(const char *p, size_t n) {
@@ -501,16 +517,6 @@ static int add_spec(spec *specs, size_t *count, const char *prefix, size_t prefi
     s->kind = (uint8_t)kind; s->attach = (uint8_t)attach; s->flags = (uint8_t)flags;
     if (strspn(s->name, "-+") == s->length) return 1; /* A lone - or --. */
     (*count)++; return 1;
-}
-static int numeric_placeholder(const char *t, unsigned n) {
-    static const char *const words_[] = {"number", "num", "n", "digit", "digits", "count", NULL};
-    char word[8]; unsigned w = 0;
-    if (n && t[0] == '<') { t++; n--; if (n && t[n - 1] == '>') n--; }
-    if (!n || n >= sizeof(word)) return 0;
-    for (; w < n; w++) word[w] = (char)lower((unsigned char)t[w]);
-    word[w] = '\0';
-    for (size_t i = 0; words_[i]; i++) if (!strcmp(word, words_[i])) return 1;
-    return 0;
 }
 /* One alternative without a sign choice: a name and what follows it. */
 static int plain_spec(const builder *b, const row *r, const char *prefix, size_t prefix_length, unsigned a, unsigned e,

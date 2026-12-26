@@ -512,7 +512,7 @@ static void names(void) {
         T("--raw-output / -r:") T("-w|--warnings") T("-R/--reason") T("-a | -b") T("-c or --create") T("-e --expr outfile")
         T("-fstandalone-debug -fno-standalone-debug") T("-L<start>,<end>:<file>") T("-sources device[,opt1=val1[,opt2=val2]...]")
         T("-Wa,<args>") T("-y (global)") T("-S[<key-id>], --gpg-sign[=<key-id>], --no-gpg-sign") T("-h, -?, -help, --help [arg]")
-        T("--colour=[when]") T("-name pattern") T("-v:") T("-,") T("-T#, --threads=#") T("-Idir") FOOT,
+        T("--colour=[when]") T("-name pattern") T("-v:") T("-,") T("-T#, --threads=#") T("-Idir") T("-include-field -<field_spec>") FOOT,
         "n|-o|defined|required|space|file\nn|--output|defined|required|equals|file\nn|--verify|defined|none|-|\nn|--no-verify|defined|none|-|\n"
         "n|-O|defined|optional|space|[shopt_option]\nn|+O|defined|optional|space|[shopt_option]\n"
         "n|-0|defined|none|-|\nn|-5|defined|none|-|\nn|-9|defined|none|-|\nn|-<number>|defined|none|-|\nn|-NUM|defined|none|-|\n"
@@ -526,6 +526,8 @@ static void names(void) {
         "n|-h|defined|optional|space|[arg]\nn|-?|defined|optional|space|[arg]\nn|-help|defined|optional|space|[arg]\nn|--help|defined|optional|space|[arg]\n"
         "n|--colour|defined|optional|equals|[when]\nn|-name|defined|required|space|pattern\nn|-v|defined|none|-|\nn|-,|defined|none|-|\n"
         "n|-T|defined|required|direct|#\nn|--threads|defined|required|equals|#\nn|-Idir|defined|none|-|\nx|-I\n"
+        /* A dash before a placeholder that is no number is part of the argument as printed. */
+        "n|-include-field|defined|required|space|-<field_spec>\nx|-<field_spec>\n"
         "w|-7|option|nothing|1\np|-7|0|-7|defined|none|-|-|-");
     /* Styles split a name from a placeholder printed straight after it; a
      * placeholder alone after the dash stands for a number. */
