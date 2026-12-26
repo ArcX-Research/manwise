@@ -111,12 +111,9 @@ static int refuse(const char *what, const char *why) {
     return 0;
 }
 /* Lowers a limit and never raises one: an inherited limit may be smaller. */
-static int lower(int resource, rlim_t most) {
-    struct rlimit limit;
-    if (getrlimit(resource, &limit)) return 0;
-    if (limit.rlim_cur > most) limit.rlim_cur = most;
-    if (limit.rlim_max > most) limit.rlim_max = most;
-    return !setrlimit(resource, &limit);
+static void lower(struct rlimit *limit, rlim_t most) {
+    if (limit->rlim_cur > most) limit->rlim_cur = most;
+    if (limit->rlim_max > most) limit->rlim_max = most;
 }
 /* Whether PATH is in one of the colon-separated directories. */
 static int beneath(const char *directories, const char *path) {
@@ -446,10 +443,13 @@ static void gaps(cJSON *list) {
 /* What --sandbox require needs beyond the levels: that they mean what they
  * say about truncation and TCP, which older kernels and headers cannot do. */
 static const char *shortfall(void) {
+#if defined(LANDLOCK_ACCESS_FS_TRUNCATE) && defined(LANDLOCK_ACCESS_NET_BIND_TCP)
     rules r = handled(box.abi, MW_SANDBOX_WRITES);
-    if (!FS_TRUNCATE || !NET_TCP) return "this build's kernel headers are older than Linux 6.7, so it cannot deny file truncation and TCP";
     if (!(r.fs & FS_TRUNCATE) || !r.net) return "this kernel's Landlock is older than ABI 4 (Linux 6.7), so it cannot deny file truncation and TCP";
     return NULL;
+#else
+    return "this build's kernel headers are older than Linux 6.7, so it cannot deny file truncation and TCP";
+#endif
 }
 static const char *const *further_denials(int role) { (void)role; return NULL; }
 
@@ -492,10 +492,15 @@ int mw_sandbox_enter(const mw_child *child) {
     if (!child || !box.chosen) return refuse("no level was chosen before a viewer was started", NULL);
     if (child->role < 0 || child->role >= MW_ROLES) return refuse("no sandbox is defined for this role", NULL);
     int role = child->role, level = box.level[role];
-    if (!lower(RLIMIT_FSIZE, FILE_BYTES)) return refuse("setrlimit", strerror(errno));
+    struct rlimit limit;
+    if (getrlimit(RLIMIT_FSIZE, &limit)) return refuse("getrlimit", strerror(errno));
+    lower(&limit, FILE_BYTES);
+    if (setrlimit(RLIMIT_FSIZE, &limit)) return refuse("setrlimit", strerror(errno));
     if (level != MW_SANDBOX_NONE && (!confine(level, box.further[role], child) || !enforced(level))) return 0;
     /* Last: applying a level opens descriptors of its own. */
-    if (!lower(RLIMIT_NOFILE, OPEN_FILES)) return refuse("setrlimit", strerror(errno));
+    if (getrlimit(RLIMIT_NOFILE, &limit)) return refuse("getrlimit", strerror(errno));
+    lower(&limit, OPEN_FILES);
+    if (setrlimit(RLIMIT_NOFILE, &limit)) return refuse("setrlimit", strerror(errno));
     return 1;
 }
 const char *mw_sandbox_refused(const char *detail) {
