@@ -38,7 +38,7 @@ typedef struct {
     int halt;
     char *scratch; size_t used;      /* Text of the words being read. */
     char *mode; size_t modes;        /* Open regions, innermost last. */
-    size_t words, stored;            /* Words found and text bytes stored. */
+    size_t words, stored, capacity;  /* Words found, text bytes stored and room for them. */
     size_t blocks, heredocs;
     mw_shell_word word[MW_SHELL_WORDS];
     unsigned char owner[MW_SHELL_WORDS];
@@ -530,6 +530,7 @@ static void add_word(parser *p, const view *v, state *l, const token *t) {
         for (size = MW_SHELL_WORD; size && ((unsigned char)text[size] & 0xc0U) == 0x80U;) size--;
         w->flags |= MW_WORD_CLIPPED;
     }
+    if (size >= p->capacity - p->stored) { fail(p, v, "the text of the words is too long"); return; } /* Never seen. */
     w->literal = t->sure < size ? t->sure : size;
     w->text = r->text + p->stored;
     memcpy(r->text + p->stored, text, size); r->text[p->stored + size] = '\0';
@@ -578,7 +579,9 @@ static size_t loop_header(parser *p, const view *v, size_t i, const state *l, ch
     if (!word_at(v, i)) return i;
     t = word(p, v, i, l->depth, OTHER);
     if (p->halt) return v->n;
-    if (!is(p, &t, "in")) return i;
+    /* Only do or { may stand here. Reading a word twice would report the
+     * commands in it twice, so anything with an expansion ends the analysis. */
+    if (!is(p, &t, "in")) return t.flags ? stop(p, v, i, UNEXPECTED) : i;
     for (i = t.end; !p->halt;) {
         i = blanks(v, i);
         if (peek(v, i) == ';') return i + 1;
@@ -805,7 +808,8 @@ mw_shell *mw_shell_parse(const char *input, size_t size) {
     p.shell = r; p.size = size; p.halt = 0;
     p.used = p.modes = p.words = p.stored = p.blocks = p.heredocs = 0;
     p.scratch = mw_alloc(size); p.mode = mw_alloc(size + 1);
-    r->text = mw_alloc(size * (MW_SHELL_DEPTH + 1) + MW_SHELL_WORDS);
+    p.capacity = size * (MW_SHELL_DEPTH + 1) + MW_SHELL_WORDS;
+    r->text = mw_alloc(p.capacity);
     view v = {input, size, NULL};
     list(&p, &v, 0, 0, 0, "", 0);
     if (r->error) { r->commands = r->notes = 0; r->truncated = 0; }
