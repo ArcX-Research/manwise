@@ -5,8 +5,18 @@
 #include <stdlib.h>
 #include <string.h>
 #include <time.h>
+#include <unistd.h>
 
-_Noreturn void mw_fatal(const char *message) { fprintf(stderr, "manwise: %s\n", message); exit(2); }
+/* A child that runs this program's own code holds a copy of the server's
+ * state. It must end without the server's exit handlers, which would stop
+ * the other lookups' processes and flush copies of unwritten output. */
+static int forked;
+void mw_forked(void) { forked = 1; }
+_Noreturn void mw_fatal(const char *message) {
+    fprintf(stderr, "manwise: %s\n", message);
+    if (forked) _exit(2);
+    exit(2);
+}
 void *mw_alloc(size_t size) {
     void *p = calloc(1, size ? size : 1);
     if (!p) mw_fatal("out of memory");

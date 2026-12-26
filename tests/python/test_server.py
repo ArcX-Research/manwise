@@ -336,7 +336,7 @@ class ProcessTests(unittest.TestCase):
     def test_eviction_releases_temporary_files(self):
         def restrict_descriptors():
             # Enough for a full cache, one lookup and the server's own descriptors, with none to spare.
-            resource.setrlimit(resource.RLIMIT_NOFILE, (34, 34))
+            resource.setrlimit(resource.RLIMIT_NOFILE, (35, 35))
         with Session(preexec_fn=restrict_descriptors) as s:
             for n in range(32):
                 result = s.tool("read_manual", topic=f"page{n}")

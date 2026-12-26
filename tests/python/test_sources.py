@@ -65,23 +65,22 @@ class SourceTests(unittest.TestCase):
         self.assertEqual(data["source_sha256"], hashlib.sha256(PAGE.encode()).hexdigest())
         self.assertEqual(data["source_trust"], OWNER)
 
-    def test_own_link_may_leave_manual_directories_for_a_manual_of_that_section(self):
+    def test_own_link_may_leave_manual_directories_for_a_manual(self):
         # Homebrew installs its own page this way: man1/brew.1 -> ../../../Homebrew/manpages/brew.1
         (self.root / "pages").mkdir()
         (self.root / "pages/wise.1").write_text(PAGE)
-        (self.root / "pages/wise.5").write_text(PAGE)
         (self.root / "man1/wise.1").symlink_to("../pages/wise.1")
         data = read(self.root)["structuredContent"]
-        if data.get("code") == "unsafe_source":
-            # A viewer that names the file a link leads to (man-db) hides the link, and a
-            # manual outside every manual directory cannot be told from any other file.
-            self.assertNotEqual(sys.platform, "darwin")
-        else:
-            self.assertIn("a page for source checks", data["text"])
-            self.assertEqual(data["source"], str(self.root / "man1/wise.1"))
-        (self.root / "man1/wise.1").unlink()
-        (self.root / "man1/wise.1").symlink_to("../pages/wise.5")  # Named as a manual of another section.
-        self.assertEqual(read(self.root)["structuredContent"]["code"], "unsafe_source")
+        self.assertIn("a page for source checks", data["text"])
+        # Some viewers name the link, others the file it points to.
+        self.assertIn(data["source"], (str(self.root / "man1/wise.1"), str(self.root / "pages/wise.1")))
+        self.assertEqual(data.get("source_real", data["source"]), str(self.root / "pages/wise.1"))
+        self.assertEqual(data["source_trust"], OWNER)
+        # What makes it a manual is its text. Its name is not: a file of notes named like a manual is refused.
+        (self.root / "pages/wise.1").write_text("PRIVATE-NOTES\n")
+        result = read(self.root)
+        self.assertEqual(result["structuredContent"]["code"], "unsafe_source")
+        self.assertNotIn("PRIVATE-NOTES", json.dumps(result))
 
     def test_link_anyone_could_have_made_must_stay_in_manual_directories(self):
         store = self.root / "store/man1"
