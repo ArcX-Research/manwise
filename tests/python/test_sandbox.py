@@ -21,7 +21,7 @@ from harness import BUILD, UNCONFINED, Session, assert_stopped
 
 OUTSIDE = "OUTSIDE-THE-MANUALS-4711"
 INSIDE = "INSIDE-THE-MANUALS-2718"
-NOTICE = re.compile(r"manwise: sandbox: manuals are formatted at level (\w+), not full: (.+)")
+NOTICE = re.compile(r"manwise: sandbox: manuals are formatted(?: and found)? at level (\w+), not full: (.+)")
 NESTED = ["/usr/bin/sandbox-exec", "-p", "(version 1)(allow default)"]
 
 
@@ -110,20 +110,24 @@ class DoctorTests(unittest.TestCase):
                                 "--sandbox", "off"], capture_output=True, text=True, timeout=30)
         self.assertEqual((quiet.returncode, quiet.stderr), (0, ""))
 
-    def test_auto_says_once_when_manuals_are_formatted_below_full(self):
+    def test_auto_says_once_where_viewers_are_confined_less_than_they_could_be(self):
         sandbox = doctor()["sandbox"]
-        level, notice = sandbox["formatter"]["level"], sandbox.get("notice")
+        level, notices = sandbox["formatter"]["level"], sandbox.get("notices", [])
         done = subprocess.run([str(BUILD / "manwise"), "call", "read_manual", '{"topic": "man", "section": "1", "limit": 1}'],
                               capture_output=True, text=True, timeout=30)
         self.assertEqual(done.returncode, 0, done.stderr)
         self.assertEqual(served(done.stderr)[0], level)
-        # Also said: a level full that this host cannot make as strong as its name says.
-        self.assertEqual(done.stderr.count("manwise: sandbox:"), 1 if notice else 0, done.stderr)
-        if notice:
-            self.assertIn(f"manwise: sandbox: {notice}\n", done.stderr)
+        # A line for each thing to say, and none on a host that confines every viewer as far as Manwise can.
+        self.assertEqual(done.stderr, "".join(f"manwise: sandbox: {notice}\n" for notice in notices))
+        self.assertEqual(bool(notices), not sandbox["require_met"])
         if level != "full":
-            self.assertIn(f"manuals are formatted at level {level}, not full: ", notice or "")
-        self.assertNotIn("notice", doctor("--sandbox", "off")["sandbox"])
+            self.assertIn(sandbox["formatter"]["reason"], served(done.stderr)[1])
+        for quiet in ("off", "require"):
+            self.assertNotIn("notices", doctor("--sandbox", quiet)["sandbox"])
+        # The scripted viewer cannot be confined when it finds manuals, and that is said as well.
+        scripted = doctor(binary="test-server")["sandbox"]
+        self.assertEqual(scripted["resolver"]["level"], "none")
+        self.assertTrue(any("found at level none, not " in notice for notice in scripted["notices"]), scripted)
 
     def test_require_starts_only_with_the_strongest_confinement(self):
         for binary in ("manwise", "test-server"):

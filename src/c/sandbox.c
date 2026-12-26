@@ -815,15 +815,15 @@ void mw_sandbox_select(mw_server *s, int mode) {
     if (interrupted) { raise(interrupted); mw_fatal("interrupted"); }
 }
 static const char *const role_names[MW_ROLES] = {[MW_ROLE_RESOLVER] = "resolver", [MW_ROLE_FORMATTER] = "formatter"};
+static const char *const role_does[MW_ROLES] = {[MW_ROLE_RESOLVER] = "found", [MW_ROLE_FORMATTER] = "formatted"};
 /* What --sandbox require demands: every role at the strongest level this
  * program has for it on this system, and what that system needs for the
  * levels to hold (shortfall). NULL when all of that is so. */
 static const char *unmet(void) {
-    static const char *const done[MW_ROLES] = {[MW_ROLE_RESOLVER] = "found", [MW_ROLE_FORMATTER] = "formatted"};
     static char why[TEXT + 96];
     for (int role = MW_ROLES - 1; role >= 0; role--)
         if (box.level[role] != strongest[role]) {
-            snprintf(why, sizeof(why), "manuals would be %s at level %s, not %s (%s)", done[role], level_name(box.level[role]),
+            snprintf(why, sizeof(why), "manuals would be %s at level %s, not %s (%s)", role_does[role], level_name(box.level[role]),
                 level_name(strongest[role]), box.reason[role]);
             return why;
         }
@@ -833,32 +833,53 @@ static const char *unmet(void) {
     }
     return NULL;
 }
-/* What --sandbox auto says once at startup: that manuals are formatted below
- * level full, or at a level full that this host cannot make as strong as its
- * name says. NULL when there is neither to say. */
-static const char *notice(void) {
-    static char line[2 * TEXT + 96];
-    int level = box.level[MW_ROLE_FORMATTER];
-    const char *weaker = level == MW_SANDBOX_FULL ? shortfall(MW_ROLE_FORMATTER) : NULL;
-    if (box.mode != MW_SANDBOX_AUTO || (level == MW_SANDBOX_FULL && !weaker)) return NULL;
-    if (weaker) snprintf(line, sizeof(line), "manuals are formatted at level full, but %s", weaker);
-    else snprintf(line, sizeof(line), "manuals are formatted at level %s, not full: %s", level_name(level), box.reason[MW_ROLE_FORMATTER]);
-    return line;
+/* What --sandbox auto says at startup, so that no role is confined less than
+ * it could be without a word: a role below the strongest level this program
+ * has for it, or at that level where this host cannot make the level as
+ * strong as its name says. Roles with the same thing to say share a line.
+ * Returns how many lines there are. */
+static size_t notices(const char *lines[MW_ROLES]) {
+    static char text[MW_ROLES][3 * TEXT];
+    char what[MW_ROLES][2 * TEXT + 64], who[16 * MW_ROLES];
+    size_t count = 0;
+    if (box.mode != MW_SANDBOX_AUTO) return 0;
+    for (int role = 0; role < MW_ROLES; role++) {
+        int level = box.level[role];
+        const char *weaker = level == strongest[role] ? shortfall(role) : NULL;
+        *what[role] = '\0';
+        if (weaker) snprintf(what[role], sizeof(what[role]), "at level %s, but %s", level_name(level), weaker);
+        else if (level != strongest[role])
+            snprintf(what[role], sizeof(what[role]), "at level %s, not %s: %s", level_name(level), level_name(strongest[role]), box.reason[role]);
+    }
+    for (int role = MW_ROLES - 1; role >= 0; role--) {
+        int said = !*what[role];
+        for (int other = MW_ROLES - 1; other > role && !said; other--) said = !strcmp(what[other], what[role]);
+        if (said) continue;
+        *who = '\0';
+        for (int other = role; other >= 0; other--)
+            if (!strcmp(what[other], what[role])) {
+                size_t used = strlen(who);
+                snprintf(who + used, sizeof(who) - used, "%s%s", used ? " and " : "", role_does[other]);
+            }
+        snprintf(text[count], sizeof(text[count]), "manuals are %s %s", who, what[role]);
+        lines[count] = text[count]; count++;
+    }
+    return count;
 }
 int mw_sandbox_accept(void) {
-    const char *why = unmet(), *line = notice();
+    const char *why = unmet(), *lines[MW_ROLES];
     if (box.mode == MW_SANDBOX_REQUIRE && why) {
         fprintf(stderr, "manwise: not started, because --sandbox require is not met: %s. `manwise doctor` describes the sandbox on this host.\n", why);
         return 0;
     }
-    if (line) fprintf(stderr, "manwise: sandbox: %s\n", line);
+    for (size_t i = 0, count = notices(lines); i < count; i++) fprintf(stderr, "manwise: sandbox: %s\n", lines[i]);
     return 1;
 }
 cJSON *mw_sandbox_describe(void) {
     static const char *const modes[] = {"auto", "require", "off"};
-    cJSON *r = cJSON_CreateObject(), *open = cJSON_CreateArray();
+    cJSON *r = cJSON_CreateObject(), *open = cJSON_CreateArray(), *said = cJSON_CreateArray();
     int used = box.level[MW_ROLE_RESOLVER] != MW_SANDBOX_NONE || box.level[MW_ROLE_FORMATTER] != MW_SANDBOX_NONE;
-    const char *why = unmet();
+    const char *why = unmet(), *lines[MW_ROLES];
     mw_str(r, "mode", modes[box.mode]);
     mw_str(r, "mechanism", used ? MECHANISM : "none");
     if (box.abi) mw_num(r, "landlock_abi", box.abi);
@@ -877,7 +898,8 @@ cJSON *mw_sandbox_describe(void) {
     }
     if (used) gaps(open);
     if (cJSON_GetArraySize(open)) mw_add(r, "not_denied", open); else cJSON_Delete(open);
-    if (notice()) mw_str(r, "notice", notice());
+    for (size_t i = 0, count = notices(lines); i < count; i++) mw_push(said, cJSON_CreateString(lines[i]));
+    if (cJSON_GetArraySize(said)) mw_add(r, "notices", said); else cJSON_Delete(said);
     mw_add(r, "require_met", cJSON_CreateBool(!why));
     if (why) mw_str(r, "require_unmet", why);
     return r;
