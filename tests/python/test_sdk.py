@@ -13,7 +13,7 @@ async def main():
         connection = StdioServerParameters(command=str(binary), args=["serve"])
         async with Client(connection, mode=mode, read_timeout_seconds=10) as client:
             tools = await client.list_tools()
-            assert {t.name for t in tools.tools} == {"read_manual", "find_in_manual", "search_manuals", "outline_manual", "lookup_options"}
+            assert {t.name for t in tools.tools} == {"read_manual", "find_in_manual", "search_manuals", "outline_manual", "lookup_options", "check_command"}
             page = await client.call_tool("read_manual", {"topic": "man", "section": "1", "limit": 20})
             assert not page.is_error, page
             assert page.structured_content["source"]

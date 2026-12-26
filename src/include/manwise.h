@@ -311,7 +311,7 @@ void mw_call_result(mw_server *server, mw_call *call, cJSON *data);
 void mw_call_error(mw_server *server, mw_call *call, const char *code, const char *message);
 
 /* tools.c */
-extern const mw_tool mw_search_tool, mw_read_tool, mw_find_tool, mw_outline_tool, mw_lookup_tool;
+extern const mw_tool mw_search_tool, mw_read_tool, mw_find_tool, mw_outline_tool, mw_lookup_tool, mw_check_tool;
 cJSON *mw_tools(void);
 const mw_tool *mw_tool_named(const char *name);
 void mw_schema_string(cJSON *properties, const char *key, const char *description, int max, const char *pattern);

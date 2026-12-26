@@ -300,6 +300,16 @@ static void terms(void) {
         "t|7|7|10|-m, --max-time <seconds>|o\nt|12|12|13|--no-buffer|o\nt|15|15|16|-o, --output <file>|o\n"
         "n|-m|defined|required|space|<seconds>\nn|--max-time|defined|required|space|<seconds>\n"
         "n|--no-buffer|defined|none|-|\nn|-o|defined|required|space|<file>\nx|--connect-timeout\nc|3|3|5|0");
+    check("fixed values in equivalent spellings",
+        HEAD "OPTIONS\n"
+        I7 "-n, --numeric-sort, --sort=numeric\n"
+        D7 "Sort numerically.\n\n"
+        I7 "--sort=random, --random-sort, -R\n"
+        D7 "Shuffle the lines.\n\n"
+        I7 "-r     Reverse.\n\n"
+        I7 "-u     Read unique lines.\n",
+        "n|-n|defined|none|-|\nn|--numeric-sort|defined|none|-|\nn|--sort|defined|required|equals|numeric\n"
+        "n|-R|defined|none|-|\nw|-nru|cluster|nothing|3");
     /* The name that shows the argument may come first. A long alias then shows its own. */
     check("an alias after the argument",
         HEAD "OPTIONS\n"
