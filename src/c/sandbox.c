@@ -627,8 +627,16 @@ static int attempt(mw_server *s, int role, const mw_source *page, const char *ca
 #endif
     return ok;
 }
+/* Joins the parts of a message for an operator, cut to what fits. */
 static void explain(char into[TEXT], const char *before, const char *level, const char *why) {
-    snprintf(into, TEXT, "%s%s%s%s", before, level, *level ? " " : "", why);
+    const char *const parts[] = {before, level, *level ? " " : "", why};
+    size_t used = 0;
+    for (size_t i = 0; i < sizeof(parts) / sizeof(*parts); i++) {
+        size_t n = strlen(parts[i]);
+        if (n > TEXT - 1 - used) n = TEXT - 1 - used;
+        memcpy(into + used, parts[i], n); used += n;
+    }
+    into[used] = '\0';
 }
 static void choose(mw_server *s, int role, int best, const mw_source *page, const char *canary, double until) {
     char why[TEXT], said[TEXT];
