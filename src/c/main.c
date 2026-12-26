@@ -86,15 +86,16 @@ int main(int argc, char **argv) {
     int report = argc > 1 && !strcmp(argv[1], "doctor"), sandbox = MW_SANDBOX_AUTO;
     int hook = argc > 1 && !strcmp(argv[1], "hook");
     if (hook && (argc < 4 || strcmp(argv[2], "--client"))) { fputs(help, stderr); return 2; }
-    const char *host = config && argc >= 4 && !strcmp(argv[2], "--ssh") ? argv[3] : NULL;
-    if (host) {
+    int remote = config && argc >= 4 && !strcmp(argv[2], "--ssh");
+    const char *host = remote ? argv[3] : NULL;
+    if (remote) {
         const char *login = strchr(host, '@');
         const char *valid = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789@_.-";
         if (!*host || *host == '-' || strlen(host) > 255 || host[strspn(host, valid)] ||
             (login && (login == host || !login[1] || login[1] == '-' || strchr(login + 1, '@'))))
             mw_fatal("--ssh needs a host alias or user@host");
     }
-    int begin = hook || host ? 4 : argc > 1 && (config || call || report || !strcmp(argv[1], "serve")) ? 2 : 1;
+    int begin = hook || remote ? 4 : argc > 1 && (config || call || report || !strcmp(argv[1], "serve")) ? 2 : 1;
     const char *positional[2] = {NULL, "{}"}; size_t positionals = 0;
     const char *audit = NULL;
     if (argc == 2 && !strcmp(argv[1], "--help")) { fputs(help, stdout); return 0; }
