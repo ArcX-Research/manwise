@@ -214,25 +214,36 @@ static int candidate(mw_search *s, const char *name, size_t size, const char *se
     memcpy(e.text, text, strlen(text) + 1);
     add(s, &e); return 1;
 }
-void mw_search_line(mw_search *s, const char *line, size_t length) {
+/* One line, or with cut the start of a line that is longer than is read. */
+static void parse(mw_search *s, const char *line, size_t length, int cut) {
     char text[MW_SEARCH_TEXT + 4];
     unsigned char in_text[MW_SEARCH_WORDS];
     size_t start = 0, names, from, size, budget = MW_SEARCH_NAMES;
     const char *sections = NULL;
     size_t sections_size = 0;
+    if (cut) {
+        /* The cut may have fallen inside a character: the last one is left out. */
+        while (length && ((unsigned char)line[length - 1] & 0xc0U) == 0x80U) length--;
+        if (length) length--;
+    }
     while (length && line[length - 1] == ' ') length--;
     while (start < length && line[start] == ' ') start++;
-    if (start == length) return; /* A blank line. */
-    int plain = length <= MW_SEARCH_LINE && mw_utf8(line, length);
+    if (start == length && !cut) return; /* A blank line. */
+    int plain = mw_utf8(line, length);
     for (size_t i = 0; plain && i < length; i++) if ((unsigned char)line[i] < 32 || line[i] == 127) plain = 0;
     const char *close = plain ? memchr(line, ')', length) : NULL;
-    if (!close) { s->dropped++; return; } /* Too long, not text, or no name(section) at all. */
+    if (!close) { s->dropped++; return; } /* Not text, or no name(section) at all. */
     /* The description follows the first " - " after a section. */
     names = from = length;
     for (size_t i = (size_t)(close - line) + 1; i + 1 < length && names == length; i++)
         if (line[i] == ' ' && line[i + 1] == '-' && (i + 2 == length || line[i + 2] == ' ')) { names = i; from = i + 2; }
     while (from < length && line[from] == ' ') from++;
     size = length - from;
+    /* A page whose NAME section never ends gives the macOS index a line of
+     * 19 KiB. What is read of such a line is all of it that counts when it
+     * holds the names and more description than is kept; otherwise names or
+     * the words of a short description may be missing, and the line is dropped. */
+    if (cut && size <= MW_SEARCH_TEXT) { s->dropped++; return; }
     if (size > MW_SEARCH_TEXT) {
         size = MW_SEARCH_TEXT;
         while (size && ((unsigned char)line[from + size] & 0xc0U) == 0x80U) size--; /* Not inside a character. */
@@ -289,25 +300,26 @@ void mw_search_line(mw_search *s, const char *line, size_t length) {
         }
     }
 }
+void mw_search_line(mw_search *s, const char *line, size_t length) {
+    if (length > MW_SEARCH_LINE) parse(s, line, MW_SEARCH_LINE, 1); else parse(s, line, length, 0);
+}
 const char *mw_search_document(mw_search *s, mw_document *results, double deadline) {
     char line[MW_SEARCH_LINE], piece[MW_LINE_BYTES + 1];
     mw_line record;
     size_t used = 0, pieces = 0;
-    int open = 0, over = 0;
+    int open = 0, cut = 0;
     if (!mw_document_seek(results, 1)) return mw_document_error(results);
     while (mw_document_next(results, &record, piece, NULL)) {
         /* Parsing happens between requests, so a huge index must not hold the server. */
         if ((pieces++ & 255U) == 0 && mw_now() >= deadline) return "timeout";
-        if (open && !(record.flags & MW_LINE_SPLIT)) {
-            if (over) s->dropped++; else mw_search_line(s, line, used);
-            used = 0; over = 0;
-        }
+        if (open && !(record.flags & MW_LINE_SPLIT)) { parse(s, line, used, cut); used = 0; cut = 0; }
         open = 1;
-        /* The document stores a long line in pieces. */
-        if (record.length > sizeof(line) - used) over = 1;
-        else { memcpy(line + used, piece, record.length); used += record.length; }
+        /* The document stores a long line in pieces; its start is kept. */
+        size_t room = sizeof(line) - used, take = record.length < room ? record.length : room;
+        if (take < record.length) cut = 1;
+        memcpy(line + used, piece, take); used += take;
     }
-    if (open) { if (over) s->dropped++; else mw_search_line(s, line, used); }
+    if (open) parse(s, line, used, cut);
     return pieces == mw_document_lines(results) ? NULL : mw_document_error(results);
 }
 void mw_search_installed(mw_search *s, const char *topic, const char *sources) {

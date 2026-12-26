@@ -239,8 +239,9 @@ static void hostile(void) {
     char *printed = cJSON_PrintUnformatted(data); assert(printed && strstr(printed, "\\\"q\\\" \\\\ -"));
     free(printed); cJSON_Delete(data); mw_search_free(s);
 
-    /* The longest line is parsed, a longer one is dropped whole, and a line of
-     * too many names is cut short. */
+    /* The longest line is parsed whole. A longer one is read as far as the
+     * limit, and dropped when its description starts beyond it or too near it
+     * for the part that is kept. */
     s = fed("x", NULL, NULL);
     memset(line, ' ', sizeof(line)); memcpy(line, "x(1) -", 6); line[MW_SEARCH_LINE - 1] = 'x';
     mw_search_line(s, line, MW_SEARCH_LINE);
@@ -248,11 +249,51 @@ static void hostile(void) {
     line[MW_SEARCH_LINE - 1] = ' '; line[MW_SEARCH_LINE] = 'x';
     memcpy(line, "y(1) -", 6); mw_search_line(s, line, MW_SEARCH_LINE + 1);
     assert(number(s, "total_results") == 1 && number(s, "dropped_entries") == 1);
+    memset(line, ' ', sizeof(line)); memcpy(line, "z(1)", 4);
+    memcpy(line + MW_SEARCH_LINE - 100, " - ", 3); memset(line + MW_SEARCH_LINE - 97, 'x', 97 + 64);
+    mw_search_line(s, line, sizeof(line));
+    assert(number(s, "total_results") == 1 && number(s, "dropped_entries") == 2);
+    memset(line, ' ', sizeof(line)); mw_search_line(s, line, sizeof(line)); /* Not a blank line: more may follow the spaces. */
+    assert(number(s, "total_results") == 1 && number(s, "dropped_entries") == 3);
     mw_search_free(s);
+
+    /* A page whose NAME section never ends: the macOS index line of
+     * pcre2demo(3) has 19394 bytes. What is read holds its names and more
+     * description than is kept, so nothing of it is lost, whether the line
+     * comes whole or in the pieces of a stored document. */
+    static char runaway[2 * MW_SEARCH_LINE + 2];
+    char kept[MW_SEARCH_TEXT + 4];
+    used = (size_t)snprintf(runaway, sizeof(runaway), "pcre2demo(3), //(3)      - A demonstration C program for PCRE2 - // /****");
+    memset(runaway + used, '*', sizeof(runaway) - used - 2); memcpy(runaway + sizeof(runaway) - 2, "\n", 2);
+    memcpy(kept, strstr(runaway, "A demonstration"), MW_SEARCH_TEXT); memcpy(kept + MW_SEARCH_TEXT, "...", 4);
+    snprintf(wanted, sizeof(wanted), "pcre2demo(3) %s [demonstration:description pcre2demo:name]", kept);
+    s = fed("demonstration pcre2demo", NULL, NULL);
+    mw_search_line(s, runaway, sizeof(runaway) - 2);
+    expect_detail(s, 1, wanted);
+    assert(number(s, "total_results") == 1 && number(s, "dropped_entries") == 1); /* // is not a name. */
+    mw_search_free(s);
+    s = fed("demonstration pcre2demo", NULL, NULL);
+    feed(s, runaway);
+    expect_detail(s, 1, wanted);
+    assert(number(s, "total_results") == 1 && number(s, "dropped_entries") == 1);
+    mw_search_free(s);
+    /* The limit may fall inside a character. */
+    used = (size_t)snprintf(runaway, sizeof(runaway), "u(1) - ");
+    while (used < sizeof(runaway) - 4) used += (size_t)snprintf(runaway + used, sizeof(runaway) - used, "\xc3\xa9");
+    assert(((unsigned char)runaway[MW_SEARCH_LINE] & 0xc0U) == 0x80U);
+    s = fed("u", NULL, NULL);
+    mw_search_line(s, runaway, used);
+    data = mw_search_result(s, 1, 1);
+    text = mw_string(mw_get(mw_get(data, "results")->child, "description"));
+    assert(text && strlen(text) == MW_SEARCH_TEXT + 3 && mw_utf8(text, strlen(text)) && number(s, "dropped_entries") == 0);
+    cJSON_Delete(data); mw_search_free(s);
+
+    /* A line of too many names is cut short. */
     s = fed("x", NULL, NULL);
     for (used = 0; used < MW_SEARCH_LINE - 16;) used += (size_t)snprintf(line + used, sizeof(line) - used, "x%zu(1),", used);
     snprintf(line + used, sizeof(line) - used, " - x"); mw_search_line(s, line, strlen(line));
-    assert(number(s, "total_results") == MW_SEARCH_NAMES && number(s, "dropped_entries") == 1);
+    assert(number(s, "total_results") == MW_SEARCH_KEEP && number(s, "truncated_entries") == MW_SEARCH_NAMES - MW_SEARCH_KEEP);
+    assert(number(s, "dropped_entries") == 1);
     mw_search_free(s);
     s = fed("x", NULL, NULL);
     for (used = (size_t)snprintf(line, sizeof(line), "x(1"); used < MW_SEARCH_LINE - 16;) used += (size_t)snprintf(line + used, sizeof(line) - used, ",%zu", used % 9 + 1);
@@ -261,12 +302,12 @@ static void hostile(void) {
     mw_search_free(s);
 
     /* A stored document splits long lines into pieces; they are joined again,
-     * and an over-long one does not disturb its neighbours. */
-    static char text_lines[70000];
+     * and one whose names run past the limit does not disturb its neighbours. */
+    static char text_lines[3 * MW_SEARCH_LINE];
     used = (size_t)snprintf(text_lines, sizeof(text_lines), "first(1) - x\n");
     for (size_t i = 0; i < 400; i++) used += (size_t)snprintf(text_lines + used, sizeof(text_lines) - used, "name%zu(3), ", i);
     used += (size_t)snprintf(text_lines + used, sizeof(text_lines) - used, "tail(3) - x and more than two pieces\n\nbetween(1) - x\n");
-    for (size_t i = 0; i < 2000; i++) used += (size_t)snprintf(text_lines + used, sizeof(text_lines) - used, "long%zu(3), ", i);
+    for (size_t i = 0; i < MW_SEARCH_LINE / 8; i++) used += (size_t)snprintf(text_lines + used, sizeof(text_lines) - used, "long%zu(3), ", i);
     used += (size_t)snprintf(text_lines + used, sizeof(text_lines) - used, "end(3) - x\nlast(8) - x");
     assert(used < sizeof(text_lines));
     s = fed("x", NULL, NULL);
@@ -532,6 +573,9 @@ static void fuzz(void) {
     /* Lines built from the characters that give index lines their shape. */
     static const char alphabet[] = "aab1 3,,(()) --[]/._:+x\xc3\xa9\x01\xff\"\\";
     uint32_t state = 0x5ea4c4U;
+    /* What follows the start of a line that is longer than is read. */
+    static const char filler[] = "ab (3),x - \xc3\xa9";
+    static char wide[MW_SEARCH_LINE + 256];
     char line[512];
     for (size_t round = 0; round < 40; round++) {
         mw_search *s = fed(round % 2 ? "a b" : "x a1 b3 ab", round % 5 ? NULL : "3", NULL);
@@ -540,6 +584,13 @@ static void fuzz(void) {
             for (size_t j = 0; j < n; j++) line[j] = alphabet[(random_word(&state) >> 16) % (sizeof(alphabet) - 1)];
             mw_search_line(s, line, n);
             if (i % 97 == 0) { line[n ? n - 1 : 0] = '\0'; mw_search_installed(s, "a", line); }
+            if (i % 150 == 0) {
+                /* The same start, then text up to and past the limit, which may fall inside a character. */
+                size_t head = n % 48, extra = 1 + random_word(&state) % 255;
+                memcpy(wide, line, head);
+                for (size_t j = head; j < sizeof(wide); j++) wide[j] = filler[(j - head) % (sizeof(filler) - 1)];
+                mw_search_line(s, wide, MW_SEARCH_LINE + extra);
+            }
         }
         cJSON *data = mw_search_result(s, 1, MW_SEARCH_LIMIT);
         char *text = cJSON_PrintUnformatted(data);
@@ -554,7 +605,7 @@ static void fuzz(void) {
         }
         free(text); cJSON_Delete(data); mw_search_free(s);
     }
-    puts("60000 deterministic index line cases passed");
+    puts("60000 deterministic index lines and 400 longer than is read passed");
 }
 int main(int argc, char **argv) {
     const char *mode = argc > 1 ? argv[1] : "all";

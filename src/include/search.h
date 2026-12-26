@@ -8,11 +8,15 @@
 #define MW_SEARCH_QUERY 128U  /* Bytes of query words kept: what the tool's query argument allows. */
 #define MW_SEARCH_LIMIT 50U   /* Most results in one reply. */
 /* Distinct manuals kept while ranking, best first. Ten replies of the largest
- * size is further than a reader pages, and a search then holds about 210 KiB:
- * 3.3 MiB if every one of the MW_CALLS calls in flight is a search. */
+ * size is further than a reader pages, and a search then holds 203 KiB:
+ * 3.2 MiB if every one of the MW_CALLS calls in flight is a search. */
 #define MW_SEARCH_KEEP 512U
-#define MW_SEARCH_LINE 16384U /* Longest index line parsed. The longest seen in a real index has about 1300 bytes. */
-#define MW_SEARCH_NAMES 512U  /* Most names taken from one line. The longest real line has about 100. */
+/* Bytes of one index line that are read, and the most names taken from it.
+ * The longest list seen in a real index gives OpenSSL's ASN.1 functions 441
+ * names in 12.2 KiB (macOS, with Homebrew's manuals); both limits are more
+ * than twice that. A longer line is read as far as the limit. */
+#define MW_SEARCH_LINE 32768U
+#define MW_SEARCH_NAMES 1024U
 #define MW_SEARCH_TEXT 240U   /* Description bytes kept; a longer one ends in "...". */
 
 typedef struct mw_search mw_search;
