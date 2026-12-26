@@ -2,6 +2,7 @@
 #define _GNU_SOURCE /* O_PATH */
 #endif
 #include "manwise.h"
+#include <dirent.h>
 #include <errno.h>
 #include <fcntl.h>
 #include <poll.h>
@@ -156,7 +157,7 @@ static ssize_t link_read(int directory, const char *name, int *fd, struct stat *
  * or do something. Returns REACHED with the file open, ABSENT when a name
  * does not exist, FAILED when the system would not show one, and REFUSED for
  * anything else. */
-static int walk(const char *path, reached *r) {
+static int inspect_path(const char *path, reached *r, int metadata) {
     char rest[2 * MW_PATH + 2], joined[2 * MW_PATH + 2], target[MW_PATH + 1], name[NAME_BYTES + 1];
     identity seen[MW_PATH / 2 + 1]; /* Of the directory each name in r->real stands for; the root first. */
     size_t used = 1, depth = 0, length = strlen(path);
@@ -171,7 +172,10 @@ static int walk(const char *path, reached *r) {
         struct stat st;
         int fd = -1;
         while (*at == '/') at++;
-        if (!*at) break; /* The path names a directory. */
+        if (!*at) {
+            if (metadata && !fstat(directory, &r->st)) outcome = REACHED;
+            break;
+        }
         size_t n = strcspn(at, "/");
         int last = !at[n]; /* Neither a name nor a slash follows. */
         if (n > NAME_BYTES) { outcome = ABSENT; break; }
@@ -231,7 +235,10 @@ static int walk(const char *path, reached *r) {
             continue;
         }
         if (!last) outcome = ABSENT; /* As the system says of a name that follows a file. */
-        else if (S_ISREG(st.st_mode)) {
+        else if (metadata && S_ISREG(st.st_mode)) {
+            judge(&r->trust, &st, directory);
+            r->st = st; outcome = REACHED;
+        } else if (S_ISREG(st.st_mode)) {
             /* The type was looked at before opening; what is opened now must still be that file. */
             struct stat now;
             int file = openat(directory, name, READ);
@@ -252,6 +259,68 @@ static int walk(const char *path, reached *r) {
     }
     close(directory);
     return outcome;
+}
+
+static int walk(const char *path, reached *r) { return inspect_path(path, r, 0); }
+
+/* The resolver may follow aliases before reporting a path, and the index
+ * may contain descriptions without a path at all. Restrict both to roots
+ * whose section directories pass the same checks as their parents. For
+ * index descriptions require that the pages and index files also qualify.
+ * A rejection leaves exact resolution available where the loader can
+ * still check individual files. Never invoke the viewer with an empty -M,
+ * which would add the default directories back on some systems. */
+static int trusted_tree(const char *path, int trust, int index, unsigned depth, unsigned *budget) {
+    reached r;
+    if (inspect_path(path, &r, 1) != REACHED || r.trust > trust) return 0;
+    if (!S_ISDIR(r.st.st_mode)) return depth != 0;
+    /* A sticky parent is fine while walking to a directory the user owns.
+     * As a manual directory itself it would still allow new entries. */
+    if (mw_trust_of((mode_t)(r.st.st_mode & ~(mode_t)S_ISVTX), r.st.st_uid, r.st.st_gid, geteuid()) > trust) return 0;
+    if (depth && !index) return 1;
+    if (depth >= 4) return 0;
+    DIR *dir = opendir(path);
+    if (!dir) return 0;
+    int ok = 1;
+    for (;;) {
+        errno = 0;
+        struct dirent *entry = readdir(dir);
+        if (!entry) { if (errno) ok = 0; break; }
+        const char *name = entry->d_name;
+        if (!strcmp(name, ".") || !strcmp(name, "..")) continue;
+        if (!*budget) { ok = 0; break; }
+        (*budget)--;
+        if (!depth && strncmp(name, "man", 3) && strncmp(name, "cat", 3) &&
+            (!index || (strncmp(name, "whatis", 6) && strncmp(name, "index.", 6)))) continue;
+        struct stat st;
+        if (fstatat(dirfd(dir), name, &st, AT_SYMLINK_NOFOLLOW) ||
+            mw_trust_of(st.st_mode, st.st_uid, st.st_gid, geteuid()) > trust) { ok = 0; break; }
+        if (S_ISREG(st.st_mode)) continue;
+        char child[MW_PATH + 1];
+        int n = snprintf(child, sizeof(child), "%s/%s", path, name);
+        if (n < 0 || (size_t)n >= sizeof(child) || !trusted_tree(child, trust, index, depth + 1, budget)) { ok = 0; break; }
+    }
+    closedir(dir);
+    return ok;
+}
+int mw_trusted_roots(mw_roots *roots) {
+    size_t used = 0;
+    unsigned budget = 400000;
+    for (const char *p = roots->path ? roots->path : ""; *p; p += *p == ':') {
+        size_t n = strcspn(p, ":");
+        if (n > 1 && n <= MW_PATH && *p == '/') {
+            char path[MW_PATH + 1];
+            memcpy(path, p, n); path[n] = 0;
+            if (!strpbrk(path, "\n\r") && trusted_tree(path, roots->trust, roots->index, 0, &budget)) {
+                if (used + (used != 0) + n > MW_SOURCE) return 0;
+                if (used) roots->filtered[used++] = ':';
+                memcpy(roots->filtered + used, path, n); used += n;
+            }
+        }
+        p += n;
+    }
+    roots->filtered[used] = 0;
+    return used != 0;
 }
 
 /* Why a manual was not loaded. The loader reports the number; the server

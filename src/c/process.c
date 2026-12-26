@@ -131,6 +131,9 @@ int mw_spawn(mw_process *p, char *const *argv, const char *directory, double dea
             mw_forked();
             if (!mw_descriptors_close(child->text)) _exit(126);
         }
+        /* A root inspection may block on the filesystem, so it runs in this
+         * child, under the same deadline and limits as the viewer. */
+        if (child && child->roots && !mw_trusted_roots(child->roots)) _exit(MW_ROOTS_EXIT);
         if (!mw_sandbox_enter(child)) _exit(MW_SANDBOX_EXIT);
         if (child->role == MW_ROLE_LOADER) _exit(child->work(child->state));
         execve(argv[0], argv, env);
