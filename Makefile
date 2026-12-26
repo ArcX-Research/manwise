@@ -196,8 +196,11 @@ analyze:
 	if [ "$$failed" != 0 ]; then echo "manwise: static analysis reported findings" >&2; exit 1; fi; \
 	echo "static analysis: no findings"
 
+# macOS checks a new program the first time it runs, which can take seconds.
+# Each program the timed tests start runs once first, so they do not pay for it.
 test: $(BUILD)/manwise $(CHECKS) $(BUILD)/test-server
 	set -e; for check in $(CHECKS); do "$$check" all; done
+	"$(BUILD)/manwise" --version > /dev/null && "$(BUILD)/test-server" --version > /dev/null && "$(BUILD)/fake-man" > /dev/null
 	$(PYTHON) tests/python/run.py "$(BUILD)"
 
 sanitize:
