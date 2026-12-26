@@ -324,10 +324,6 @@ class ManualTests(unittest.TestCase):
             self.assertGreater(len(found["matches"]), 0)
             missing = s.tool("read_manual", topic="manwise_missing_829382")
             self.assertEqual(missing["structuredContent"]["code"], "not_found")
-            search = s.tool("search_manuals", query="man", section="1")
-            self.assertFalse(search["isError"], search)
-            self.assertEqual({r["section"] for r in search["structuredContent"]["results"]}, {"1"})
-            self.assertIn("man", [r["topic"] for r in search["structuredContent"]["results"]])
 
 
 class ProcessTests(unittest.TestCase):

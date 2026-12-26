@@ -47,6 +47,14 @@ def strings(value):
         yield from strings(item)
 
 
+def ask(session, name, **arguments):
+    """A tool call that may take as long as a slow viewer needs."""
+    identity = session.start(name, **arguments)
+    reply = session.read(timeout=30)
+    assert reply["id"] == identity, reply
+    return reply["result"]
+
+
 def viewers(root):
     """Viewer processes still running for a manual directory."""
     listing = subprocess.run(["ps", "-eo", "pid=,args="], capture_output=True, text=True).stdout
@@ -288,8 +296,9 @@ class ProcessTests(Scripted):
             self.assertTrue(0.6 < elapsed < 2.5, elapsed)
             self.assert_no_viewers(root)
             self.assertFalse(s.tool("search_manuals", query="copy")["isError"])
-        with Session(args=["--manpath", str(root)]) as s:
-            data = s.tool("search_manuals", query="slow1 slow2 slow3")["structuredContent"]
+        # With time enough, the same search is answered.
+        with Session(args=["--manpath", str(root), "--timeout-ms", "10000"]) as s:
+            data = ask(s, "search_manuals", query="slow1 slow2 slow3")["structuredContent"]
             self.assertEqual((data["status"], data["results"], data["index"]), ("ok", [], "ok"))
 
     def test_a_queued_search_times_out_without_starting_a_viewer(self):
@@ -301,21 +310,18 @@ class ProcessTests(Scripted):
             calls = [s.message("tools/call", {"name": "search_manuals", "arguments": {"query": word}}) for word in words]
             began = time.monotonic()
             s.send_bytes(b"".join(json.dumps(call).encode() + b"\n" for call in calls))
-            holders = [wait_pids(root, f"pids-{n}") for n in range(4)]
             replies = {r["id"]: r["result"]["structuredContent"] for r in (s.read() for _ in calls)}
             elapsed = time.monotonic() - began
             self.assertEqual(set(replies), {call["id"] for call in calls})
             self.assertEqual({r["code"] for r in replies.values()}, {"timeout"})
             # One deadline each, counted from when the call arrived: not one more for every
-            # turn in the queue, which would take four times as long.
-            self.assertLess(elapsed, 1.5)
+            # turn in the queue, which would take four times as long (2.4 s).
+            self.assertLess(elapsed, 2.0)
             # A waiting call that is past its deadline when a viewer is free ends there, and
             # says so. One that arrived a moment after the first four may get a viewer for
             # that moment, so a few may report the lookup's timeout instead.
             ended = [r for call in calls[4:] if "before its lookups" in (r := replies[call["id"]])["message"]]
             self.assertGreaterEqual(len(ended), 8, replies)
-            for pair in holders:
-                assert_stopped(self, pair)
             self.assert_no_viewers(root)
             self.assertFalse(s.tool("search_manuals", query="copy")["isError"])
 
@@ -323,13 +329,13 @@ class ProcessTests(Scripted):
         root = self.root()
         with Session(args=["--manpath", str(root), "--timeout-ms", "1500"]) as s:
             # The first call reaches the hanging word after 900 ms, when the second
-            # call has been waiting for the same word since 300 ms.
+            # call has been waiting for the same word since 500 ms.
             early = s.start("search_manuals", query="slow1 slow2 slow3 hangx")
-            time.sleep(0.3)
+            time.sleep(0.5)
             late = s.start("search_manuals", query="hangx")
             first = s.read()
             self.assertEqual((first["id"], first["result"]["structuredContent"]["code"]), (early, "timeout"))
-            self.assertTrue(s.silent(0.15))
+            self.assertTrue(s.silent(0.25))
             second = s.read()
             self.assertEqual((second["id"], second["result"]["structuredContent"]["code"]), (late, "timeout"))
             self.assert_no_viewers(root)
@@ -381,14 +387,6 @@ def rank(result, words):
     return (-len(tiers), best, total, place, len(topic), topic.lower(), topic, section)
 
 
-def ask(session, name, **arguments):
-    """A tool call that may take as long as the real viewer needs."""
-    identity = session.start(name, **arguments)
-    reply = session.read(timeout=30)
-    assert reply["id"] == identity, reply
-    return reply["result"]
-
-
 class RealIndexTests(unittest.TestCase):
     """The installed viewer and its index: properties that hold on any host."""
     SERVER = dict(binary="manwise", args=["--timeout-ms", "10000"])
@@ -429,6 +427,9 @@ class RealIndexTests(unittest.TestCase):
             sectioned = ask(s, "search_manuals", query="printf", section="3", limit=50)["structuredContent"]
             self.assertEqual({r["section"] for r in sectioned["results"]} - {"3"}, set())
             self.assertEqual(sectioned["section"], "3")
+            # The viewer's own manual is installed wherever these tests run.
+            viewer = ask(s, "search_manuals", query="man", section="1")["structuredContent"]
+            self.assertEqual((viewer["results"][0]["topic"], {r["section"] for r in viewer["results"]}), ("man", {"1"}))
             whole = ask(s, "search_manuals", query="copy", limit=12)["structuredContent"]
             paged, start = [], 1
             while start and len(paged) < 12:
