@@ -1,4 +1,5 @@
 #include "manwise.h"
+#include "audit.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -160,6 +161,7 @@ void mw_call_start(mw_server *s, const cJSON *id, int modern, const cJSON *param
     if (!name) { mw_error(s, id, -32602, "Invalid tool parameters", NULL); return; }
     const mw_tool *tool = mw_tool_named(name);
     if (!tool) { mw_error(s, id, -32602, "Unknown tool; call tools/list", NULL); return; }
+    mw_audit_begin(s, id, tool->name, mw_get(params, "arguments")); /* Before any answer, a refusal as busy included. */
     mw_call *c = NULL;
     for (size_t i = 0; i < MW_CALLS && !c; i++) if (!s->calls[i].id) c = &s->calls[i];
     if (!c) { mw_tool_error(s, id, modern, "busy", "Too many manual lookups are in progress. Retry after one completes."); return; }
@@ -293,6 +295,7 @@ int mw_engine_active(const mw_server *s, const cJSON *id) { return call_by_id(s,
 int mw_engine_cancel(mw_server *s, const cJSON *id) {
     mw_call *c = call_by_id(s, id);
     if (!c) return 0;
+    mw_audit_cancel(s, c->id);
     size_t waiting = c->waiting;
     call_free(c);
     /* A lookup nobody waits for is stopped, not left to finish. */

@@ -154,6 +154,7 @@ struct mw_server {
     char *manpath;
     unsigned timeout_ms;
     int trust; /* The least trusted kind of source that is still served. */
+    struct mw_audit *audit; /* NULL without --audit-log; see audit.h. */
     int initialized, ready, closing;
     mw_call calls[MW_CALLS];
     mw_fetch fetches[MW_FETCHES];
