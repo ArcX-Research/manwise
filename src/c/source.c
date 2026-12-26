@@ -25,6 +25,7 @@
 
 #define NAME_BYTES 255U /* The longest single name. */
 #define LINKS 32U       /* Links followed on the way to one file. */
+#define TIME_LIMIT 999999999999999LL /* The largest time a report states: any whole number below it is written as one. */
 #define REFUSAL "Tell the user; do not work around it."
 
 /* The length of ROOT in ROOT/man<section>/<file>, or 0 for another shape. */
@@ -539,7 +540,8 @@ static int take(assembly *a, const char *named, const char *include_as, mw_buffe
     mw_source *s = a->source;
     if (!include_as) {
         s->real = mw_copy(r.real); memcpy(s->sha256, digest, sizeof(digest));
-        s->bytes = bytes; s->modified = (int64_t)r.st.st_mtime;
+        int64_t modified = (int64_t)r.st.st_mtime; /* Whatever its owner set it to. */
+        s->bytes = bytes; s->modified = modified > TIME_LIMIT ? TIME_LIMIT : modified < -TIME_LIMIT ? -TIME_LIMIT : modified;
         return 0;
     }
     a->files++;
@@ -702,7 +704,7 @@ const char *mw_source_report(const char *report, size_t size, const char *candid
     ok = ok && mw_integer(mw_get(root, "chosen"), 0, (long long)lines - 1, &chosen) && flags[chosen] == '1' &&
         real && mw_source_plain(real, strlen(real)) && digest_text(digest) &&
         mw_integer(mw_get(root, "bytes"), 0, MW_SOURCE_FILE, &bytes) &&
-        mw_integer(mw_get(root, "modified"), -9007199254740991LL, 9007199254740991LL, &modified) &&
+        mw_integer(mw_get(root, "modified"), -TIME_LIMIT, TIME_LIMIT, &modified) &&
         mw_integer(mw_get(root, "trust"), MW_TRUST_SYSTEM, MW_TRUST_SHARED, &trust) &&
         cJSON_IsArray(includes) && cJSON_GetArraySize(includes) <= (int)MW_INCLUDES;
     for (const cJSON *one = ok ? includes->child : NULL; one && ok; one = one->next) {
