@@ -488,7 +488,8 @@ static int column_cut(const builder *b, const row *r, unsigned D) {
     if (!D || D >= r->end || D <= r->start || t[D - 1] != ' ' || t[D] == ' ') return 0;
     unsigned e = D;
     while (e > r->start && t[e - 1] == ' ') e--;
-    if (t[e - 1] == ',' || t[e - 1] == '|') return 0;
+    /* A term does not end in what joins two alternatives. */
+    if (t[e - 1] == ',' || t[e - 1] == '|' || (e - r->start > 3 && !memcmp(t + e - 3, " or", 3))) return 0;
     if (D >= 2 && t[D - 2] == ' ') return 1;
     if (in("<[{", t[D]) || words(t, D, r->end) < 3) return 0;
     /* One space: where the term is styled, its styles must have ended; where
@@ -506,6 +507,26 @@ static unsigned term_gap(const row *r, unsigned *resume) {
 static int all_styled(const row *r, unsigned from, unsigned to) {
     for (unsigned i = from; i < to; i++) if (is_alnum((unsigned char)r->text[i]) && !r->style[i]) return 0;
     return 1;
+}
+/* Where an argument in [from, to) ends: a trailing note such as (global) or
+ * (input/output) is not part of it. */
+static unsigned before_note(const char *t, unsigned from, unsigned to) {
+    if (to <= from || t[to - 1] != ')') return to;
+    unsigned open = to - 1;
+    while (open > from && t[open] != '(') open--;
+    if (t[open] != '(' || (open > from && t[open - 1] != ' ')) return to;
+    for (unsigned k = open + 1; k + 1 < to; k++) if (!(t[k] >= 'a' && t[k] <= 'z') && !in("/,- ", t[k])) return to;
+    while (open > from && t[open - 1] == ' ') open--;
+    return open;
+}
+/* The end of the piece that starts at from: the first space outside brackets, or to. */
+static unsigned piece_stop(const char *t, unsigned from, unsigned to) {
+    unsigned depth = 0;
+    for (; from < to && (depth || t[from] != ' '); from++) {
+        if (in("[<{(", t[from])) depth++;
+        else if (depth && in("]>})", t[from])) depth--;
+    }
+    return from;
 }
 static int add_spec(spec *specs, size_t *count, const char *prefix, size_t prefix_length, const char *name, size_t length,
                     unsigned argument, unsigned argument_length, unsigned kind, unsigned attach, unsigned flags) {
@@ -544,13 +565,17 @@ static int plain_spec(const builder *b, const row *r, const char *prefix, size_t
     unsigned name_end = p;
     if (b->s->styled && !prefix_length && !(flags & MW_NAME_NUMERIC) && p - a > 2 && r->style[a] != MW_STYLE_UNDER) {
         /* A name run straight into an underlined placeholder, or a styled
-         * name into a plain one: -Idir. */
-        unsigned q = a, signs = a;
+         * name into a plain one: -Idir. Where names are plain, any styled
+         * rest that holds an underline is one: -D, a bold x, then color. */
+        unsigned q = a, signs = a, styled = 0, plain = 0, under = 0;
         while (signs < p && in("-+", t[signs])) signs++;
         while (q < p && r->style[q] == r->style[a]) q++;
-        unsigned u = q;
-        while (u < p && r->style[u] == r->style[q]) u++;
-        if (q > signs && q < p && u == p && (r->style[q] == MW_STYLE_UNDER || (r->style[a] && !r->style[q] && is_alnum((unsigned char)t[q])))) {
+        for (unsigned k = q; k < p; k++) {
+            if (r->style[k]) styled++; else if (is_alnum((unsigned char)t[k])) plain++;
+            if (r->style[k] & MW_STYLE_UNDER) under = 1;
+        }
+        if (q > signs && q < p &&
+            (r->style[a] && !styled ? is_alnum((unsigned char)t[q]) : !plain && under && (r->style[q] == MW_STYLE_UNDER || !r->style[a]))) {
             name_end = q; argument = q; argument_end = e; kind = MW_ARGUMENT_REQUIRED; attach = MW_ATTACH_DIRECT;
         }
     }
@@ -571,21 +596,25 @@ static int plain_spec(const builder *b, const row *r, const char *prefix, size_t
     } else if (t[p] == ' ') {
         unsigned q = p + 1;
         while (q < e && t[q] == ' ') q++;
-        /* A trailing note such as (global) or (input/output) is not an argument. */
-        unsigned stop = e;
-        if (stop > q && t[stop - 1] == ')') {
-            unsigned open = stop - 1;
-            while (open > q && t[open] != '(') open--;
-            int note = t[open] == '(' && (open == q || t[open - 1] == ' ');
-            for (unsigned k = open + 1; note && k + 1 < stop; k++) if (!(t[k] >= 'a' && t[k] <= 'z') && !in("/,- ", t[k])) note = 0;
-            if (note) { stop = open; while (stop > q && t[stop - 1] == ' ') stop--; }
-        }
+        unsigned stop = before_note(t, q, e);
         if (stop > q) {
             argument = q; argument_end = stop; attach = MW_ATTACH_SPACE;
             kind = t[q] == '[' && matching(t, q, stop) == stop - 1 ? MW_ARGUMENT_OPTIONAL : MW_ARGUMENT_REQUIRED;
         }
     } else {
         argument = p; argument_end = e; kind = MW_ARGUMENT_REQUIRED; attach = MW_ATTACH_DIRECT;
+    }
+    if (attach == MW_ATTACH_DIRECT) {
+        /* -newerXY file, -c[:stream] codec (per-stream): what is joined to the
+         * name qualifies it, and the one word after that is the argument. */
+        unsigned joined_end = piece_stop(t, argument, argument_end), word = joined_end;
+        while (word < argument_end && t[word] == ' ') word++;
+        unsigned stop = before_note(t, word, argument_end);
+        if (stop == word) argument_end = joined_end;
+        else if (joined_end > argument && !in(",|", t[joined_end - 1]) && t[word] != '(' && piece_stop(t, word, stop) == stop) {
+            flags |= MW_NAME_SUFFIX; argument_end = stop; attach = MW_ATTACH_SPACE;
+            kind = t[word] == '[' && matching(t, word, stop) == stop - 1 ? MW_ARGUMENT_OPTIONAL : MW_ARGUMENT_REQUIRED;
+        }
     }
     if (kind == MW_ARGUMENT_REQUIRED && attach == MW_ATTACH_SPACE) {
         /* Several plain words after an option are a sentence, not an argument. */
@@ -1420,7 +1449,7 @@ int mw_structure_name(const mw_structure *s, size_t index, mw_name *out) {
     const name_record *n = &s->names[index];
     out->name = s->text + n->text; out->argument = s->text + n->argument;
     out->kind = (mw_argument)n->kind; out->attach = (mw_attach)n->attach; out->level = (mw_found)n->level;
-    out->term = wide(n->term); out->line = n->line; out->flags = n->flags & 63U;
+    out->term = wide(n->term); out->line = n->line; out->flags = n->flags & ~NAME_CLUSTER;
     return 1;
 }
 size_t mw_structure_heading_at(const mw_structure *s, size_t line) {
@@ -1505,6 +1534,19 @@ static void abbreviation(const mw_structure *s, mw_word_part *part) {
 static int takes_rest(const mw_word_part *part) {
     return part->argument == MW_ARGUMENT_REQUIRED || (part->argument == MW_ARGUMENT_OPTIONAL && part->attach != MW_ATTACH_SPACE);
 }
+/* Whether a form of the part's name is printed with text joined to it; the
+ * part then shows that form's argument. */
+static int joined_form(const mw_structure *s, mw_word_part *part) {
+    size_t length = strlen(part->name), position = find(s, part->name, length);
+    for (; named(s, position, part->name, length); position++) {
+        const name_record *n = &s->names[s->order[position]];
+        if (n->level != (uint8_t)part->found) break;
+        if (n->attach != MW_ATTACH_DIRECT && !(n->flags & MW_NAME_SUFFIX)) continue;
+        part->argument = (mw_argument)n->kind; part->attach = (mw_attach)n->attach; part->suffix = (n->flags & MW_NAME_SUFFIX) != 0;
+        return 1;
+    }
+    return 0;
+}
 static void interpret(const mw_structure *s, const char *word, mw_word *out) {
     size_t length = strlen(word);
     mw_word_part *part = &out->parts[0];
@@ -1549,7 +1591,7 @@ static void interpret(const mw_structure *s, const char *word, mw_word *out) {
         mw_word_part tried;
         name_part(&tried, word, n);
         if (!resolve(s, &tried) || tried.found == MW_FOUND_ABSENT) continue;
-        if (tried.attach != MW_ATTACH_DIRECT && !(n == 2 && takes_rest(&tried))) continue;
+        if (!joined_form(s, &tried) && !(n == 2 && takes_rest(&tried))) continue;
         tried.has_value = 1; tried.value_offset = n;
         *part = tried; return;
     }
@@ -1675,7 +1717,7 @@ int mw_structure_interpret(const mw_structure *s, mw_document *d, const char *co
             if (part->found == MW_FOUND_ABSENT && part->total) part->found = MW_FOUND_MENTIONED;
         }
         const mw_word_part *last = out[w].count && !out[w].dropped ? &out[w].parts[out[w].count - 1] : NULL;
-        if (!last || out[w].kind > MW_WORD_CLUSTER || last->found < MW_FOUND_LISTED || last->has_value) continue;
+        if (!last || out[w].kind > MW_WORD_CLUSTER || last->found < MW_FOUND_LISTED || (last->has_value && !last->suffix)) continue;
         if (last->argument == MW_ARGUMENT_REQUIRED) out[w].next = MW_NEXT_ARGUMENT;
         else if (last->argument == MW_ARGUMENT_OPTIONAL && last->attach == MW_ATTACH_SPACE) out[w].next = MW_NEXT_OPTIONAL;
     }

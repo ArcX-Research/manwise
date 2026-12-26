@@ -76,7 +76,8 @@ static void interpret_one(const char *label, const char *statement, const char *
  *   x|name                          the index does not hold this name
  *   c|headings|terms|options|others counts; "-" skips one
  *   w|word|kind|next|parts          how a command-line word is read
- *   p|word|part|name|found|kind|attach|value|candidate   one part of it; "-" for no value or candidate
+ *   p|word|part|name|found|kind|attach|value|candidate   one part of it; "-" for no value or candidate,
+ *                                   "suffix:mt" for text that runs on from the name and is not its argument
  *   l|word|part|total|line|example  where the part's first hit is, and whether it is under EXAMPLES
  *   s|name|a,b,c                    the names suggested for it, in order */
 static void expect(const char *label, const mw_structure *s, char *statement) {
@@ -132,7 +133,9 @@ static void expect(const char *label, const mw_structure *s, char *statement) {
         interpret_one(label, copy, fields[1], &word);
         if (number(fields[2]) >= word.count) fail(label, copy, "no such part");
         const mw_word_part *part = &word.parts[number(fields[2])];
-        const char *value = part->has_value ? fields[1] + part->value_offset : "-";
+        char value[MW_STRUCTURE_NAME + 16];
+        snprintf(value, sizeof(value), "%s%s", part->suffix ? "suffix:" : "", part->has_value ? fields[1] + part->value_offset : "-");
+        assert(part->has_value || !part->suffix);
         snprintf(found, sizeof(found), "found %s|%s|%s|%s|%s|%s", part->name, found_names[part->found], kind_names[part->argument],
                  attach_names[part->attach], value, *part->candidate ? part->candidate : "-");
         if (strcmp(part->name, fields[3]) || strcmp(found_names[part->found], fields[4]) || strcmp(kind_names[part->argument], fields[5]) ||
@@ -571,13 +574,41 @@ static void names(void) {
         HEAD B "OPTIONS" P "\n"
         I7 B "-I" U "dir" P "\n" D7 "d\n"
         I7 B "-L" P "dir\n" D7 "d\n"
+        I7 B "-newer" P " " U "file" P "\n" D7 "d\n"
         I7 B "-newer" U "XY" P " " U "file" P "\n" D7 "d\n"
         I7 B "-" U "n" P "\n" D7 "d\n"
         I7 B "--sort" P "=" U "key" P ", " B "-k" P " " U "key" P "\n" D7 "d\n"
         I7 B "-num" P "\n" D7 "d\n" FOOT,
-        "n|-I|defined|required|direct|dir\nn|-L|defined|required|direct|dir\nn|-newer|defined|required|direct|XY file\n"
+        "n|-I|defined|required|direct|dir\nn|-L|defined|required|direct|dir\nn|-newer|defined|required|space|file\nn|-newer|defined|required|space|XY file\n"
         "n|-n|defined|none|-|\nn|--sort|defined|required|equals|key\nn|-k|defined|required|space|key\nn|-num|defined|none|-|\n"
-        "w|-5|option|nothing|1\np|-5|0|-n|defined|none|-|5|-\np|-I/usr/include|0|-I|defined|required|direct|/usr/include|-\np|-Lbuild|0|-L|defined|required|direct|build|-");
+        "w|-5|option|nothing|1\np|-5|0|-n|defined|none|-|5|-\np|-I/usr/include|0|-I|defined|required|direct|/usr/include|-\np|-Lbuild|0|-L|defined|required|direct|build|-\n"
+        /* -newerXY file: what runs on from the name is not the argument, which the next word brings. */
+        "w|-newermt|option|argument|1\np|-newermt|0|-newer|defined|required|space|suffix:mt|-\nw|-newer|option|argument|1\np|-newer|0|-newer|defined|required|space|-|-");
+    /* Names printed plain with styled placeholders, as less(1) has them: the
+     * styles split them, and a term goes on after "or" even where the
+     * description column happens to fall there. */
+    check("plain names with styled placeholders",
+        HEAD B "OPTIONS" P "\n"
+        I7 "-D" B "x" U "color" P " or --color=" B "x" U "color" P "\n" D7 "d\n"
+        I7 "-x" U "n" P ",... or --tabs=" U "n" P ",...\n" D7 "d\n"
+        I7 "-z" U "n" P " or --window=" U "n" P " or -" U "n" P "\n" D7 "d\n" FOOT,
+        "t|8|8|9|-zn or --window=n or -n|o\n"
+        "n|-D|defined|required|direct|xcolor\nn|--color|defined|required|equals|xcolor\nx|-Dxcolor\n"
+        "n|-x|defined|required|direct|n,...\nn|--tabs|defined|required|equals|n,...\n"
+        "n|-z|defined|required|direct|n\nn|--window|defined|required|equals|n\nn|-n|defined|none|-|\n"
+        "w|-z5|option|nothing|1\np|-z5|0|-z|defined|required|direct|5|-\np|-7|0|-n|defined|none|-|7|-");
+    /* A part joined to the name and then one word: the word is the argument.
+     * A note in parentheses is never one, and a sentence after the name is left alone. */
+    check("name suffixes and notes",
+        HEAD "OPTIONS\n"
+        T("-c[:stream] codec (input/output,per-stream)") T("-hflip[:stream] (input,per-stream)") T("-q<interval> (ignored)")
+        T("-t[:stream] [count]") T("-ss position (input/output)") T("-n[1,2] (no-op) If set this assumes more") FOOT,
+        "n|-c|defined|required|space|[:stream] codec\nn|-hflip|defined|optional|direct|[:stream]\nn|-q|defined|required|direct|<interval>\n"
+        "n|-t|defined|optional|space|[:stream] [count]\nn|-ss|defined|required|space|position\n"
+        "n|-n|defined|optional|direct|[1,2] (no-op) If set this assumes more\n"
+        "w|-c:v|option|argument|1\np|-c:v|0|-c|defined|required|space|suffix::v|-\nw|-c|option|argument|1\np|-c|0|-c|defined|required|space|-|-\n"
+        "w|-hflip:v|option|nothing|1\np|-hflip:v|0|-hflip|defined|optional|direct|:v|-\nw|-hflip|option|nothing|1\n"
+        "w|-t:a|option|optional|1\np|-t:a|0|-t|defined|optional|space|suffix::a|-\nw|-n2|option|nothing|1\np|-n2|0|-n|defined|optional|direct|2|-");
     /* Without styles -GN is indexed as printed; a word that starts the same way falls back to it. */
     check("attached placeholder without styles",
         HEAD "OPTIONS\n" T("-GN") T("-v") FOOT,

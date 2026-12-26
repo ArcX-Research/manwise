@@ -224,6 +224,26 @@ class LookupTests(unittest.TestCase):
             self.assertEqual(found["FETCHIT_HOME"]["definitions"][0]["heading"], ["ENVIRONMENT"])
             self.assertEqual((found["-o-"]["option"], found["-o-"]["value"]), ("-o", "-"))
 
+    def test_a_name_can_run_on_before_its_argument(self):
+        with Session() as s:
+            found = by_name(lookup(s, "cutit", "-c:v", "-codec", "-flip:a", "-newermt", "-q5", "-ss", limit=2))
+            # -c[:stream] codec: the stream is joined to the name and the codec is the next word.
+            entry = found["-c:v"]
+            self.assertEqual((entry["option"], entry["suffix"], entry["next_word"], "value" in entry), ("-c", ":v", "argument", False))
+            self.assertEqual({k: entry["definitions"][0][k] for k in ("term", "argument", "argument_text", "attach", "line", "end_line")},
+                             {"term": "-c[:stream] codec (input/output,per-stream)", "argument": "required",
+                              "argument_text": "[:stream] codec", "attach": "separate", "line": 17, "end_line": 20})
+            self.assertEqual((found["-codec"]["next_word"], "suffix" in found["-codec"]), ("argument", False))
+            # Nothing follows -flip[:stream] but a note, so the stream is all it takes.
+            self.assertEqual((found["-flip:a"]["option"], found["-flip:a"]["value"], "next_word" in found["-flip:a"]), ("-flip", ":a", False))
+            self.assertEqual(found["-flip:a"]["definitions"][0]["argument_text"], "[:stream]")
+            # -newerXY file is found from -newermt, beside the plain -newer file.
+            entry = found["-newermt"]
+            self.assertEqual((entry["option"], entry["suffix"], entry["next_word"]), ("-newer", "mt", "argument"))
+            self.assertEqual([d["term"] for d in entry["definitions"]], ["-newer file", "-newerXY file"])
+            self.assertEqual((found["-q5"]["option"], found["-q5"]["value"], "next_word" in found["-q5"]), ("-q", "5", False))
+            self.assertEqual((found["-ss"]["definitions"][0]["argument_text"], found["-ss"]["next_word"]), ("position", "argument"))
+
     def test_the_index_is_listed_and_paged(self):
         with Session() as s:
             page = lookup(s, "fetchit")

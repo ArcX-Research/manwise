@@ -1,0 +1,38 @@
+CUTIT(1)                          Cutit Manual                          CUTIT(1)
+
+\fBNAME\fR
+       cutit - cut and convert media streams
+
+\fBSYNOPSIS\fR
+       \fBcutit\fR [\fIoptions\fR] \fB-i\fR \fIinput\fR \fIoutput\fR
+
+\fBDESCRIPTION\fR
+       \fBcutit\fR copies the streams of \fIinput\fR to \fIoutput\fR. An option that
+       names a stream takes the stream after a colon, as in \fB-c:v\fR.
+
+\fBOPTIONS\fR
+       \fB-i\fR \fIinput\fR
+              Read from \fIinput\fR.
+
+       \fB-c\fR[:\fIstream\fR] \fIcodec\fR (input/output,per-stream)
+       \fB-codec\fR[:\fIstream\fR] \fIcodec\fR (input/output,per-stream)
+              Convert with \fIcodec\fR, or copy the stream as it is when \fIcodec\fR
+              is \fBcopy\fR.
+
+       \fB-flip\fR[:\fIstream\fR] (input,per-stream)
+              Mirror the picture.
+
+       \fB-ss\fR \fIposition\fR (input/output)
+              Start at \fIposition\fR.
+
+       \fB-newer\fR \fIfile\fR
+              Take only streams changed after \fIfile\fR was.
+
+       \fB-newer\fR\fIXY\fR \fIfile\fR
+              The same, comparing the time \fIX\fR of a stream with the time \fIY\fR
+              of \fIfile\fR.
+
+       \fB-q\fR\fIlevel\fR
+              Set the quality to \fIlevel\fR.
+
+1.0                               2026-01-01                            CUTIT(1)

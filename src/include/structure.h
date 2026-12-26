@@ -62,6 +62,9 @@ typedef struct {
 #define MW_NAME_FROM_SYNOPSIS 8U /* The term shows no argument; the synopsis does. */
 #define MW_NAME_NUMERIC 16U      /* Stands for any number, such as -<number>. */
 #define MW_NAME_EXPANDED 32U     /* Written in a short form such as --[no-]verify, [-+]O or -0 ... -9. */
+/* The argument as printed starts with a part joined to the name, and the
+ * argument itself follows as a word: -newerXY file, -c[:stream] codec. */
+#define MW_NAME_SUFFIX 128U
 typedef struct {
     const char *name, *argument; /* The argument as printed, or "". */
     mw_argument kind;
@@ -95,7 +98,8 @@ typedef struct {
     mw_found found;
     mw_argument argument;             /* As the strongest hit shows it. */
     mw_attach attach;
-    int has_value;                    /* The word carries this part's argument at value_offset. */
+    int has_value;                    /* The word carries this part's argument at value_offset, */
+    int suffix;                       /* or what a MW_NAME_SUFFIX name runs on into: -c:v. */
     size_t value_offset;
     /* Strongest first: name records when defined or listed, a heading when
      * by_heading, or line numbers when mentioned. */
@@ -129,10 +133,11 @@ size_t mw_structure_term_from(const mw_structure *structure, size_t line);
  * against the index. A word is one argument as the program would receive it:
  * the caller has split the command, removed the shell's quoting and chosen
  * the manual. Each word is read on its own, so the caller follows the order:
- * when next is set the following word may be this option's argument, and
- * after MW_WORD_END the rest are operands. Nothing is ever called invalid: a
- * name the manual does not hold, a value given to an option that takes none
- * and what a value says are for the caller to weigh.
+ * when next is set the following word may be this option's argument (also
+ * after a suffix: -c:v copy), and after MW_WORD_END the rest are operands.
+ * Nothing is ever called invalid: a name the manual does not hold, a value
+ * given to an option that takes none and what a value says are for the
+ * caller to weigh.
  *
  * Parts the index does not hold are searched for in the text, in one pass
  * for all words, reading the clock every 256 lines. Returns 0 with *error

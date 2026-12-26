@@ -216,7 +216,7 @@ static void fill(reply *r, cJSON *into, const mw_word_part *part, const char *wo
     cJSON *list = cJSON_CreateArray();
     size_t count = part->count < shown ? part->count : shown, given = 0;
     mw_str(into, "found", levels[part->found]);
-    if (part->has_value) mw_str(into, "value", word + part->value_offset);
+    if (part->has_value) mw_str(into, part->suffix ? "suffix" : "value", word + part->value_offset);
     if (*part->candidate) mw_str(into, "candidate", part->candidate);
     for (size_t i = 0; i < count; i++) {
         size_t room = rooms[i];
