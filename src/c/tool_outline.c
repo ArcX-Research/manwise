@@ -80,19 +80,21 @@ static int owned(mw_document *d, const mw_structure *st, size_t heading, size_t 
             if (!(record.flags & MW_LINE_BLANK)) break;
         }
     }
-    if (!mw_page_text(d, h.line + 1, last, SIZE_MAX, lines, &budget, &text, &taken)) { mw_buffer_free(&text); return 0; }
+    if (!mw_page_text(d, h.line + 1, last, key ? 0 : SIZE_MAX, lines, &budget, &text, &taken)) { mw_buffer_free(&text); return 0; }
     *cut = last > h.line && taken < last - h.line;
+    char name[NAME_BYTES + 1] = "";
+    size_t used = 0, margin = SIZE_MAX;
     for (char *line = text.data, *end; line && (end = strchr(line, '\n')); line = end + 1) {
+        size_t indent = strspn(line, " "), length = (size_t)(end - line) - indent;
         *end = '\0';
-        if (!*line) continue;
-        if (list) mw_push(list, cJSON_CreateString(line));
-        else if (end[1]) *end = ' '; /* The name can run over two lines. */
+        if (list) { if (length) mw_push(list, cJSON_CreateString(line + indent)); continue; }
+        /* The name is one paragraph, which can run over two lines. */
+        if (!length ? used > 0 : margin != SIZE_MAX && indent != margin) break;
+        if (!length || used + length + 1 > NAME_BYTES) continue;
+        if (used) name[used++] = ' ';
+        memcpy(name + used, line + indent, length + 1); used += length; margin = indent;
     }
-    if (key) {
-        size_t n = text.data ? strlen(text.data) : 0;
-        while (n && text.data[n - 1] == ' ') text.data[--n] = '\0';
-        mw_str(into, key, text.data ? text.data : "");
-    }
+    if (key) mw_str(into, key, name);
     mw_buffer_free(&text);
     return 1;
 }
