@@ -69,12 +69,19 @@ The CLI default works without a catalog.
 Enter sends a question through the selected CLI.
 If no AI agent is selected, Enter on a model sends the pending draft.
 Clicking a model keeps the draft editable.
-The provider may receive the prompt and charge for use.
+The CLI uses its own tools and permissions in the current directory.
+It may run commands or edit files without further confirmation from Manwise.
+Use trusted projects and CLIs. The provider may receive project data
+and charge for use.
+Ask for the command to print the working directory to get pwd.
+Follow up with "run it yourself" to request the path.
+CLI permissions may limit actions in noninteractive mode.
 Keep secrets out of prompts. Before typing, press Ctrl-V to preview the
 AI agent, manual setting and history. Press it again for the CLI path and
 instructions. With a draft, Ctrl-V previews the matching manual reference
 and a second press shows the exact prompt. Esc returns to editing.
 Esc cancels a pending request and restores the draft.
+Completed changes remain in place.
 .PP
 Type a follow-up or press Up to edit the previous question.
 Long drafts wrap onto up to six visible lines.
@@ -83,13 +90,16 @@ Double-click to select and copy a word in an input or reply.
 Dragging copies on release. Shift-Left and Shift-Right also copy
 the selected input. Type to replace it, Ctrl-Y to copy it again
 or Esc to deselect it.
-Tab toggles manual excerpts. Follow-ups include excerpts from up to
+Tab toggles the attached manual excerpt. The six read-only tools remain
+available through the per-request MCP server manwise_local, which uses
+the browser's startup options. Follow-ups include excerpts from up to
 three prior exchanges. Ctrl-P in the question box changes the AI agent.
 Changing models or pressing Ctrl-N clears the conversation.
 Ctrl-T checks a suggested command. Esc from the results returns to
 the reply and restores your draft.
 Click a command or shell function or press Ctrl-Y to copy it.
-Shell scripts are copy-only. Copying requires OSC 52 clipboard support.
+Shell scripts have no local Run action.
+Copying requires OSC 52 clipboard support.
 .PP
 Type / to search manuals by name, description or section such as /printf(3).
 The index loads in the background. Ctrl-O requests an exact manual name.

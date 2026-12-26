@@ -68,7 +68,13 @@ shortcuts and **Ctrl-Q** quits.
 
 ### Ask an AI agent
 
-Sign in to Codex or Claude Code with its CLI. Type **@** in Manwise.
+Sign in to Codex or Claude Code with its CLI. Open Manwise in a folder
+you trust. **Enter** sends the request to the CLI in that folder with
+its configured tools and permissions. The AI agent can run commands or
+edit files without another Manwise confirmation. The provider may receive
+project data and charge for use. Keep secrets out of prompts.
+
+Type **@** in Manwise.
 Click a provider or press **Enter** to expand it. Choose a model or
 **CLI default**. You can also type a name to filter across providers.
 A checkmark identifies the current choice as you browse. Press **Tab**
@@ -77,9 +83,15 @@ level on the right. Manwise remembers the choice for this session.
 The local catalog can include models your account cannot use.
 
 Type `hi` and press **Enter**. The input clears and **Working** shows
-elapsed time. **Esc** cancels and restores your draft. If you started
+elapsed time. **Esc** cancels and restores your draft. Changes the AI
+agent has already made remain in place. If you started
 with a question, **Enter** on a model sends the pending draft. A click
 selects the model and leaves the draft editable.
+
+Try `Give me the command to print my working directory`. Expect `pwd`.
+Then type `run it yourself`. If the CLI permits that action in
+noninteractive mode, expect the path of the folder where you started
+Manwise.
 
 Try `command to search in a file`. With a local `grep(1)` manual, expect
 a reference to that page beside your question. A typical answer is
@@ -100,13 +112,13 @@ or **Esc** to clear the highlight.
   again to inspect the CLI path and instructions. With a draft, the
   preview shows the matching reference and the second press shows the
   exact prompt. **Esc** returns to editing. An empty preview cannot send.
-- **Tab** in the question box switches manual references on or off.
-  Manwise looks up a relevant tool or option and supplies up to 12 lines
-  from an installed manual. From the reader it uses the passage in view.
-  An **index** label means only the short description was available.
-  The reference shows what Manwise supplied. Turning manuals off keeps
-  your question and recent exchanges in the prompt. Check the answer yourself.
+- **Tab** toggles the **Excerpt** attached to the question. Manwise includes
+  up to 12 matching lines or the passage in view in the reader. An **index**
+  label means only the short description was available. Even with **Excerpt
+  off**, the AI agent can consult all six Manwise tools.
 - Follow-ups include excerpts of up to three previous exchanges.
+  Manwise keeps replies up to 4,096 bytes intact and marks longer replies
+  as omitted. Paste the complete command if needed.
   **Ctrl-P** in the question box switches models. Changing models or
   starting fresh with **Ctrl-N** clears the conversation.
   **/** in an empty box opens local manual search.
@@ -114,18 +126,18 @@ or **Esc** to clear the highlight.
   displayed code while keeping your follow-up draft. Try asking for a
   shell function that lists files by size. Manwise highlights the code
   and keeps its line breaks. Tabs become spaces. If a reply includes
-  extra text, drag over just the part you want. Shell scripts are
-  copy-only. Your terminal must allow OSC 52. The highlight confirms
+  extra text, drag over just the part you want. Your terminal must
+  allow OSC 52. The highlight confirms
   the copy request.
 - **Ctrl-T** checks command options against local manuals. **Esc** from
   the results brings back the reply and any unfinished follow-up.
-  **Ctrl-R** reviews a supported local action. Only **Enter** on that
-  review can run it.
+  **Ctrl-R** reviews a supported local action. **Enter** on that review
+  runs the fixed command directly. Scripts have no local Run action.
 
-Use trusted CLIs and keep secrets out of prompts. A CLI runs from a temporary
-directory with its usual authentication. It may send the prompt to its
-provider and incur charges. Manwise requests restricted CLI operation.
-The manual sandbox and tool audit log cover manual lookups only.
+Manwise connects the CLI to the running installation for each request.
+It reserves the MCP server name `manwise_local` and passes along the
+browser's startup options. No settings file is needed. The manual sandbox
+and tool audit log cover manual lookups only.
 
 ### Search from the terminal
 

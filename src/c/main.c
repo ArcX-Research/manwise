@@ -93,7 +93,7 @@ int main(int argc, char **argv) {
     int browse = explicit_browse || (argc == 1 && isatty(0) && isatty(1));
     char query[MW_UI_INPUT + 1] = "";
     size_t used = 0;
-    int literal = 0;
+    int literal = 0, options_end = argc;
     int hook = argc > 1 && !strcmp(argv[1], "hook");
     if (hook && (argc < 4 || strcmp(argv[2], "--client"))) { fputs(help, stderr); return 2; }
     int remote = config && argc >= 4 && !strcmp(argv[2], "--ssh");
@@ -116,8 +116,9 @@ int main(int argc, char **argv) {
     }
     mw_buffer path = {.limit = 8192};
     for (int i = begin; i < argc; i++) {
-        if (browse && !literal && !used && !strcmp(argv[i], "--")) { literal = 1; continue; }
+        if (browse && !literal && !used && !strcmp(argv[i], "--")) { options_end = i; literal = 1; continue; }
         if (browse && (literal || (explicit_browse && argv[i][0] != '-'))) {
+            if (!literal) options_end = i;
             literal = 1; /* Everything after the first word is query text, even a host option. */
             size_t n = strlen(argv[i]), space = used ? 1U : 0U;
             if (n + space > MW_UI_INPUT - used || !mw_ui_plain(argv[i], n)) {
@@ -190,7 +191,8 @@ int main(int argc, char **argv) {
         if (!mw_sandbox_accept()) return 2;
     }
     if (audit && !browse) mw_audit_start(&server, audit);
-    int status = browse ? mw_browse(&server, query, interactive, audit) : hook ? mw_hook(&server, argv[3]) :
+    mw_agent_host options = {options_end - begin, argv + begin};
+    int status = browse ? mw_browse(&server, query, interactive, audit, options) : hook ? mw_hook(&server, argv[3]) :
                  call ? mw_call_once(&server, positional[0], positional[1], NULL) : mw_serve(&server);
     mw_audit_stop(&server);
     return status;

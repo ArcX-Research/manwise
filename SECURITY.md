@@ -41,10 +41,18 @@ what happened.
 Only the interactive browser can launch an AI agent or a local action.
 Check the CLI path before sending a question. Manwise looks up the fixed
 names `claude` and `codex` on the host, skips relative PATH entries and
-uses the CLI's existing account. Use a trusted environment. An installed
-CLI, its managed settings and its provider have their own trust boundaries.
-Manual text and AI agent responses can be misleading. Inspect the prompt,
-including any excerpts and the prior turn, before sharing it.
+uses the CLI's existing account. The CLI runs in the current directory
+with its configured tools, project settings, hooks and permissions. It may
+send project data to the provider, run commands or edit files without
+further confirmation from Manwise. Use a trusted project and CLI.
+Cancellation cannot undo completed actions.
+
+Each request registers this installation as `manwise_local` with the
+browser's host options. Reserve this name for Manwise. Claude Code gets
+permission to consult this server's read-only tools. Disabling the attached
+excerpt leaves those tools available. Manual text and AI agent responses
+can be misleading. Ctrl-V previews what Manwise sends. The CLI can add
+other context.
 
 The local action review accepts only exact entries in a fixed table and
 runs system binaries with fixed arguments in the current directory.

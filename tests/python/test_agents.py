@@ -12,7 +12,7 @@ import tempfile
 import time
 import unittest
 
-from harness import UNCONFINED, assert_stopped
+from harness import BUILD, UNCONFINED, Session, assert_stopped
 import test_terminal
 
 
@@ -46,6 +46,9 @@ if mode == "propose":
     print("COMMAND pwd extra")
 if mode == "pwd":
     print("pwd")
+    sys.exit(0)
+if mode in ("long", "oversize"):
+    print("printf '%s' '" + "x" * (4000 if mode == "long" else 5000) + "' --end")
     sys.exit(0)
 if mode == "check":
     print("test --beta")
@@ -112,19 +115,24 @@ class AgentTests(unittest.TestCase):
         self.assertNotIn(":", str(self.root))
         self.starts = self.root / "starts"
         self.sent = []
+        self.server_args = ["serve", *UNCONFINED]
+        for i in range(0, len(args), 2):
+            if not args[i].startswith("--") or args[i] == "--":
+                break
+            self.server_args.extend(args[i:i + 2])
         (self.root / "mode").write_text(mode)
         script = self.root / "stub.py"
         script.write_text(STUB)
         # Use absolute paths for the interpreter. Never inherit a real
         # provider, home directory, configuration or account variables.
         command = shlex.join([sys.executable, "-I", "-S", str(script)])
-        env = {"PATH": str(self.root), "HOME": str(self.root), "LANG": "C.UTF-8"}
+        self.env = {"PATH": str(self.root), "HOME": str(self.root), "LANG": "C.UTF-8"}
         for name in ("codex", "claude"):
             program = self.root / name
             program.write_text(f'#!/bin/sh\nexec {command} "$0" "$@"\n')
             program.chmod(0o700)
-            self.assertEqual(shutil.which(name, path=env["PATH"]), str(program))
-        self.start("browse", *UNCONFINED, *args, env=env)
+            self.assertEqual(shutil.which(name, path=self.env["PATH"]), str(program))
+        self.start("browse", *UNCONFINED, *args, env=self.env)
         self.expect(b"indexed")
 
     def choose(self, keys=b"\r\r"):
@@ -153,12 +161,44 @@ class AgentTests(unittest.TestCase):
             self.assertIn(model.encode(), review)
         self.assertEqual(self.starts.read_text().splitlines() if self.starts.exists() else [], self.sent)
 
-    def send(self, provider, question, model=None, *, keys=b"\r", effort=None):
+    def registration(self, provider, args, model, effort):
+        # Check the entire invocation so tool restrictions or permission
+        # overrides cannot silently creep in alongside model preferences.
+        expected = (["exec", "--ephemeral", "--skip-git-repo-check", "--color", "never", "-c"]
+                    if provider == "codex" else
+                    ["-p", "--no-session-persistence", "--input-format", "text",
+                     "--output-format", "text", "--mcp-config"])
+        self.assertEqual(args[:len(expected)], expected)
+        self.assertGreater(len(args), len(expected))
+        config = args[len(expected)]
+        expected.append(config)
+        if provider == "codex":
+            # The inline TOML table uses a JSON string and string array.
+            match = re.fullmatch(r'mcp_servers\.manwise_local=\{command=(.*),args=(\[.*\])\}', config)
+            self.assertIsNotNone(match, config)
+            server = {"command": json.loads(match[1]), "args": json.loads(match[2])}
+        else:
+            parsed = json.loads(config)
+            server = parsed["mcpServers"]["manwise_local"]
+            self.assertEqual(parsed, {"mcpServers": {"manwise_local": server}})
+            expected.extend(["--allowedTools", "mcp__manwise_local__*"])
+        if model:
+            expected.extend(["--model", model])
+        if effort:
+            expected.extend(["-c", f'model_reasoning_effort="{effort}"'] if provider == "codex"
+                            else ["--effort", effort])
+        if provider == "codex":
+            expected.append("-")
+        self.assertEqual(args, expected)
+        self.assertEqual(server, {"command": str(BUILD / "test-server"), "args": self.server_args})
+        return server
+
+    def send(self, provider, question, model=None, *, keys=b"\r", effort=None, marker=None):
         os.write(self.master, keys)
         # An earlier answer remains visible while editing. Only accept a
         # reply after the new send has cleared the field.
         self.assertNotIn(b"Review before sending", self.expect(b"Waiting for reply"))
-        marker = b"SCRIPTED ACTIVE " + provider.encode()
+        marker = marker or b"SCRIPTED ACTIVE " + provider.encode()
         before = self.expect(marker)
         self.reply = before.rsplit(b"\x1b[?2026h", 1)[-1] + marker + self.expect(b"\x1b[?2026l")
         self.assertNotIn(b"UNTRUSTED TITLE", self.reply)
@@ -166,28 +206,13 @@ class AgentTests(unittest.TestCase):
         self.sent.append(provider)
         self.assertEqual(self.starts.read_text().splitlines(), self.sent)
         turn = json.loads((self.root / "turn").read_text())
-        args = turn["args"]
-        self.assertNotIn("-m", args)
-        self.assertFalse(any(arg.startswith("--model=") for arg in args))
-        self.assertEqual(args.count("--model"), int(model is not None))
-        if model:
-            self.assertEqual(args[args.index("--model") + 1], model)
-        overrides = [arg for arg in args if "model_reasoning_effort" in arg]
-        if effort and provider == "codex":
-            self.assertEqual(overrides, [f'model_reasoning_effort="{effort}"'])
-            self.assertEqual(args[args.index(overrides[0]) - 1], "-c")
-        else:
-            self.assertFalse(overrides)
-        if effort and provider == "claude":
-            self.assertEqual(args.count("--effort"), 1)
-            self.assertEqual(args[args.index("--effort") + 1], effort)
-        else:
-            self.assertNotIn("--effort", args)
+        turn["server"] = self.registration(provider, turn["args"], model, effort)
         self.assertIn(question, turn["prompt"])
-        self.assertNotIn(question, " ".join(turn["args"]))
+        self.assertTrue(turn["prompt"].startswith("Help with a terminal task. Use Manwise"))
+        self.assertIn("manwise_local", turn["prompt"])
+        self.assertNotIn("Do not use tools", turn["prompt"])
         self.assertLessEqual(len(turn["prompt"].encode()), 16384)
-        self.assertNotEqual(Path(turn["cwd"]), Path.cwd())
-        self.assertFalse(Path(turn["cwd"]).exists())
+        self.assertEqual(Path(turn["cwd"]), Path.cwd())
         return turn
 
     def quit_browser(self):
@@ -221,6 +246,56 @@ class AgentTests(unittest.TestCase):
         self.assertIn("SCRIPTED ACTIVE codex", turn["prompt"])
         self.quit_browser()
 
+    def test_run_it_yourself_sends_command_context_to_the_same_agent(self):
+        self.launch(mode="pwd")
+        self.choose()
+        self.send("codex", "Show my working directory", keys=b"Show my working directory\r", marker=b"^R Review")
+        self.assertIn(b"pwd", self.reply)
+        (self.root / "mode").write_text("answer")
+        turn = self.send("codex", "run it yourself", keys=b"run it yourself\r")
+        prompt = turn["prompt"]
+        self.assertIn("User: Show my working directory\nAI agent: pwd\n", prompt)
+        self.assertTrue(prompt.endswith("Question\nrun it yourself\n"))
+        self.quit_browser()
+
+    def follow_up_on_code(self, mode):
+        self.launch(mode=mode)
+        self.choose()
+        self.send("codex", "Make a command", keys=b"Make a command\r", marker=b"^Y Copy")
+        (self.root / "mode").write_text("answer")
+        prompt = self.send("codex", "run it", keys=b"run it\r")["prompt"]
+        self.quit_browser()
+        return prompt
+
+    def test_run_follow_up_receives_the_complete_command(self):
+        prompt = self.follow_up_on_code("long")
+        self.assertIn("printf '%s' '" + "x" * 4000 + "' --end\n", prompt)
+
+    def test_run_follow_up_omits_oversize_code_instead_of_truncating(self):
+        prompt = self.follow_up_on_code("oversize")
+        self.assertIn("Reply omitted", prompt)
+        self.assertNotIn("printf '%s'", prompt)
+
+    def test_both_agents_receive_working_manwise_registration_with_host_options(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            manuals = Path(tmp).resolve() / 'Local "quoted" manuals'
+            (manuals / "man1").mkdir(parents=True)
+            (manuals / "whatis").write_text("orbit(1) - offline fixture\n")
+            (manuals / "man1/orbit.1").write_text("ORBIT(1)\n\nNAME\n    orbit - offline fixture\n")
+            self.launch("--manpath", str(manuals), "--source-trust", "any", "--timeout-ms", "4000")
+            self.choose()
+            for provider in ("codex", "claude"):
+                with self.subTest(provider=provider):
+                    if provider == "claude":
+                        self.press(b"\x10claude\r", b"Ask a question")
+                    turn = self.send(provider, "Hello", keys=b"Hello\r")
+                    server = turn["server"]
+                    with Session(binary=server["command"], args=server["args"], env=self.env) as session:
+                        page = session.tool("read_manual", topic="orbit", section="1")
+                        self.assertFalse(page["isError"], page)
+                        self.assertIn("orbit - offline fixture", page["structuredContent"]["text"])
+            self.quit_browser()
+
     def test_explain_topic_includes_its_local_manual_without_paths_or_command_list(self):
         self.launch()
         self.choose()
@@ -229,7 +304,7 @@ class AgentTests(unittest.TestCase):
         self.assertIn("Local reference", prompt)
         self.assertIn("demo(1)", prompt)
         self.assertIn("Reads each file and prints a summary.", prompt)
-        for private in (str(Path.cwd()), str(self.root), turn["cwd"], "man1/demo.1"):
+        for private in (str(Path.cwd()), str(self.root), "man1/demo.1"):
             self.assertNotIn(private, prompt)
         self.assertNotIn("Prefer these commands", prompt)
         self.quit_browser()
@@ -303,7 +378,7 @@ class AgentTests(unittest.TestCase):
         self.assertNotIn(definition, prompt)
         greeting = self.send("codex", "hello", keys=b"hello\r")
         self.assertNotIn("Local reference", greeting["prompt"])
-        self.press(b"\t", b"Manuals off")
+        self.press(b"\t", b"Excerpt off")
         off = self.send("codex", "command to search files", keys=b"command to search files\r")
         self.assertNotIn("Local reference", off["prompt"])
         self.assertNotIn(definition, off["prompt"])
@@ -555,6 +630,7 @@ class AgentTests(unittest.TestCase):
             self.assertIn(b"@codex", preview)
             self.assertIn(b"night-astra-v2", preview)
             self.assertIn(b"New conversation", preview)
+            self.assertIn(b"CLI permissions", preview)
             self.assertNotIn(b"No match", preview)
             self.assertIn(b"Esc Back", preview)
             self.assertIn(b"^V Instructions", preview)
@@ -718,7 +794,6 @@ class AgentTests(unittest.TestCase):
         turn = self.send("codex", "Private question --timeout-ms 9", keys=b"\x13")
         self.assertNotIn("Private question", " ".join(turn["args"]))
         self.assertIn("--ephemeral", turn["args"])
-        self.assertIn("read-only", turn["args"])
         self.assertNotIn("a manual page for tests", turn["prompt"])
         self.press(b"\x1b", b"Ask a question or describe a task")
         self.quit_browser()
@@ -738,8 +813,8 @@ class AgentTests(unittest.TestCase):
         self.assertIn("demo - a page for tests", turn["prompt"])
         self.assertIn("Reads each file and prints a summary.", turn["prompt"])
         self.assertNotIn("Include hidden entries.", turn["prompt"])  # Beyond line 12.
+        self.assertNotIn(str(Path.cwd()), turn["prompt"])
         for value in (turn["prompt"], " ".join(turn["args"])):
-            self.assertNotIn(str(Path.cwd()), value)
             self.assertNotIn("man1/demo.1", value)
         self.press(b"\x1b", b"DEMO(1)")
         self.quit_browser()
@@ -774,11 +849,11 @@ class AgentTests(unittest.TestCase):
         self.quit_browser()
         self.assertFalse(self.starts.exists())
 
-    def test_manuals_off_and_reviewed_follow_up(self):
+    def test_excerpt_off_and_reviewed_follow_up(self):
         self.launch("demo(1)")
         self.press(b"\r", b"DEMO(1)")
         self.choose(b"claude\r")
-        self.press(b"\t", b"Manuals off")
+        self.press(b"\t", b"Excerpt off")
         self.review("claude", "First question")
         first = self.send("claude", "First question")
         self.assertNotIn("Local reference", first["prompt"])
@@ -794,14 +869,14 @@ class AgentTests(unittest.TestCase):
         self.assertNotIn("demo - a page for tests", second["prompt"])
         self.quit_browser()
 
-    def test_suggestion_with_extra_argument_is_copy_only(self):
+    def test_suggestion_with_extra_argument_has_no_local_run_action(self):
         self.launch(mode="propose")
         self.choose()
         self.review("codex", "Where am I?")
         os.write(self.master, b"\r")
         self.assertIn(b"pwd extra", self.expect(b"^Y Copy"))
         self.assertEqual(self.starts.read_text().splitlines(), ["codex"])
-        self.press(b"\x12", b"Copy only")  # Ctrl+R
+        self.press(b"\x12", b"No local Run action. Ask the AI agent to run it.")  # Ctrl+R
         self.press(b"\r", b"Edit")
         self.quit_browser()
 

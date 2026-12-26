@@ -84,7 +84,7 @@ typedef struct {
 
 typedef struct {
     pid_t pid;
-    int out_fd, err_fd, status;
+    int out_fd, err_fd, status, graceful;
     mw_buffer out, err;
     mw_document *document;
     double deadline;

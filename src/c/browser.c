@@ -1415,7 +1415,7 @@ static int startup_edit(void *state, double *suspended_ms) {
     b->dirty = 0;
     return mw_browser_draw(b);
 }
-int mw_browse(mw_server *s, const char *query, int auto_sandbox, const char *audit) {
+int mw_browse(mw_server *s, const char *query, int auto_sandbox, const char *audit, mw_agent_host host) {
     if (strlen(query) > MW_UI_INPUT) return 2;
     if (!mw_tty_open()) {
         fputs("manwise: browse requires an interactive terminal on input and output\n", stderr);
@@ -1425,6 +1425,7 @@ int mw_browse(mw_server *s, const char *query, int auto_sandbox, const char *aud
     if (MB_CUR_MAX == 1) setlocale(LC_CTYPE, "C.UTF-8");
     mw_browser *b = mw_alloc(sizeof(*b));
     b->server = s;
+    b->host = host;
     b->id = cJSON_CreateString("browser");
     b->catalog = mw_catalog_create();
     b->color = !getenv("NO_COLOR");

@@ -11,6 +11,7 @@
 #include <string.h>
 #include <sys/resource.h>
 #include <sys/wait.h>
+#include <time.h>
 #include <unistd.h>
 
 static void close_fd(int *fd) { if (*fd >= 0) { close(*fd); *fd = -1; } }
@@ -148,10 +149,20 @@ int mw_spawn(mw_process *p, char *const *argv, const char *directory, double dea
     }
     return 1;
 }
+static void stop_group(mw_process *p) {
+    /* An AI agent may have started a Manwise server. Let its SIGTERM
+     * handler reap viewers in other sessions before killing the group.
+     * The unreaped leader keeps this process group ID reserved. */
+    if (p->graceful && !kill(-p->pid, SIGTERM)) {
+        struct timespec delay = {0, 75000000};
+        while (nanosleep(&delay, &delay) < 0 && errno == EINTR) {}
+    }
+    kill(-p->pid, SIGKILL);
+}
 void mw_process_stop(mw_process *p) {
     if (p->pid > 0) {
         siginfo_t info; memset(&info, 0, sizeof(info));
-        kill(-p->pid, SIGKILL);
+        stop_group(p);
         /* The direct child has not been reaped, so its PID cannot be reused. */
         kill(p->pid, SIGKILL);
         /* A member that was inside fork() when the group was killed can leave
@@ -189,7 +200,7 @@ int mw_process_poll(mw_process *p) {
     if (!p->error && p->out_fd < 0 && p->err_fd < 0) {
         siginfo_t info; memset(&info, 0, sizeof(info));
         if (waitid(P_PID, (id_t)p->pid, &info, WEXITED | WNOHANG | WNOWAIT) == 0 && info.si_pid) {
-            kill(-p->pid, SIGKILL);
+            stop_group(p);
             while (waitpid(p->pid, &p->status, 0) < 0 && errno == EINTR) {}
             p->pid = 0;
             if (p->document && !mw_document_finish(p->document)) p->error = "storage_error";

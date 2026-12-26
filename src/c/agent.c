@@ -1,7 +1,6 @@
 #include "manwise.h"
 #include "agent.h"
 #include "models.h"
-#include <dirent.h>
 #include <errno.h>
 #include <fcntl.h>
 #include <signal.h>
@@ -11,6 +10,9 @@
 #include <sys/stat.h>
 #include <sys/wait.h>
 #include <unistd.h>
+#ifdef __APPLE__
+#include <mach-o/dyld.h>
+#endif
 
 /* Whole-string selection, with no argument ever taken from the input.
  * These actions are only for the terminal's confirmation screen. */
@@ -57,8 +59,8 @@ typedef struct mw_agent_job {
     pid_t owner;
     const local_action *local;
     mw_process process;
-    int input, directory;
-    char cwd[64], prompt[MW_AGENT_INPUT + 1];
+    int input;
+    char prompt[MW_AGENT_INPUT + 1];
     size_t size, sent;
 } job;
 static job jobs[3];
@@ -99,33 +101,58 @@ int mw_agent_detect(mw_agent *a, int provider) {
     return 0;
 }
 
-/* A CLI needs a named working directory for getcwd(). Remove incidental
- * files relative to the original directory fd, never following symlinks. */
-static void clean_directory(int fd, int depth, int *budget) {
-    DIR *dir = fdopendir(fd);
-    if (!dir) { close(fd); return; }
-    struct dirent *item;
-    while (*budget && (item = readdir(dir))) {
-        const char *name = item->d_name;
-        if (!strcmp(name, ".") || !strcmp(name, "..")) continue;
-        (*budget)--;
-        if (unlinkat(fd, name, 0) == 0 || !depth) continue;
-        int child = openat(fd, name, O_DIRECTORY | O_RDONLY | O_NOFOLLOW | O_CLOEXEC);
-        if (child < 0) continue;
-        clean_directory(child, depth - 1, budget);
-        unlinkat(fd, name, AT_REMOVEDIR);
+/* Use the running image, never a program named by a prompt or found by
+ * looking up "manwise" in the provider's PATH. */
+static char *image_path(void) {
+    char path[MW_AGENT_PATH];
+#ifdef __APPLE__
+    uint32_t size = sizeof(path);
+    if (_NSGetExecutablePath(path, &size)) return NULL;
+#else
+    ssize_t n = readlink("/proc/self/exe", path, sizeof(path));
+    if (n <= 0 || (size_t)n >= sizeof(path)) return NULL;
+    path[n] = 0;
+#endif
+    return realpath(path, NULL);
+}
+
+/* JSON string literals and arrays of strings also work in a TOML inline
+ * table. Reject DEL (not a literal TOML character) and bound the complete
+ * argument. Only the startup parser supplies host options. */
+static char *registration(int claude, mw_agent_host host) {
+    char *binary = image_path();
+    if (!binary) return NULL;
+    size_t room = MW_INPUT / 2;
+    for (int i = -1; i < host.count; i++) {
+        const char *arg = i < 0 ? binary : host.args[i];
+        size_t n = strnlen(arg, room);
+        if (n >= room || !mw_utf8(arg, n) || strchr(arg, 127)) {
+            free(binary);
+            return NULL;
+        }
+        room -= n + 1;
     }
-    closedir(dir);
+    cJSON *command = cJSON_CreateString(binary), *args = cJSON_CreateArray();
+    free(binary);
+    mw_push(args, cJSON_CreateString("serve"));
+    for (int i = 0; i < host.count; i++) mw_push(args, cJSON_CreateString(host.args[i]));
+    char *program = cJSON_PrintUnformatted(command), *options = cJSON_PrintUnformatted(args);
+    cJSON_Delete(command);
+    cJSON_Delete(args);
+    if (!program || !options) mw_fatal("out of memory");
+    char *value = mw_alloc(MW_INPUT);
+    int n = claude ?
+        snprintf(value, MW_INPUT, "{\"mcpServers\":{\"manwise_local\":{\"command\":%s,\"args\":%s}}}", program, options) :
+        snprintf(value, MW_INPUT, "mcp_servers.manwise_local={command=%s,args=%s}", program, options);
+    free(program);
+    free(options);
+    if (n < 0 || (size_t)n >= MW_INPUT) { free(value); return NULL; }
+    return value;
 }
 
 static void release(job *j) {
     if (j->input >= 0) close(j->input);
     mw_process_free(&j->process);
-    if (j->directory >= 0) {
-        int budget = 256;
-        clean_directory(j->directory, 8, &budget);
-    }
-    if (*j->cwd) rmdir(j->cwd);
     memset(j, 0, sizeof(*j));
 }
 static void cleanup(void) {
@@ -163,7 +190,7 @@ fail:
     return 0;
 }
 
-static _Noreturn void run(mw_agent *a, int input, int output) {
+static _Noreturn void run(mw_agent *a, int input, int output, char *config) {
     mw_forked();
     struct sigaction action = {0};
     action.sa_handler = SIG_DFL;
@@ -174,7 +201,7 @@ static _Noreturn void run(mw_agent *a, int input, int output) {
         sigaction(SIGPIPE, &action, NULL) || sigprocmask(SIG_SETMASK, &mask, NULL)) _exit(126);
     struct rlimit core = {0, 0};
     const local_action *local = a->job->local;
-    if (setsid() < 0 || (!local && fchdir(a->job->directory)) || setrlimit(RLIMIT_CORE, &core)) _exit(126);
+    if (setsid() < 0 || setrlimit(RLIMIT_CORE, &core)) _exit(126);
     int silent = open("/dev/null", O_RDWR);
     /* Fill stderr first in case open() reused a vacant standard fd. */
     if (silent < 0 || dup2(silent, 2) < 0) _exit(126);
@@ -186,24 +213,23 @@ static _Noreturn void run(mw_agent *a, int input, int output) {
         execve(local->argv[0], local->argv, env);
         _exit(127);
     }
-    if (setenv("PWD", a->job->cwd, 1) || unsetenv("OLDPWD") || setenv("TERM", "dumb", 1)) _exit(126);
+    char cwd[MW_AGENT_PATH];
+    if (!getcwd(cwd, sizeof(cwd)) || setenv("PWD", cwd, 1) || setenv("TERM", "dumb", 1)) _exit(126);
     const char *level = mw_effort_name(a->effort);
     char setting[64], effort[24];
     if (level) {
         snprintf(setting, sizeof(setting), "model_reasoning_effort=\"%s\"", level);
         snprintf(effort, sizeof(effort), "%s", level);
     }
+    /* Inherit the CLI's own settings, project permissions and tools.
+     * The question goes to stdin, never into a shell or an option. */
     char *codex[] = {
-        a->path, "-a", "never", "exec", "--ignore-user-config", "--ephemeral", "--skip-git-repo-check",
-        "--sandbox", "read-only", "--color", "never", "--disable", "shell_tool", "--disable", "unified_exec",
-        "--disable", "apps", "--disable", "hooks", "--disable", "multi_agent",
-        "-c", "web_search=\"disabled\"", "-c", "project_doc_max_bytes=0",
-        NULL, NULL, NULL, NULL, NULL, NULL
+        a->path, "exec", "--ephemeral", "--skip-git-repo-check", "--color", "never",
+        "-c", config, NULL, NULL, NULL, NULL, NULL, NULL
     };
     char *claude[] = {
-        a->path, "-p", "--safe-mode", "--restricted", "--tools", "", "--strict-mcp-config",
-        "--disable-slash-commands", "--permission-mode", "dontAsk", "--permission-prompts", "none",
-        "--no-session-persistence", "--input-format", "text", "--output-format", "text", "--no-chrome",
+        a->path, "-p", "--no-session-persistence", "--input-format", "text", "--output-format", "text",
+        "--mcp-config", config, "--allowedTools", "mcp__manwise_local__*",
         NULL, NULL, NULL, NULL, NULL
     };
     char **argv = a->provider ? claude : codex;
@@ -220,7 +246,7 @@ static _Noreturn void run(mw_agent *a, int input, int output) {
     _exit(127);
 }
 
-static int launch(mw_agent *a, const char *prompt, const local_action *local) {
+static int launch(mw_agent *a, const char *prompt, const local_action *local, char *config) {
     static int registered;
     const char *unavailable = local ? "Could not start the command." : "Could not start the AI agent.";
     int slot = local ? 2 : a->provider;
@@ -232,7 +258,7 @@ static int launch(mw_agent *a, const char *prompt, const local_action *local) {
     job *j = &jobs[slot];
     j->owner = getpid();
     j->local = local;
-    j->directory = j->input = j->process.out_fd = j->process.err_fd = -1;
+    j->input = j->process.out_fd = j->process.err_fd = -1;
     j->process.out.limit = MW_AGENT_OUTPUT;
     j->process.deadline = mw_now() + (local ? 5000 : MW_AGENT_TIMEOUT_MS);
     a->job = j;
@@ -243,11 +269,8 @@ static int launch(mw_agent *a, const char *prompt, const local_action *local) {
     if (!local) {
         j->size = n;
         memcpy(j->prompt, prompt, n);
-        char cwd[] = "/tmp/manwise-agent.XXXXXX";
-        if (!mkdtemp(cwd)) return failed(a, unavailable);
-        memcpy(j->cwd, cwd, sizeof(cwd));
-        j->directory = open(cwd, O_DIRECTORY | O_RDONLY | O_NOFOLLOW | O_CLOEXEC);
-        if (j->directory < 0 || !channel(in, 1)) return failed(a, unavailable);
+        j->process.graceful = 1;
+        if (!channel(in, 1)) return failed(a, unavailable);
         j->input = in[1];
     }
     if (!channel(out, 0)) {
@@ -255,7 +278,7 @@ static int launch(mw_agent *a, const char *prompt, const local_action *local) {
         return failed(a, unavailable);
     }
     pid_t pid = fork();
-    if (!pid) run(a, in[0], out[1]);
+    if (!pid) run(a, in[0], out[1], config);
     if (in[0] >= 0) close(in[0]);
     close(out[1]);
     j->process.out_fd = out[0];
@@ -263,20 +286,24 @@ static int launch(mw_agent *a, const char *prompt, const local_action *local) {
     j->process.pid = pid;
     return 1;
 }
-int mw_agent_start(mw_agent *a, const char *prompt) {
+int mw_agent_start(mw_agent *a, const char *prompt, mw_agent_host host) {
     if (!a || a->job) return 0;
     if (a->effort && (!*a->model || !mw_effort_name(a->effort) || (a->provider && a->effort > 5)))
         return failed(a, "Invalid effort level.");
     if (*a->model && !mw_model_id(a->model)) return failed(a, "Invalid model name.");
     if (a->path[0] != '/' || (a->provider != 0 && a->provider != 1))
         return failed(a, "Could not start the AI agent.");
-    return launch(a, prompt, NULL);
+    char *config = registration(a->provider, host);
+    if (!config) return failed(a, "Could not connect the AI agent to this Manwise installation.");
+    int started = launch(a, prompt, NULL, config);
+    free(config);
+    return started;
 }
 int mw_action_start(mw_agent *a, const char *command) {
     if (!a || a->job) return 0;
     const local_action *action = lookup(command);
     if (!action) return failed(a, "Command unavailable.");
-    return launch(a, NULL, action);
+    return launch(a, NULL, action, NULL);
 }
 
 /* The terminal treats SIGPIPE as a disconnect. An agent closing stdin

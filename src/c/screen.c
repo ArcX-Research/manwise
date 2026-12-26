@@ -688,6 +688,7 @@ static void picker(screen *s) {
     int w = b->cols, h = b->rows, top = s->box, start = top + 4;
     field(s, top, 4, 17, BRAND, " Choose an agent ");
     input_line(s, &c->filter, top + 1, "Search models or providers…");
+    field(s, top + 2, w - 25, 22, MUTED, " Uses CLI permissions ");
     /* Reserve the same number of rows while filtering or folding a group. */
     int visible = h - start - 1;
     if (visible > c->total + 2) visible = c->total + 2;
@@ -761,7 +762,7 @@ static void chat_footer(screen *s, int row) {
         hints[n++] = reply ? "Esc Back" : "Enter Send";
         if (code) hints[n++] = "^Y Copy";
         if (!reply && w >= (code ? 62 : 56)) hints[n++] = "^V Preview";
-        hints[n++] = c->include ? "Tab Manuals on" : "Tab Manuals off";
+        hints[n++] = c->include ? "Tab Excerpt on" : "Tab Excerpt off";
     }
     int col = 4, stop = w - 11;
     int copied = c->copy_until > 0 && !mw_selected(&c->question);
@@ -801,14 +802,19 @@ static void summary_view(screen *s, const char *destination, int top, int draft)
         field(s, top, 14, w - 17 - n, BRAND, destination);
         field(s, top, w - 2 - n, n, BRAND, effort);
     } else field(s, top, 14, w - 16, BRAND, destination);
-    field(s, top + 1, 4, 8, MUTED, "Manual");
+    field(s, top + 1, 4, 8, MUTED, "Excerpt");
     const char *manual = !c->include ? "Off" : draft ? "No match" : "On · match on send";
     field(s, top + 1, 14, w - 16, *c->reference ? ACCENT : PLAIN,
           *c->reference ? c->reference : manual);
     field(s, top + 2, 4, 8, MUTED, "History");
     field(s, top + 2, 14, w - 16, PLAIN, history);
-    int end = top + 4 < h ? top + 4 : h;
-    compact_footer(s, end, end > top + 3,
+    int detail = top + 4 < h;
+    if (detail) {
+        field(s, top + 3, 4, 8, MUTED, "Access");
+        field(s, top + 3, 14, w - 16, PLAIN, w >= 50 ? "CLI permissions in this folder" : "CLI permissions");
+    }
+    int end = detail ? top + 5 : h;
+    compact_footer(s, end, end > top + 3 + detail,
                    !draft ? "^V Instructions  Esc Back" : w >= 55 ?
                    "Enter Send    ^V Full prompt    Esc Edit" : "Enter Send  ^V  Esc Edit");
 }

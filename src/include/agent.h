@@ -8,6 +8,9 @@
 #define MW_AGENT_TIMEOUT_MS 90000
 #endif
 
+/* Only the validated host options preceding the browser query. */
+typedef struct { int count; char **args; } mw_agent_host;
+
 /* One zero-initialized instance for each terminal provider. Detection
  * only finds the executable. The browser shows its path before launch. */
 typedef struct mw_agent {
@@ -17,7 +20,7 @@ typedef struct mw_agent {
 } mw_agent;
 
 int mw_agent_detect(mw_agent *a, int provider); /* 0 Codex, 1 Claude */
-int mw_agent_start(mw_agent *a, const char *prompt);
+int mw_agent_start(mw_agent *a, const char *prompt, mw_agent_host host);
 int mw_agent_poll(mw_agent *a); /* 0 running, 1 answer, -1 error */
 void mw_agent_cancel(mw_agent *a);
 

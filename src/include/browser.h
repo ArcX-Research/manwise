@@ -66,7 +66,7 @@ typedef struct {
     unsigned char level[MW_PICKER_ROWS];
     int first[2], expanded[2], folded[2], matching[2];
     int visible[MW_PICKER_ROWS + 2], total, choices, choice, submit;
-    char prompt[MW_AGENT_INPUT + 1], context[4097], previous[3][1025];
+    char prompt[MW_AGENT_INPUT + 1], context[4097], previous[3][MW_UI_INPUT + 512];
     char reference[192], last_reference[192], topic[129], last_topic[129], section[17], term[129];
     /* A shell script stays in the original answer buffer. Only a single
      * command fits the checker's editor and can be considered for Review. */
@@ -94,6 +94,7 @@ typedef struct {
 } mw_return;
 typedef struct {
     mw_server *server;
+    mw_agent_host host;
     mw_catalog *catalog;
     mw_fetch index;
     const char *index_error, *paste_error;
@@ -191,5 +192,5 @@ void mw_position_cursor(mw_edit *e, size_t start, int cells);
 void mw_edit_pointer(mw_browser *b, int key, int x, int y);
 int mw_edit_vertical(mw_edit *e, int width, int up);
 int mw_browser_draw(mw_browser *b);
-int mw_browse(mw_server *server, const char *query, int auto_sandbox, const char *audit);
+int mw_browse(mw_server *server, const char *query, int auto_sandbox, const char *audit, mw_agent_host host);
 #endif
