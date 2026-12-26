@@ -23,8 +23,9 @@ static const char help[] =
     "--manpath DIR  Search only these installed manual directories; repeat to add.\n"
     "--timeout-ms N Set the whole lookup deadline (100-10000; default 5000).\n"
     "--source-trust LEVEL\n"
-    "               Serve only manual files that are at least this trusted:\n"
-    "               system (owned by root), user (root or you) or any (default).\n"
+    "               Serve only manuals whose files nobody else could have changed:\n"
+    "               system (only root), user (root, you, or a group that may\n"
+    "               write there) or any (default).\n"
     "Manuals are streamed to temporary storage without a whole-page byte limit.\n\n"
     "Tools: search_manuals, read_manual, find_in_manual.\n"
     "Requires macOS or Linux with /usr/bin/man. No documented command is executed.\n";
