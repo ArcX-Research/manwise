@@ -97,6 +97,13 @@ typedef struct {
     int64_t modified; /* Seconds since the epoch. */
     int trust;
 } mw_source;
+/* What a viewer process is started for. Its sandbox allows what that takes
+ * and no more (sandbox.h). */
+typedef struct {
+    int formatter;           /* It formats one verified file; otherwise it searches or resolves a topic. */
+    const char *manpath;     /* The --manpath directories, or NULL for the host's own. */
+    const mw_source *source; /* The file a formatter is given. */
+} mw_child;
 typedef struct {
     char topic[129], section[17];
     mw_source source; /* The verified file that was formatted. */
@@ -225,12 +232,13 @@ cJSON *mw_document_excerpt(mw_document *document, size_t start, size_t count);
 cJSON *mw_document_find(mw_document *document, const char *query, size_t start, size_t count, size_t context, double deadline);
 
 /* process.c */
-int mw_spawn(mw_process *process, char *const *argv, const char *directory, double deadline);
+int mw_spawn(mw_process *process, char *const *argv, const char *directory, double deadline, const mw_child *child);
 int mw_process_poll(mw_process *process);
 void mw_process_stop(mw_process *process);
 void mw_process_free(mw_process *process);
 
 /* engine.c */
+int mw_fetch_start(mw_server *server, mw_fetch *fetch, int phase); /* 0 searches, 1 resolves, 2 formats fetch->source. */
 void mw_call_start(mw_server *server, const cJSON *id, int modern, const cJSON *params);
 void mw_engine_poll(mw_server *server);
 int mw_engine_cancel(mw_server *server, const cJSON *id);

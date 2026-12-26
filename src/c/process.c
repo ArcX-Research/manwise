@@ -1,4 +1,4 @@
-#include "manwise.h"
+#include "sandbox.h"
 #include <dirent.h>
 #include <errno.h>
 #include <fcntl.h>
@@ -32,8 +32,9 @@ static int protect_descriptors(void) {
     return ok;
 }
 /* Runs argv[0] in its own process group, in the given directory, with a fixed
- * environment and only the standard descriptors. */
-int mw_spawn(mw_process *p, char *const *argv, const char *directory, double deadline) {
+ * environment, only the standard descriptors and the sandbox chosen for what
+ * the child is for. */
+int mw_spawn(mw_process *p, char *const *argv, const char *directory, double deadline, const mw_child *child) {
     int out[2], err[2];
     memset(p, 0, sizeof(*p)); p->out_fd = -1; p->err_fd = -1;
     p->out.limit = MW_SOURCE; p->err.limit = 16384;
@@ -63,6 +64,9 @@ int mw_spawn(mw_process *p, char *const *argv, const char *directory, double dea
              * keep options and phrases findable. */
             "MANOPT=--no-hyphenation --no-justification", NULL
         };
+        /* Last, so that nothing the setup above needs is denied to it. A child
+         * that cannot enter its sandbox does not run the viewer at all. */
+        if (!mw_sandbox_enter(child)) _exit(MW_SANDBOX_EXIT);
         execve(argv[0], argv, env);
         _exit(127);
     }

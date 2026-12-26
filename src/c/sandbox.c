@@ -1,0 +1,640 @@
+/* O_PATH is a GNU name in the C library's headers. */
+#if defined(__linux__) && !defined(_GNU_SOURCE)
+#define _GNU_SOURCE
+#endif
+#include "sandbox.h"
+#include <errno.h>
+#include <fcntl.h>
+#include <ftw.h>
+#include <limits.h>
+#include <poll.h>
+#include <signal.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/resource.h>
+#include <sys/stat.h>
+#include <sys/wait.h>
+#include <unistd.h>
+#if defined(__linux__) && defined(__has_include)
+#if __has_include(<linux/landlock.h>)
+#include <linux/landlock.h>
+#include <sys/prctl.h>
+#include <sys/syscall.h>
+#if defined(__NR_landlock_create_ruleset) && defined(__NR_landlock_add_rule) && defined(__NR_landlock_restrict_self)
+#define MW_LANDLOCK 1
+#endif
+#endif
+#endif
+
+/* Viewer processes run inside the operating system's sandbox.
+ *
+ * full    No network, no file writes, and file contents only where manuals
+ *         and the system's own files live.
+ * writes  No network and no file writes; any file can still be read.
+ * none    Nothing is denied.
+ *
+ * macOS (Seatbelt): every socket and every file write is denied. The
+ * formatter at full reads only the manual directory of the file it was given,
+ * as named and as resolved. The viewer that searches and resolves is a shell
+ * script that reads much of the system, so writes is the most it gets, with
+ * the few writes the script itself needs.
+ *
+ * Linux (Landlock): what a level denies grows with the kernel. Every kernel
+ * with Landlock denies creating, writing, removing and renaming files, except
+ * writing to /dev/null. Truncation is denied from ABI 3, TCP from ABI 4,
+ * ioctl on devices from ABI 5, signals and abstract sockets that leave the
+ * sandbox from ABI 6, and later rights where the build's headers name them.
+ * Landlock cannot deny changes to file modes, owners or times.
+ *
+ * Before the first viewer runs, each level is tried, strongest first, on a
+ * page the server writes for the purpose. A level counts when it could be
+ * applied, refused what it should refuse, and the viewer still worked. Every
+ * later child applies exactly the level chosen for it, or does not run. */
+
+enum { RESOLVER, FORMATTER, ROLES };
+#define TOPIC "manwise-selftest"
+#define MARK "manwisesandboxselftest" /* One word, so no formatter breaks or styles it. */
+#define SELECTION_MS (3 * MW_SANDBOX_ATTEMPT_MS) /* All self-test runs together. */
+/* A viewer writes its page to a pipe, which no file size limit touches. To a
+ * file it writes at most a few bytes of here-document (the macOS script) or,
+ * unsandboxed and where it owns one, an index cache of a few megabytes. 64 MiB
+ * is never in the way and stops a runaway write from filling the disk with
+ * one file. */
+#define FILE_BYTES ((rlim_t)64 << 20)
+/* man-db's longest pipeline holds two descriptors a stage, under twenty in
+ * all; the macOS script and mandoc hold fewer. */
+#define OPEN_FILES ((rlim_t)64)
+
+static struct {
+    int chosen, mode;
+    int level[ROLES];
+    char reason[ROLES][256]; /* Why a level is not full. */
+    char detail[ROLES][256]; /* What the viewer said when the level above failed. */
+    int abi;                 /* Landlock ABI of the running kernel. */
+    char *manual;            /* The host's own manual path, colon-separated. */
+    const char *deny_write, *deny_read; /* During a self-test: what a child must be refused. */
+    char directory[MW_PATH + 1];        /* The self-test directory, while it exists. */
+} box;
+
+static const char *level_name(int level) {
+    return level == MW_SANDBOX_FULL ? "full" : level == MW_SANDBOX_WRITES ? "writes" : "none";
+}
+int mw_sandbox_mode(const char *name, int *mode) {
+    static const char *const names[] = {"auto", "require", "off"};
+    for (int i = 0; i < 3; i++) if (!strcmp(name, names[i])) { *mode = i; return 1; }
+    return 0;
+}
+/* One printable line of what a child wrote, for a message an operator reads. */
+static void first_line(const char *text, char *line, size_t size) {
+    size_t n = 0;
+    if (!strncmp(text, "sandbox: ", 9)) text += 9;
+    for (; *text && *text != '\n' && n + 1 < size; text++) line[n++] = (unsigned char)*text < 32 || (unsigned char)*text > 126 ? '?' : *text;
+    line[n] = '\0';
+}
+/* In a child: say why on the pipe the server reads. The caller then exits. */
+static int refuse(const char *what, const char *why) {
+    char line[384];
+    int n = snprintf(line, sizeof(line), "sandbox: %s%s%s\n", what, why ? ": " : "", why ? why : "");
+    size_t size = n < 0 ? 0 : (size_t)n < sizeof(line) ? (size_t)n : sizeof(line) - 1;
+    ssize_t written = write(2, line, size);
+    (void)written;
+    return 0;
+}
+/* Lowers a limit and never raises one: an inherited limit may be smaller. */
+static int lower(int resource, rlim_t most) {
+    struct rlimit limit;
+    if (getrlimit(resource, &limit)) return 0;
+    if (limit.rlim_cur > most) limit.rlim_cur = most;
+    if (limit.rlim_max > most) limit.rlim_max = most;
+    return !setrlimit(resource, &limit);
+}
+
+#if defined(__APPLE__)
+#define MECHANISM "seatbelt"
+#define BEST_RESOLVER MW_SANDBOX_WRITES
+/* The SDK declares these in <sandbox.h>, which has this project's header name
+ * and so cannot be included here. Apple has marked them deprecated since
+ * macOS 10.8 and still offers a plain program no other way to confine a child
+ * it starts; the selection below is what notices if they ever stop working. */
+int sandbox_init(const char *profile, uint64_t flags, char **errorbuf);
+void sandbox_free_error(char *errorbuf);
+
+#define BASE "(version 1)(allow default)(deny network*)(deny file-write*)"
+/* /usr/bin/man is a shell script. It redirects to /dev/null; its shell keeps
+ * here-documents in files named sh-thd-<number> in /private/tmp, after
+ * checking that it may write to that directory; and a search has makewhatis
+ * write to /dev/fd/1, its standard output. On macOS 26.5 each entry is needed
+ * for `man -w` or `man -k` to work, and no other file can be made or changed. */
+#define SCRIPT_WRITES \
+    "(allow file-write-data (literal \"/dev/null\") (literal \"/dev/fd/1\") (literal \"/private/tmp\"))" \
+    "(allow file-write-create file-write-unlink (regex #\"^/private/tmp/sh-thd-[0-9]+$\"))"
+/* The loader reads the root directory's entry; mandoc reads the page and what
+ * the page includes. Names and sizes of other files can still be seen. */
+#define READS "(deny file-read-data (subpath \"/\"))(allow file-read-data (literal \"/\")"
+
+typedef struct { char *text; size_t used, size; int bad; } profile;
+static void add(profile *p, const char *text) {
+    size_t n = strlen(text);
+    if (p->bad || n >= p->size - p->used) { p->bad = 1; return; }
+    memcpy(p->text + p->used, text, n + 1); p->used += n;
+}
+/* A profile string ends at a quote and a backslash escapes, so a path with
+ * either is refused. The root directory as a subpath would allow every file. */
+static void add_path(profile *p, const char *filter, const char *path, size_t length) {
+    char copy[MW_PATH + 1];
+    if (!length || length > MW_PATH || *path != '/' || (length == 1 && *filter == 's')) { p->bad = 1; return; }
+    memcpy(copy, path, length); copy[length] = '\0';
+    if (strpbrk(copy, "\"\\")) { p->bad = 1; return; }
+    add(p, " ("); add(p, filter); add(p, " \""); add(p, copy); add(p, "\")");
+}
+static int confine(int level, const mw_child *child) {
+    char text[sizeof(BASE) + sizeof(SCRIPT_WRITES) + sizeof(READS) + 3 * (MW_PATH + 16)], resolved[PATH_MAX];
+    profile p = {text, 0, sizeof(text), 0};
+    char *message = NULL;
+    add(&p, BASE);
+    if (!child->formatter) add(&p, SCRIPT_WRITES);
+    else if (level == MW_SANDBOX_FULL) {
+        const mw_source *source = child->source;
+        if (!source || !source->root || !source->real) return refuse("a formatter was started without a verified file", NULL);
+        size_t real = strlen(source->real), root = mw_source_root(source->real, real);
+        add(&p, READS);
+        add_path(&p, "subpath", source->root, strlen(source->root));
+        /* The sandbox judges paths after links are followed. */
+        if (realpath(source->root, resolved) && strcmp(resolved, source->root)) add_path(&p, "subpath", resolved, strlen(resolved));
+        /* A page may be a link to a manual directory elsewhere, or to a file
+         * that is in none; then that one file is readable, not its directory. */
+        if (root) add_path(&p, "subpath", source->real, root);
+        else add_path(&p, "literal", source->real, real);
+        add(&p, ")");
+    }
+    if (p.bad) return refuse("this manual directory cannot be named in a sandbox profile", child->source ? child->source->path : NULL);
+/* Declared above without the SDK's deprecation mark. Were the SDK's own
+ * header ever included instead, its warning must not stop a -Werror build. */
+#pragma GCC diagnostic push
+#pragma GCC diagnostic ignored "-Wdeprecated-declarations"
+    int failed = sandbox_init(text, 0, &message);
+#pragma GCC diagnostic pop
+    if (!failed) return 1;
+    /* A process that is already in a sandbox cannot enter another. */
+    refuse("sandbox_init", message ? message : strerror(errno));
+    if (message) sandbox_free_error(message);
+    return 0;
+}
+static const char *mechanism(void) { return NULL; }
+static void gaps(cJSON *list) { (void)list; }
+static const char *shortfall(void) { return NULL; }
+
+#elif defined(MW_LANDLOCK)
+#define MECHANISM "landlock"
+#define BEST_RESOLVER MW_SANDBOX_FULL
+/* Each right is used only where the headers this was built with name it, and
+ * then only where the running kernel knows it. */
+#ifdef LANDLOCK_ACCESS_FS_REFER
+#define FS_REFER LANDLOCK_ACCESS_FS_REFER
+#else
+#define FS_REFER 0ULL
+#endif
+#ifdef LANDLOCK_ACCESS_FS_TRUNCATE
+#define FS_TRUNCATE LANDLOCK_ACCESS_FS_TRUNCATE
+#else
+#define FS_TRUNCATE 0ULL
+#endif
+#ifdef LANDLOCK_ACCESS_FS_IOCTL_DEV
+#define FS_IOCTL_DEV LANDLOCK_ACCESS_FS_IOCTL_DEV
+#else
+#define FS_IOCTL_DEV 0ULL
+#endif
+#ifdef LANDLOCK_ACCESS_FS_RESOLVE_UNIX
+#define FS_RESOLVE_UNIX LANDLOCK_ACCESS_FS_RESOLVE_UNIX
+#else
+#define FS_RESOLVE_UNIX 0ULL
+#endif
+#ifdef LANDLOCK_ACCESS_NET_BIND_TCP
+#define NET_TCP (LANDLOCK_ACCESS_NET_BIND_TCP | LANDLOCK_ACCESS_NET_CONNECT_TCP)
+#else
+#define NET_TCP 0ULL
+#endif
+#if defined(LANDLOCK_ACCESS_NET_BIND_UDP) && defined(LANDLOCK_ACCESS_NET_CONNECT_SEND_UDP)
+#define NET_UDP (LANDLOCK_ACCESS_NET_BIND_UDP | LANDLOCK_ACCESS_NET_CONNECT_SEND_UDP)
+#else
+#define NET_UDP 0ULL
+#endif
+#if defined(LANDLOCK_SCOPE_ABSTRACT_UNIX_SOCKET) && defined(LANDLOCK_SCOPE_SIGNAL)
+#define SCOPES (LANDLOCK_SCOPE_ABSTRACT_UNIX_SOCKET | LANDLOCK_SCOPE_SIGNAL)
+#else
+#define SCOPES 0ULL
+#endif
+#define FS_CHANGES (LANDLOCK_ACCESS_FS_WRITE_FILE | LANDLOCK_ACCESS_FS_REMOVE_DIR | LANDLOCK_ACCESS_FS_REMOVE_FILE | \
+    LANDLOCK_ACCESS_FS_MAKE_CHAR | LANDLOCK_ACCESS_FS_MAKE_DIR | LANDLOCK_ACCESS_FS_MAKE_REG | LANDLOCK_ACCESS_FS_MAKE_SOCK | \
+    LANDLOCK_ACCESS_FS_MAKE_FIFO | LANDLOCK_ACCESS_FS_MAKE_BLOCK | LANDLOCK_ACCESS_FS_MAKE_SYM | \
+    FS_REFER | FS_TRUNCATE | FS_IOCTL_DEV | FS_RESOLVE_UNIX)
+#define FS_LOOK (LANDLOCK_ACCESS_FS_READ_FILE | LANDLOCK_ACCESS_FS_READ_DIR)
+#define FS_READS (FS_LOOK | LANDLOCK_ACCESS_FS_EXECUTE)
+/* The rights a rule on a file may carry; the kernel refuses the others there. */
+#define FS_FILE (LANDLOCK_ACCESS_FS_EXECUTE | LANDLOCK_ACCESS_FS_WRITE_FILE | LANDLOCK_ACCESS_FS_READ_FILE | FS_TRUNCATE | FS_IOCTL_DEV)
+
+/* What man-db and groff read and run of the system itself. /etc is not here
+ * as a whole: a server run by root could then be made to include /etc/shadow.
+ * A path that does not exist on a host is skipped. */
+static const char *const system_trees[] = {
+    "/usr", "/bin", "/sbin", "/lib", "/lib32", "/lib64", "/libx32", /* Programs, libraries, macro packages. */
+    "/var/cache/man",                                               /* man-db's index of installed manuals. */
+    "/etc/groff",                                                   /* Site macros that change formatted output. */
+    NULL
+};
+static const char *const system_files[] = {
+    "/etc/ld.so.cache", "/etc/ld.so.preload",   /* The dynamic loader. */
+    "/etc/manpath.config", "/etc/man_db.conf",  /* man-db, by distribution. */
+    "/etc/nsswitch.conf", "/etc/passwd",        /* man-db looks up the owner of its cache. */
+    "/etc/localtime",                           /* The date some pages print. */
+    "/dev/urandom",
+    NULL
+};
+
+typedef struct { uint64_t fs, net, scoped; } rules;
+/* The documented best-effort pattern: handle what this kernel's ABI knows. */
+static rules handled(int abi, int level) {
+    rules r = {FS_CHANGES, NET_TCP | NET_UDP, SCOPES};
+    if (abi < 2) r.fs &= ~FS_REFER; /* Before it, moving a file to another directory is always denied. */
+    if (abi < 3) r.fs &= ~FS_TRUNCATE;
+    if (abi < 4) r.net = 0;
+    if (abi < 5) r.fs &= ~FS_IOCTL_DEV;
+    if (abi < 6) r.scoped = 0;
+    if (abi < 9) r.fs &= ~FS_RESOLVE_UNIX;
+    if (abi < 10) r.net &= ~NET_UDP;
+    if (level == MW_SANDBOX_FULL) r.fs |= FS_READS;
+    return r;
+}
+/* Allows RIGHTS beneath PATH. A path that is not there needs no rule, and one
+ * that must be a directory and is not gets none. */
+static int allow(int ruleset, const char *path, uint64_t rights, uint64_t fs, int directory) {
+    struct landlock_path_beneath_attr rule;
+    struct stat st;
+    int fd = open(path, O_PATH | O_CLOEXEC);
+    if (fd < 0) return errno == ENOENT || errno == ENOTDIR || errno == EACCES || errno == ELOOP ? 1 : refuse(path, strerror(errno));
+    if (fstat(fd, &st)) { close(fd); return refuse(path, strerror(errno)); }
+    rights &= S_ISDIR(st.st_mode) ? fs : fs & FS_FILE;
+    memset(&rule, 0, sizeof(rule));
+    rule.allowed_access = rights; rule.parent_fd = fd;
+    int ok = !rights || (directory && !S_ISDIR(st.st_mode)) ||
+        !syscall(__NR_landlock_add_rule, (long)ruleset, (long)LANDLOCK_RULE_PATH_BENEATH, &rule, 0UL);
+    if (!ok) refuse(path, strerror(errno));
+    close(fd);
+    return ok;
+}
+static int allow_reads(int ruleset, const mw_child *child, uint64_t fs) {
+    char entry[MW_PATH + 1];
+    for (size_t i = 0; system_trees[i]; i++) if (!allow(ruleset, system_trees[i], FS_READS, fs, 1)) return 0;
+    for (size_t i = 0; system_files[i]; i++) if (!allow(ruleset, system_files[i], LANDLOCK_ACCESS_FS_READ_FILE, fs, 0)) return 0;
+    /* The viewer itself, wherever it was built to be. */
+    if (!allow(ruleset, MW_MAN, FS_READS, fs, 0) || !allow(ruleset, MW_FORMATTER, FS_READS, fs, 0)) return 0;
+    /* The manual directories the viewer searches, and includes from. */
+    for (const char *p = child->manpath ? child->manpath : box.manual ? box.manual : ""; *p; p += *p == ':') {
+        size_t n = strcspn(p, ":");
+        if (n > 1 && n <= MW_PATH && *p == '/') {
+            memcpy(entry, p, n); entry[n] = '\0';
+            if (!allow(ruleset, entry, FS_LOOK, fs, 1)) return 0;
+        }
+        p += n;
+    }
+    if (child->source) {
+        const mw_source *source = child->source;
+        size_t real = strlen(source->real), root = mw_source_root(source->real, real);
+        /* The root directory would allow every file. */
+        if (!source->root[1] || root == 1) return refuse("a manual directory is the root directory", source->path);
+        if (!allow(ruleset, source->root, FS_LOOK, fs, 1)) return 0;
+        /* A page may be a link to a manual directory elsewhere, or to a file
+         * that is in none; then that one file is readable, not its directory. */
+        if (root) { memcpy(entry, source->real, root); entry[root] = '\0'; }
+        if (!allow(ruleset, root ? entry : source->real, FS_LOOK, fs, root != 0)) return 0;
+    }
+    return 1;
+}
+static int confine(int level, const mw_child *child) {
+    rules r = handled(box.abi, level);
+    struct landlock_ruleset_attr attr;
+    memset(&attr, 0, sizeof(attr));
+    attr.handled_access_fs = r.fs;
+#ifdef LANDLOCK_ACCESS_NET_BIND_TCP
+    attr.handled_access_net = r.net; /* No rule allows a port, so every one is denied. */
+#endif
+#ifdef LANDLOCK_SCOPE_SIGNAL
+    attr.scoped = r.scoped;
+#endif
+    if (child->formatter && level == MW_SANDBOX_FULL && (!child->source || !child->source->root || !child->source->real))
+        return refuse("a formatter was started without a verified file", NULL);
+    /* The kernel asks for this first: a set-user-ID viewer must not gain
+     * privileges inside a sandbox that this process chose. No seccomp filter
+     * is installed: man-db turns off its own, finer filters for the programs
+     * that parse a page when one is already active. */
+    if (prctl(PR_SET_NO_NEW_PRIVS, 1UL, 0UL, 0UL, 0UL)) return refuse("no_new_privs", strerror(errno));
+    long made = syscall(__NR_landlock_create_ruleset, &attr, sizeof(attr), 0UL);
+    if (made < 0) return refuse("landlock_create_ruleset", strerror(errno));
+    int ruleset = (int)made;
+    int ok = allow(ruleset, "/dev/null", LANDLOCK_ACCESS_FS_READ_FILE | LANDLOCK_ACCESS_FS_WRITE_FILE | FS_TRUNCATE, r.fs, 0) &&
+        (level != MW_SANDBOX_FULL || allow_reads(ruleset, child, r.fs));
+    if (ok && syscall(__NR_landlock_restrict_self, (long)ruleset, 0UL)) ok = refuse("landlock_restrict_self", strerror(errno));
+    close(ruleset);
+    return ok;
+}
+static const char *mechanism(void) {
+    static char why[96];
+    long abi = syscall(__NR_landlock_create_ruleset, NULL, (size_t)0, (unsigned long)LANDLOCK_CREATE_RULESET_VERSION);
+    if (abi >= 1) { box.abi = abi > 1000 ? 1000 : (int)abi; return NULL; }
+    if (errno == ENOSYS) return "this kernel was built without Landlock";
+    if (errno == EOPNOTSUPP) return "Landlock is turned off on this system";
+    snprintf(why, sizeof(why), "Landlock cannot be used here (%s)", strerror(errno));
+    return why;
+}
+/* What the levels promise and this kernel, or this build, does not deny. */
+static void gaps(cJSON *list) {
+    rules r = handled(box.abi, MW_SANDBOX_WRITES);
+    if (!(r.fs & FS_TRUNCATE)) mw_push(list, cJSON_CreateString("files can be truncated"));
+    if (!r.net) mw_push(list, cJSON_CreateString("the network is not restricted"));
+    else if (!(r.net & NET_UDP)) mw_push(list, cJSON_CreateString("only TCP is denied; UDP and other sockets are not"));
+    else mw_push(list, cJSON_CreateString("TCP and UDP are denied; other sockets are not"));
+    mw_push(list, cJSON_CreateString("file modes, owners and times can be changed"));
+}
+/* --sandbox require also needs the levels to mean what they say about
+ * truncation and TCP, which older kernels and headers cannot deliver. */
+static const char *shortfall(void) {
+    rules r = handled(box.abi, MW_SANDBOX_WRITES);
+    if (!FS_TRUNCATE || !NET_TCP) return "this build's kernel headers are older than Linux 6.7, so it cannot deny file truncation and TCP";
+    if (!(r.fs & FS_TRUNCATE) || !r.net) return "this kernel's Landlock is older than ABI 4 (Linux 6.7), so it cannot deny file truncation and TCP";
+    return NULL;
+}
+
+#else
+#define MECHANISM "none"
+#define BEST_RESOLVER MW_SANDBOX_FULL
+static int confine(int level, const mw_child *child) {
+    (void)level; (void)child;
+    return refuse("this build has no sandbox", NULL);
+}
+static const char *mechanism(void) {
+#ifdef __linux__
+    return "this build has no sandbox: its kernel headers lack <linux/landlock.h>";
+#else
+    return "this build has no sandbox for this system";
+#endif
+}
+static void gaps(cJSON *list) { (void)list; }
+static const char *shortfall(void) { return NULL; }
+#endif
+
+/* During a self-test a level counts only if the system really refuses what
+ * the level denies: a call that reports success and enforces nothing must
+ * not pass for a sandbox. */
+static int enforced(int level) {
+    int fd;
+    if (box.deny_write && (fd = open(box.deny_write, O_WRONLY | O_CREAT | O_CLOEXEC, 0600)) >= 0) {
+        close(fd); return refuse("a file could still be created", NULL);
+    }
+    if (level == MW_SANDBOX_FULL && box.deny_read && (fd = open(box.deny_read, O_RDONLY | O_CLOEXEC)) >= 0) {
+        close(fd); return refuse("a file outside the manual directories could still be read", NULL);
+    }
+    return 1;
+}
+int mw_sandbox_enter(const mw_child *child) {
+    /* A level is chosen before any viewer runs; without one, none may run. */
+    if (!child || !box.chosen) return refuse("no level was chosen before a viewer was started", NULL);
+    int level = box.level[child->formatter ? FORMATTER : RESOLVER];
+    if (!lower(RLIMIT_FSIZE, FILE_BYTES)) return refuse("setrlimit", strerror(errno));
+    if (level != MW_SANDBOX_NONE && (!confine(level, child) || !enforced(level))) return 0;
+    /* Last: applying a level opens descriptors of its own. */
+    if (!lower(RLIMIT_NOFILE, OPEN_FILES)) return refuse("setrlimit", strerror(errno));
+    return 1;
+}
+const char *mw_sandbox_refused(const char *detail) {
+    char line[200];
+    first_line(detail ? detail : "", line, sizeof(line));
+    fprintf(stderr, "manwise: sandbox: a viewer was not run: %s\n", *line ? line : "its level could not be applied");
+    return "The manual viewer was not run, because the sandbox it must run in could not be applied. "
+        "Tell the user; `manwise doctor` describes the sandbox on this host. Do not work around it.";
+}
+
+static int discard(const char *path, const struct stat *st, int type, struct FTW *ftw) {
+    (void)st; (void)type; (void)ftw;
+    remove(path); return 0;
+}
+static void cleanup(void) {
+    if (*box.directory) nftw(box.directory, discard, 8, FTW_DEPTH | FTW_PHYS);
+    *box.directory = '\0';
+}
+/* Makes NAME in the self-test directory: a directory, or a file with TEXT. */
+static int put(const char *name, const char *text, char path[MW_PATH + 1]) {
+    int n = snprintf(path, MW_PATH + 1, "%s/%s", box.directory, name);
+    if (n < 0 || n > (int)MW_PATH) return 0;
+    if (!text) return !mkdir(path, 0700);
+    int fd = open(path, O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, 0600);
+    size_t size = strlen(text);
+    int ok = fd >= 0 && write(fd, text, size) == (ssize_t)size;
+    return (fd < 0 || !close(fd)) && ok;
+}
+/* A directory of this process's own (mkdtemp makes it 0700) under a temporary
+ * directory: one manual page and, beside the manual directory, a file that no
+ * formatter at level full may read. */
+static int prepare(const char *base, mw_source *page, char canary[MW_PATH + 1]) {
+    static int registered;
+    char path[MW_PATH + 1];
+    int n = snprintf(path, sizeof(path), "%s/manwise-XXXXXX", base);
+    if (*base != '/' || n < 0 || (size_t)n >= sizeof(path) || (!registered && atexit(cleanup))) return 0;
+    registered = 1;
+    if (!mkdtemp(path)) return 0;
+    /* The sandbox judges paths after links are followed (/tmp is one on macOS). */
+    char *real = realpath(path, NULL);
+    if (real && strlen(real) <= MW_PATH) memcpy(box.directory, real, strlen(real) + 1);
+    free(real);
+    if (!*box.directory) { rmdir(path); return 0; }
+    return put("canary", "not a manual\n", canary) && put("man", NULL, path) && put("man/man1", NULL, path) &&
+        put("man/man1/" TOPIC ".1", ".TH MANWISE-SELFTEST 1\n.SH NAME\n" TOPIC " \\- " MARK "\n", path) &&
+        !mw_source_inspect(path, page);
+}
+/* A signal that ends the server must not leave a self-test viewer or its
+ * directory behind, so the selection notes the signal, cleans up, and only
+ * then lets it take effect. */
+static volatile sig_atomic_t interrupted;
+static void note_signal(int signum) { interrupted = signum; }
+static void watch(int signum, struct sigaction *before) {
+    struct sigaction action;
+    memset(&action, 0, sizeof(action)); action.sa_handler = note_signal; sigemptyset(&action.sa_mask);
+    memset(before, 0, sizeof(*before)); before->sa_handler = SIG_DFL; sigemptyset(&before->sa_mask);
+    /* A signal the server was started to ignore stays ignored. */
+    if (!sigaction(signum, NULL, before) && before->sa_handler != SIG_IGN) sigaction(signum, &action, NULL);
+}
+static void wait_for(mw_process *p) {
+    while (!mw_process_poll(p)) {
+        struct pollfd fds[2] = {{p->out_fd, POLLIN, 0}, {p->err_fd, POLLIN, 0}};
+        if (interrupted) { mw_process_stop(p); p->error = "interrupted"; return; }
+        poll(fds, 2, 10);
+    }
+}
+static int has_line(const char *text, const char *line) {
+    size_t n = strlen(line);
+    for (const char *p = text; p && *p; p = strchr(p, '\n'), p += p != NULL)
+        if (!strncmp(p, line, n) && (p[n] == '\n' || !p[n])) return 1;
+    return 0;
+}
+/* Runs the viewer once at the level under trial, the way the engine will:
+ * resolving the self-test topic with -M, or formatting the self-test page. */
+static int attempt(mw_server *s, int role, const mw_source *page, const char *canary, double until) {
+    char probe[MW_PATH + 8], why[160] = "", *manpath = s->manpath;
+    int level = box.level[role], applied = 1, ok = 0;
+    double now = mw_now();
+    mw_fetch f;
+    memset(&f, 0, sizeof(f)); f.process.out_fd = f.process.err_fd = -1;
+    f.want.kind = MW_WANT_PAGE; snprintf(f.want.topic, sizeof(f.want.topic), "%s", TOPIC);
+    f.deadline = now + MW_SANDBOX_ATTEMPT_MS < until ? now + MW_SANDBOX_ATTEMPT_MS : until;
+    *box.detail[role] = '\0';
+    snprintf(probe, sizeof(probe), "%s/probe", box.directory);
+    if (interrupted) snprintf(why, sizeof(why), "the self-test was interrupted");
+    else if (until - now < 50) snprintf(why, sizeof(why), "the self-test ran out of time");
+    else {
+        box.deny_write = probe; box.deny_read = canary;
+        if (role == FORMATTER) f.source = *page; else s->manpath = page->root;
+        int started = mw_fetch_start(s, &f, role == FORMATTER ? 2 : 1);
+        s->manpath = manpath; box.deny_write = box.deny_read = NULL;
+        if (!started) snprintf(why, sizeof(why), "the viewer could not be started");
+        else {
+            mw_process *p = &f.process;
+            wait_for(p);
+            const char *said = p->err.data ? p->err.data : "";
+            if (p->error) snprintf(why, sizeof(why), "the viewer stopped with %s", p->error);
+            else if (WIFEXITED(p->status) && WEXITSTATUS(p->status) == MW_SANDBOX_EXIT) { applied = 0; first_line(said, why, sizeof(why)); }
+            else if (WIFSIGNALED(p->status)) snprintf(why, sizeof(why), "the viewer was stopped by signal %d", WTERMSIG(p->status));
+            else if (!WIFEXITED(p->status) || WEXITSTATUS(p->status) == 127) snprintf(why, sizeof(why), "the viewer could not be run");
+            else if (WEXITSTATUS(p->status)) snprintf(why, sizeof(why), "the viewer failed with exit status %d", WEXITSTATUS(p->status));
+            else if (role == RESOLVER) {
+                ok = has_line(p->out.data, page->path);
+                if (!ok) snprintf(why, sizeof(why), "the viewer did not find the self-test page");
+            } else {
+                cJSON *shown = mw_document_excerpt(p->document, 1, 40);
+                const char *text = mw_string(mw_get(shown, "text"));
+                ok = text && strstr(text, MARK);
+                if (!ok) snprintf(why, sizeof(why), "the viewer did not print the self-test page");
+                cJSON_Delete(shown);
+            }
+            if (!ok && applied) first_line(said, box.detail[role], sizeof(box.detail[role]));
+        }
+    }
+    memset(&f.source, 0, sizeof(f.source)); /* Borrowed from the caller. */
+    mw_process_free(&f.process);
+    if (!ok) snprintf(box.reason[role], sizeof(box.reason[role]), applied ? "at level %s %s" : "level %s could not be applied: %s", level_name(level), why);
+    return ok;
+}
+static void choose(mw_server *s, int role, int best, const mw_source *page, const char *canary, double until) {
+    for (int level = best; level > MW_SANDBOX_NONE; level--) {
+        box.level[role] = level;
+        if (attempt(s, role, page, canary, until)) return;
+    }
+    box.level[role] = MW_SANDBOX_NONE;
+}
+#ifdef MW_LANDLOCK
+/* The directories the host's own viewer searches, which a viewer at level
+ * full must be able to read: man-db prints them for `man -w`. One bounded
+ * run, at the level just chosen for the viewer that resolves topics. */
+static void manual_path(double until) {
+    char *argv[] = {MW_MAN, "-w", NULL};
+    mw_child child = {0, NULL, NULL};
+    mw_process p;
+    double now = mw_now();
+    if (interrupted || until - now < 50 || !mw_spawn(&p, argv, "/", now + MW_SANDBOX_ATTEMPT_MS < until ? now + MW_SANDBOX_ATTEMPT_MS : until, &child)) return;
+    wait_for(&p);
+    if (!p.error && WIFEXITED(p.status) && !WEXITSTATUS(p.status) && p.out.data && *p.out.data == '/') {
+        p.out.data[strcspn(p.out.data, "\n")] = '\0';
+        box.manual = mw_copy(p.out.data);
+    }
+    mw_process_free(&p);
+}
+#endif
+static int names_root(const char *manpath) {
+    for (const char *p = manpath ? manpath : ""; *p; p += *p == ':') {
+        size_t n = strcspn(p, ":");
+        if (n == 1 && *p == '/') return 1;
+        p += n;
+    }
+    return 0;
+}
+static void explain(int role, const char *why) { snprintf(box.reason[role], sizeof(box.reason[role]), "%s", why); }
+void mw_sandbox_select(mw_server *s, int mode) {
+    const char *temporary = getenv("TMPDIR"), *missing = NULL;
+    char canary[MW_PATH + 1];
+    struct sigaction terminate, interrupt, child, plain;
+    mw_source page;
+    memset(&page, 0, sizeof(page));
+    memset(&plain, 0, sizeof(plain)); plain.sa_handler = SIG_DFL; sigemptyset(&plain.sa_mask);
+    watch(SIGTERM, &terminate); watch(SIGINT, &interrupt);
+    /* A child can only be waited for while its end is not ignored. */
+    sigaction(SIGCHLD, &plain, &child);
+    box.chosen = 1; box.mode = mode;
+    box.level[RESOLVER] = box.level[FORMATTER] = MW_SANDBOX_NONE;
+    if (mode == MW_SANDBOX_OFF) missing = "it was turned off with --sandbox off";
+    else if (!(missing = mechanism()) && !(temporary && prepare(temporary, &page, canary))) {
+        cleanup();
+        if (!prepare("/tmp", &page, canary)) missing = "no private temporary directory could be made for the self-test";
+    }
+    explain(RESOLVER, missing ? missing : ""); explain(FORMATTER, missing ? missing : "");
+    if (!missing) {
+        double until = mw_now() + SELECTION_MS;
+        /* With the root directory as a manual directory, reads limited to manual directories are not limited. */
+        int best = names_root(s->manpath) ? MW_SANDBOX_WRITES : MW_SANDBOX_FULL;
+        if (best < MW_SANDBOX_FULL) {
+            explain(RESOLVER, "--manpath names the root directory, so reads cannot be limited to manual directories");
+            explain(FORMATTER, box.reason[RESOLVER]);
+        } else if (BEST_RESOLVER < MW_SANDBOX_FULL)
+            explain(RESOLVER, "the viewer that finds manuals is a shell script that reads much of the system, so its reads are not limited");
+        choose(s, RESOLVER, best < BEST_RESOLVER ? best : BEST_RESOLVER, &page, canary, until);
+#ifdef MW_LANDLOCK
+        if (!s->manpath) manual_path(until);
+#endif
+        choose(s, FORMATTER, best, &page, canary, until);
+    }
+    mw_source_free(&page);
+    cleanup();
+    sigaction(SIGTERM, &terminate, NULL); sigaction(SIGINT, &interrupt, NULL); sigaction(SIGCHLD, &child, NULL);
+    if (interrupted) { raise(interrupted); mw_fatal("interrupted"); }
+}
+/* What --sandbox require demands: manuals are formatted at level full, the
+ * viewer that searches and resolves runs at writes or better, and the levels
+ * mean what they say on this kernel. NULL when all of that holds. */
+static const char *unmet(void) {
+    static char why[384];
+    if (box.level[FORMATTER] != MW_SANDBOX_FULL)
+        snprintf(why, sizeof(why), "manuals would be formatted at level %s, not full (%s)", level_name(box.level[FORMATTER]), box.reason[FORMATTER]);
+    else if (box.level[RESOLVER] < MW_SANDBOX_WRITES)
+        snprintf(why, sizeof(why), "manuals would be found at level none (%s)", box.reason[RESOLVER]);
+    else return shortfall();
+    return why;
+}
+int mw_sandbox_accept(void) {
+    const char *why = unmet();
+    if (box.mode == MW_SANDBOX_REQUIRE && why) {
+        fprintf(stderr, "manwise: not started, because --sandbox require is not met: %s. `manwise doctor` describes the sandbox on this host.\n", why);
+        return 0;
+    }
+    if (box.mode == MW_SANDBOX_AUTO && box.level[FORMATTER] != MW_SANDBOX_FULL)
+        fprintf(stderr, "manwise: sandbox: manuals are formatted at level %s, not full: %s\n", level_name(box.level[FORMATTER]), box.reason[FORMATTER]);
+    return 1;
+}
+cJSON *mw_sandbox_describe(void) {
+    static const char *const modes[] = {"auto", "require", "off"}, *const roles[] = {"resolver", "formatter"};
+    cJSON *r = cJSON_CreateObject(), *missing = cJSON_CreateArray();
+    int used = box.level[RESOLVER] != MW_SANDBOX_NONE || box.level[FORMATTER] != MW_SANDBOX_NONE;
+    const char *why = unmet();
+    mw_str(r, "mode", modes[box.mode]);
+    mw_str(r, "mechanism", used ? MECHANISM : "none");
+    if (box.abi) mw_num(r, "landlock_abi", box.abi);
+    for (int role = ROLES - 1; role >= 0; role--) {
+        cJSON *o = cJSON_CreateObject();
+        mw_str(o, "level", level_name(box.level[role]));
+        if (*box.reason[role] && box.level[role] != MW_SANDBOX_FULL) mw_str(o, "reason", box.reason[role]);
+        if (*box.detail[role] && box.level[role] != MW_SANDBOX_FULL) mw_str(o, "detail", box.detail[role]);
+        mw_add(r, roles[role], o);
+    }
+    if (used) gaps(missing);
+    if (cJSON_GetArraySize(missing)) mw_add(r, "not_denied", missing); else cJSON_Delete(missing);
+    mw_add(r, "require_met", cJSON_CreateBool(!why));
+    if (why) mw_str(r, "require_unmet", why);
+    return r;
+}

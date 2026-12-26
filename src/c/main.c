@@ -1,4 +1,4 @@
-#include "manwise.h"
+#include "sandbox.h"
 #include <errno.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -15,16 +15,24 @@ static const char help[] =
     "Usage: manwise [serve] [OPTIONS]\n"
     "       manwise call TOOL ['{JSON arguments}'] [OPTIONS]\n"
     "       manwise client-config [OPTIONS]\n"
+    "       manwise doctor [OPTIONS]\n"
     "       manwise --help | --version\n\n"
     "serve          Run the local MCP server over stdio (default).\n"
     "call           Run one tool and print its result as JSON, for scripts and\n"
     "               hooks. Exits 0, or 1 when the tool reports an error.\n"
     "client-config  Print connection JSON using this executable's absolute path.\n"
+    "doctor         Print what the server finds on this host, as JSON: the viewer,\n"
+    "               the formatter and the sandbox their processes run in.\n"
     "--manpath DIR  Search only these installed manual directories; repeat to add.\n"
     "--timeout-ms N Set the whole lookup deadline (100-10000; default 5000).\n"
     "--source-trust LEVEL\n"
     "               Serve only manual files that are at least this trusted:\n"
     "               system (owned by root), user (root or you) or any (default).\n"
+    "--sandbox MODE Confine the processes that read manuals: auto (default) uses\n"
+    "               the strongest level this host offers and says so when that is\n"
+    "               not full; require starts only when manuals are formatted with\n"
+    "               no network, no file writes and no file contents but manuals and\n"
+    "               the system's own files; off confines nothing.\n"
     "Manuals are streamed to temporary storage without a whole-page byte limit.\n\n"
     "Tools: search_manuals, read_manual, find_in_manual.\n"
     "Requires macOS or Linux with /usr/bin/man. No documented command is executed.\n";
@@ -43,11 +51,24 @@ static char *executable_path(const char *arg) {
     }
     free(copy); return result;
 }
+/* One object, one member a subject, so that more of the host can be described. */
+static int doctor(void) {
+    cJSON *report = cJSON_CreateObject();
+    mw_str(report, "version", MW_VERSION);
+    mw_str(report, "viewer", MW_MAN);
+    mw_str(report, "formatter", MW_FORMATTER);
+    mw_add(report, "sandbox", mw_sandbox_describe());
+    char *text = cJSON_Print(report); if (!text) mw_fatal("out of memory");
+    int printed = puts(text) != EOF && !fflush(stdout);
+    free(text); cJSON_Delete(report);
+    return printed ? 0 : 2;
+}
 int main(int argc, char **argv) {
     server.timeout_ms = 5000; server.trust = MW_TRUST_SHARED;
     if (atexit(cleanup)) return 2;
     int config = argc > 1 && !strcmp(argv[1], "client-config"), call = argc > 1 && !strcmp(argv[1], "call");
-    int begin = argc > 1 && (config || call || !strcmp(argv[1], "serve")) ? 2 : 1;
+    int report = argc > 1 && !strcmp(argv[1], "doctor"), sandbox = MW_SANDBOX_AUTO;
+    int begin = argc > 1 && (config || call || report || !strcmp(argv[1], "serve")) ? 2 : 1;
     const char *positional[2] = {NULL, "{}"}; size_t positionals = 0;
     if (argc == 2 && !strcmp(argv[1], "--help")) { fputs(help, stdout); return 0; }
     if (argc == 2 && !strcmp(argv[1], "--version")) { puts("manwise " MW_VERSION); return 0; }
@@ -74,6 +95,8 @@ int main(int argc, char **argv) {
             else if (!strcmp(level, "user")) server.trust = MW_TRUST_USER;
             else if (!strcmp(level, "any")) server.trust = MW_TRUST_SHARED;
             else { mw_buffer_free(&path); mw_fatal("--source-trust must be system, user or any"); }
+        } else if (!strcmp(argv[i], "--sandbox") && i + 1 < argc) {
+            if (!mw_sandbox_mode(argv[++i], &sandbox)) { mw_buffer_free(&path); mw_fatal("--sandbox must be auto, require or off"); }
         } else if (call && positionals < 2 && *argv[i] != '-') positional[positionals++] = argv[i];
         else { mw_buffer_free(&path); fputs(help, stderr); return 2; }
     }
@@ -89,6 +112,10 @@ int main(int argc, char **argv) {
         char *text = cJSON_Print(root); if (!text) mw_fatal("out of memory");
         puts(text); free(text); cJSON_Delete(root); return 0;
     }
-    if (access(MW_MAN, X_OK) || access(MW_FORMATTER, X_OK)) mw_fatal("install the system man command and its formatter before starting Manwise");
+    /* doctor still describes a host whose viewer is missing. */
+    if (!report && (access(MW_MAN, X_OK) || access(MW_FORMATTER, X_OK))) mw_fatal("install the system man command and its formatter before starting Manwise");
+    mw_sandbox_select(&server, sandbox);
+    if (report) return doctor();
+    if (!mw_sandbox_accept()) return 2;
     return call ? mw_call_once(&server, positional[0], positional[1]) : mw_serve(&server);
 }

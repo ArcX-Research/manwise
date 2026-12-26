@@ -61,7 +61,12 @@ static int render(const char *path) {
 }
 /* The server formats only a file it has verified, so a topic without a
  * fixture still resolves to one: an empty page in the test's manual directory,
- * or in the build directory. Its name carries the topic back here. */
+ * or in the build directory. Its name carries the topic back here.
+ *
+ * Opening the page for writing is also how the server's self-test learns that
+ * this viewer cannot resolve topics where file writes are denied: the test
+ * server resolves at sandbox level none and formats at the level the host
+ * offers. */
 static int stub(const char *base, const char *topic, const char *section, char path[9000]) {
     char directory[8192];
     int plain = *section && !strchr(section, ':');
@@ -96,8 +101,13 @@ int main(int argc, char **argv) {
         if (length >= sizeof(name) || end - topic < 2 || (size_t)(end - topic) > sizeof(base)) return 2;
         memcpy(name, file, length); name[length] = '\0';
         memcpy(base, topic, (size_t)(end - topic) - 1); base[end - topic - 1] = '\0';
+        /* A page with text of its own is printed; an empty one names a scripted topic. */
+        struct stat st;
+        if (!stat(topic, &st) && st.st_size > 0) return render(topic) ? 0 : 2;
         topic = name; root = base; where = search = 0;
     }
+    /* Asked where manuals are, as man-db answers a bare -w. */
+    if (where && argc == 2) { puts(MW_STUBS); return 0; }
     size_t pages = search ? 0 : fixtures(topic, *sections ? sections : "1:8:6:2:3:4:5:7:9");
     if (pages && where) { for (size_t i = 0; i < (all ? pages : 1); i++) puts(found[i]); return 0; }
     if (pages) return render(found[0]) ? 0 : 2;
@@ -124,9 +134,9 @@ int main(int argc, char **argv) {
         if (root) {
             char path[9000]; int n = snprintf(path, sizeof(path), "%s/pids%s%s", root, topic[4] ? "-" : "", topic + 4);
             if (n < 0 || (size_t)n >= sizeof(path)) return 2;
+            /* A sandboxed viewer cannot write its process IDs down; it hangs all the same. */
             FILE *f = fopen(path, "w");
-            if (!f) return 2;
-            fprintf(f, "%ld %ld\n", (long)getpid(), (long)child); fclose(f);
+            if (f) { fprintf(f, "%ld %ld\n", (long)getpid(), (long)child); fclose(f); }
         }
         wait_forever();
     }

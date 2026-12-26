@@ -1,4 +1,4 @@
-#include "manwise.h"
+#include "sandbox.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -78,7 +78,7 @@ static void fetch_free(mw_fetch *f) {
  * names. Phase 2 formats the one file that passed the source checks: asking
  * the viewer for the topic again could select another file, and the macOS
  * viewer is a shell script that treats file names as shell text. */
-static int start_process(mw_server *s, mw_fetch *f, int phase) {
+int mw_fetch_start(mw_server *s, mw_fetch *f, int phase) {
     char *argv[12]; size_t n = 0;
     char escaped[513]; size_t at = 0;
     char base_section[2] = {f->want.section[0], '\0'};
@@ -114,7 +114,8 @@ static int start_process(mw_server *s, mw_fetch *f, int phase) {
         } else argv[n++] = f->want.topic;
     }
     argv[n] = NULL;
-    int started = mw_spawn(&f->process, argv, directory, f->deadline);
+    mw_child child = {phase == 2, s->manpath, phase == 2 ? &f->source : NULL};
+    int started = mw_spawn(&f->process, argv, directory, f->deadline, &child);
     if (started && phase != 1 && !(f->process.document = mw_document_create())) f->process.error = "storage_error";
     return started;
 }
@@ -142,7 +143,7 @@ static void settle(mw_server *s) {
                 memset(unused, 0, sizeof(*unused));
                 unused->process.out_fd = unused->process.err_fd = -1;
                 unused->want = c->want; unused->deadline = mw_now() + s->timeout_ms;
-                if (!start_process(s, unused, c->want.kind == MW_WANT_PAGE ? 1 : 0)) {
+                if (!mw_fetch_start(s, unused, c->want.kind == MW_WANT_PAGE ? 1 : 0)) {
                     fetch_free(unused);
                     supply.code = "backend_unavailable"; supply.message = "Cannot start the installed manual viewer.";
                     deliver(s, c, &supply); continue;
@@ -218,13 +219,14 @@ static void fetch_advance(mw_server *s, mw_fetch *f) {
     int exitcode = WIFEXITED(p->status) ? WEXITSTATUS(p->status) : -1;
     const char *out = p->out.data ? p->out.data : "", *err = p->err.data ? p->err.data : "";
     if (p->error) { supply.code = p->error; supply.message = failure_message(p->error); }
+    else if (exitcode == MW_SANDBOX_EXIT) { supply.code = "sandbox_error"; supply.message = mw_sandbox_refused(err); }
     else if (exitcode != 0) {
         int missing = !*out && (strstr(err, "No manual entry") || strstr(err, "No entry for"));
         int no_matches = !*out && (strstr(err, "nothing appropriate") || strstr(err, "no matches"));
         if (missing && f->phase == 1 && f->want.section[1] && !f->subsection_fallback) {
             f->subsection_fallback = 1;
             mw_process_free(p);
-            if (start_process(s, f, 1)) return;
+            if (mw_fetch_start(s, f, 1)) return;
             supply.code = "backend_unavailable"; supply.message = "Cannot start the installed manual viewer.";
         } else if (f->phase == 0 && no_matches) {
             supply.code = "no_matches";
@@ -256,7 +258,7 @@ static void fetch_advance(mw_server *s, mw_fetch *f) {
         } else {
             f->sources = mw_copy(out);
             mw_process_free(p);
-            if (start_process(s, f, 2)) return;
+            if (mw_fetch_start(s, f, 2)) return;
             supply.code = "backend_unavailable"; supply.message = "Cannot start the installed manual viewer.";
         }
     } else if (f->phase == 0) supply.results = p->document;
