@@ -7,6 +7,7 @@
 #include <string.h>
 #include <strings.h>
 #include <sys/wait.h>
+#include <wchar.h>
 
 const char *const mw_examples[3] = {"/copy files", "printf(3)", "curl --max-tiem 10"};
 
@@ -475,13 +476,21 @@ static void receive(mw_browser *b) {
 }
 
 static size_t previous_char(const char *text, size_t at) {
-    if (at) at--;
-    while (at && ((unsigned char)text[at] & 192U) == 128U) at--;
+    while (at) {
+        size_t end = at--;
+        while (at && ((unsigned char)text[at] & 192U) == 128U) at--;
+        if (wcwidth((wchar_t)mw_codepoint(text + at, end - at)) != 0) break;
+    }
     return at;
 }
 static size_t next_char(const char *text, size_t at) {
-    if (text[at]) at++;
-    while (((unsigned char)text[at] & 192U) == 128U) at++;
+    size_t start = at;
+    while (text[at]) {
+        size_t end = at + 1;
+        while (((unsigned char)text[end] & 192U) == 128U) end++;
+        if (at != start && wcwidth((wchar_t)mw_codepoint(text + at, end - at)) != 0) break;
+        at = end;
+    }
     return at;
 }
 /* Reject a pasted line as a whole if the displayed text would differ
@@ -497,12 +506,23 @@ int mw_ui_plain(const char *text, size_t n) {
     }
     return 1;
 }
+static void edit_range(const mw_edit *e, size_t *from, size_t *end) {
+    *from = *end = e->cursor;
+    if (!mw_selected(e)) return;
+    if (e->anchor < e->cursor) *from = e->anchor;
+    else *end = e->anchor;
+}
 static int insert(mw_edit *e, const char *bytes, size_t count, size_t limit) {
-    size_t at = e->cursor, n = strlen(e->text);
-    if (n + count > limit || !mw_ui_plain(bytes, count)) return 0;
-    memmove(e->text + at + count, e->text + at, n - at + 1);
-    memcpy(e->text + at, bytes, count);
-    e->cursor += count;
+    size_t from, end, n = strlen(e->text);
+    edit_range(e, &from, &end);
+    /* Validate before removing the selection, including at the byte limit. */
+    if (!count) return 1;
+    if (n - (end - from) + count > limit || !mw_ui_plain(bytes, count)) return 0;
+    memmove(e->text + from + count, e->text + end, n - end + 1);
+    memcpy(e->text + from, bytes, count);
+    e->cursor = from + count;
+    e->selecting = 0;
+    if (e->start > from) e->start = from;
     return 1;
 }
 int mw_edit_key(mw_browser *b, mw_edit *e, int key, size_t limit) {
@@ -517,22 +537,37 @@ int mw_edit_key(mw_browser *b, mw_edit *e, int key, size_t limit) {
         b->used = 0;
         return insert(e, b->utf, want, limit);
     }
+    edit_range(e, &from, &end);
+    if (key >= MW_KEY_SHIFT_LEFT && key <= MW_KEY_SHIFT_END) {
+        if (!e->selecting) e->anchor = at;
+        if (key == MW_KEY_SHIFT_LEFT) e->cursor = previous_char(text, at);
+        if (key == MW_KEY_SHIFT_RIGHT) e->cursor = next_char(text, at);
+        if (key == MW_KEY_SHIFT_HOME) e->cursor = 0;
+        if (key == MW_KEY_SHIFT_END) e->cursor = n;
+        e->selecting = e->cursor != e->anchor;
+        return 0;
+    }
     switch (key) {
-        case MW_KEY_LEFT: case 2: e->cursor = previous_char(text, at); return 0;
-        case MW_KEY_RIGHT: case 6: e->cursor = next_char(text, at); return 0;
-        case MW_KEY_HOME: case 1: e->cursor = 0; return 0;
-        case MW_KEY_END: case 5: e->cursor = n; return 0;
+        case MW_KEY_LEFT: case 2:
+            e->cursor = from != end ? from : previous_char(text, at); e->selecting = 0; return 0;
+        case MW_KEY_RIGHT: case 6:
+            e->cursor = from != end ? end : next_char(text, at); e->selecting = 0; return 0;
+        case MW_KEY_HOME: case 1: e->cursor = 0; e->selecting = 0; return 0;
+        case MW_KEY_END: case 5: e->cursor = n; e->selecting = 0; return 0;
         case 21: from = 0; end = n; break;
         case 23:
+            if (from != end) break;
             while (from && text[from - 1] == ' ') from--;
             while (from && text[from - 1] != ' ') from--;
             break;
-        case 127: case 8: from = previous_char(text, at); break;
-        case MW_KEY_DELETE: case 4: end = next_char(text, at); break;
+        case 127: case 8: if (from == end) from = previous_char(text, at); break;
+        case MW_KEY_DELETE: case 4: if (from == end) end = next_char(text, at); break;
         default: return 0;
     }
     memmove(text + from, text + end, n - end + 1);
     e->cursor = from;
+    e->selecting = 0;
+    if (e->start > from) e->start = from;
     return from != end;
 }
 static void forget_trail(mw_browser *b) {
@@ -596,7 +631,7 @@ static void check_reply(mw_browser *b) {
     p->trail_count = b->trail_count;
     b->trail_count = b->listing = b->deferred_open = 0;
     b->view = BROWSE;
-    b->query.cursor = strlen(p->reply.command);
+    b->query = (mw_edit){.cursor = strlen(p->reply.command)};
     memcpy(b->query.text, p->reply.command, b->query.cursor + 1);
     b->manual_mode = b->rerank = 1;
 }
@@ -752,7 +787,7 @@ static void browse_key(mw_browser *b, int key) {
     }
     if (key >= MW_KEY_F2 && key <= MW_KEY_F4) {
         const char *example = mw_examples[key - MW_KEY_F2];
-        b->query.cursor = strlen(example);
+        b->query = (mw_edit){.cursor = strlen(example)};
         memcpy(b->query.text, example, b->query.cursor + 1);
         b->manual_mode = b->listing = 0;
         b->rerank = 1;
@@ -993,19 +1028,39 @@ static void action_key(mw_browser *b, int key) {
     }
     b->action = LAST_ACTION;
 }
+/* Consult the current view, since a burst of keys can switch editors
+ * before the next draw updates the mouse targets. */
+static mw_edit *active_edit(mw_browser *b) {
+    if (b->chat.stage == PICK) return &b->chat.filter;
+    if (b->chat.stage == QUESTION ||
+        (b->chat.stage == ANSWER && b->chat.providers[b->chat.selected].result == 1))
+        return &b->chat.question;
+    if (b->chat.stage) return NULL;
+    if (b->action) return &b->action_query;
+    if (b->help) return NULL;
+    if (b->view == FIND) return &b->find;
+    return b->view == BROWSE ? &b->query : NULL;
+}
 static void paste_key(mw_browser *b, int key) {
     mw_edit *p = &b->pasted;
     if (key == MW_KEY_PASTE_END || key == MW_KEY_PASTE_CANCEL) {
-        mw_edit *e = b->chat.stage == PICK ? &b->chat.filter :
-                     b->chat.stage == QUESTION || b->chat.stage == ANSWER ? &b->chat.question : b->view == FIND ? &b->find : &b->query;
-        if (b->paste != 3) {
+        mw_edit *e = active_edit(b);
+        if (b->paste != 3 && e) {
+            size_t limit = e == &b->action_query ? 48 :
+                           e == &b->find || e == &b->chat.filter ? 256 : MW_UI_INPUT;
             if (key == MW_KEY_PASTE_CANCEL || b->paste == 2 ||
-                !insert(e, p->text, p->cursor, b->view == FIND || b->chat.stage == PICK ? 256 : MW_UI_INPUT)) {
+                !insert(e, p->text, p->cursor, limit)) {
                 if (b->chat.stage) snprintf(b->chat.note, sizeof(b->chat.note), "Paste one line of plain text.");
                 else b->paste_error = "Paste one line of plain text within the input limit.";
             } else if (b->chat.stage) {
                 *b->chat.note = 0;
                 if (b->chat.stage == PICK) mw_filter_models(&b->chat);
+            } else if (b->action) {
+                for (int i = NEW_SEARCH; i <= LAST_ACTION; i++)
+                    if (i == LAST_ACTION || mw_action_match(b, (mw_action)i)) {
+                        b->action = (mw_action)i;
+                        break;
+                    }
             } else if (p->cursor) {
                 *b->message = 0;
                 if (b->view == BROWSE) { b->listing = 0; b->rerank = 1; }
@@ -1037,7 +1092,7 @@ static int pointer(mw_browser *b, int key, int x, int y) {
         /* Clicking Copy must keep the same selection as pressing Ctrl-Y. */
         if (!hit || t.kind != UI_KEY || t.value != 25) clear_selection(&b->chat);
         if (!hit) return 0;
-        if (t.kind >= UI_REPLY) b->drag = t;
+        if (t.kind == UI_EDIT || t.kind >= UI_REPLY) b->drag = t;
     } else if (!t.height) return 0;
     int pos = y - t.row;
     if (pos < 0) pos = 0;
@@ -1045,6 +1100,7 @@ static int pointer(mw_browser *b, int key, int x, int y) {
     int at = t.height > 1 ? (int)((long long)pos * t.value / (t.height - 1)) : 0;
     switch (t.kind) {
         case UI_REPLY:
+            if (b->editor) b->editor->selecting = 0;
             mw_reply_pointer(b, key, x, y);
             if (key == MW_KEY_RELEASE) b->drag = (mw_target){0};
             break;
@@ -1074,13 +1130,15 @@ static int pointer(mw_browser *b, int key, int x, int y) {
             } else if (b->chat.stage == REVIEW) mw_ask_key(b, 27);
             else b->chat.stage = QUESTION;
             b->chat.scroll = 0;
+            b->chat.question.selecting = 0;
             *b->chat.note = 0;
             int offset = x - t.col;
             if (!t.value) offset = offset < 5 ? MW_UI_INPUT * 2 : offset - 5;
-            mw_position_cursor(&b->chat.question, 0, offset);
+            mw_position_cursor(&b->chat.question, t.value ? (size_t)t.value - 1 : 0, offset);
             break;
         case UI_EDIT:
-            if (b->editor) mw_position_cursor(b->editor, (size_t)t.value, x - t.col);
+            if (b->editor && b->editor == active_edit(b)) mw_edit_pointer(b, key, x, y);
+            if (key == MW_KEY_RELEASE) b->drag = (mw_target){0};
             break;
         case UI_MODEL:
             if (t.value >= b->chat.choices) break;
@@ -1133,7 +1191,8 @@ static int pointer(mw_browser *b, int key, int x, int y) {
 }
 static void handle(mw_browser *b, mw_input event) {
     int key = event.key;
-    int selecting = b->drag.kind == UI_REPLY && (key == MW_KEY_DRAG || key == MW_KEY_RELEASE);
+    int selecting = (b->drag.kind == UI_REPLY || b->drag.kind == UI_EDIT) &&
+                    (key == MW_KEY_DRAG || key == MW_KEY_RELEASE);
     if (key != MW_KEY_DRAG && !selecting) b->drag = (mw_target){0};
     if (key != MW_KEY_RELEASE) b->align_bottom = 0;
     if ((key == MW_KEY_RELEASE && !selecting) || (key == MW_KEY_DRAG && !b->drag.height)) return;
@@ -1162,10 +1221,7 @@ static void handle(mw_browser *b, mw_input event) {
     }
     if (key < 32 || key == 127 || key > 255) b->used = 0;
     if (key == MW_KEY_PASTE_START) {
-        int accepts = b->chat.stage ? b->chat.stage == QUESTION || b->chat.stage == PICK ||
-                      (b->chat.stage == ANSWER && b->chat.providers[b->chat.selected].result == 1) :
-                      b->view == BROWSE || b->view == FIND;
-        b->paste = !b->help && !b->action && accepts ? 1 : 3;
+        b->paste = active_edit(b) ? 1 : 3;
         /* A delayed Enter must not switch views halfway through a paste. */
         if (b->paste == 1) b->deferred_open = 0;
         b->pasted.cursor = 0;
@@ -1181,7 +1237,29 @@ static void handle(mw_browser *b, mw_input event) {
         }
         if (!fresh || !(key = pointer(b, key, event.col, event.row))) return;
     }
+    mw_edit *e = active_edit(b);
+    if (mw_selected(e)) {
+        if (key == 27) { e->selecting = 0; return; }
+        if (key == 25) {
+            size_t from, end;
+            edit_range(e, &from, &end);
+            mw_copy_text(&b->chat, e->text + from, end - from);
+            return;
+        }
+    }
     int wheel = key == MW_KEY_WHEEL_UP || key == MW_KEY_WHEEL_DOWN;
+    if (e && *e->text && (e == &b->chat.question || (e == &b->query && mw_compact(b)))) {
+        int move = key == MW_KEY_UP || key == MW_KEY_DOWN;
+        if (wheel) {
+            for (size_t i = 0; i < b->target_count; i++) {
+                mw_target t = b->targets[i];
+                if (t.kind == UI_EDIT && event.row >= t.row && event.row < t.row + t.height &&
+                    event.col >= t.col && event.col < t.col + t.width) move = 1;
+            }
+        }
+        if (move && mw_edit_vertical(e, b->cols - 9, key == MW_KEY_UP || key == MW_KEY_WHEEL_UP))
+            return;
+    }
     if (wheel && b->chat.stage == ANSWER) {
         mw_chat *c = &b->chat;
         c->scroll += key == MW_KEY_WHEEL_UP ? -2 : 2;
@@ -1218,7 +1296,7 @@ static void handle(mw_browser *b, mw_input event) {
     }
     if (b->view == BROWSE || (b->view == READER && b->page && !b->job)) {
         if (key == 7) { show_pins(b); return; }
-        if (key == '@' && (b->view == READER || b->search_only || b->listing || !b->query.cursor ||
+        if (key == '@' && !mw_selected(e) && (b->view == READER || b->search_only || b->listing || !b->query.cursor ||
                            b->query.text[b->query.cursor - 1] == ' ' ||
                            (b->suggested && b->query.cursor == strlen(b->query.text)))) {
             mw_ask_open(b);
@@ -1258,7 +1336,7 @@ static int next_key(mw_browser *b) {
 /* Capture mouse coordinates before the next report can overwrite them. */
 static mw_input input_event(int key) {
     mw_input event = {.key = key};
-    if (key >= MW_KEY_WHEEL_UP) mw_tty_pointer(&event.col, &event.row);
+    if (key >= MW_KEY_WHEEL_UP && key <= MW_KEY_RELEASE) mw_tty_pointer(&event.col, &event.row);
     return event;
 }
 static mw_input next_event(mw_browser *b, int wait) {
@@ -1278,7 +1356,8 @@ static int startup_edit(void *state, double *suspended_ms) {
         int edit = (key >= 32 && key <= 255 && key != '@') || key == 8 || key == 21 ||
                    key == MW_KEY_LEFT || key == MW_KEY_RIGHT || key == MW_KEY_HOME ||
                    key == MW_KEY_END || key == MW_KEY_DELETE || key == MW_KEY_PASTE_START ||
-                   key == MW_KEY_RELEASE;
+                   (key >= MW_KEY_SHIFT_LEFT && key <= MW_KEY_SHIFT_END) ||
+                   (key == MW_KEY_DRAG && b->drag.kind == UI_EDIT) || key == MW_KEY_RELEASE;
         /* A slash query moves the input to another row after startup.
          * Resolve a click on the editor against the frame it came from. */
         if (key == MW_KEY_CLICK && !b->pending_count) {
@@ -1357,7 +1436,7 @@ int mw_browse(mw_server *s, const char *query, int auto_sandbox, const char *aud
             if (b->rerank && (key < 32 || key == '@' || key >= 256) && !b->paste) rerank(b);
             handle(b, event);
             if (b->quit) goto done;
-            if (n == 255 || key == MW_KEY_RESIZE || key >= MW_KEY_WHEEL_UP ||
+            if (n == 255 || key == MW_KEY_RESIZE || (key >= MW_KEY_WHEEL_UP && key <= MW_KEY_RELEASE) ||
                 key == MW_KEY_PGUP || key == MW_KEY_PGDN || b->view != BROWSE ||
                 b->chat.stage == REVIEW || b->chat.stage == LOOKUP || b->chat.stage == WAITING || b->chat.stage == REVIEW_RUN) break;
         }

@@ -52,6 +52,50 @@ class LayoutTests(unittest.TestCase):
             self.assertEqual(pos, self.origin, label)
         return frames[-1]
 
+    def assert_draft_height(self, frame, rows, footer):
+        def row_of(label):
+            self.assertIn(label, frame)
+            return int(re.findall(rb"\x1b\[(\d+);\d+H", frame[:frame.index(label)])[-1])
+
+        bottom = row_of("╰".encode())
+        self.assertEqual(bottom, self.origin[0] + rows + 1)
+        self.assertGreater(row_of(footer), bottom)
+        self.assertLessEqual(row_of(footer), self.size[0])
+
+    def test_home_draft_grows_to_six_rows_then_shrinks_on_clear(self):
+        self.launch("answer")
+        draft = b"a" * 65 + b"b" * 65 + b"third"
+        frame = self.frame(b"\x1b[200~" + draft + b"\x1b[201~", b"third")
+        self.assertIn(b"a" * 65, frame)
+        self.assertIn(b"b" * 65, frame)
+        self.assert_draft_height(frame, 3, b"Enter Choose an agent")
+        frame = self.frame(b"\x1b[200~" + b"c" * 300 + b"tail\x1b[201~", b"tail")
+        self.assert_draft_height(frame, 6, b"Enter Choose an agent")
+        self.assertNotIn(b"a" * 65, frame)
+        cleared = self.frame(b"\x15", b"Ask a question or describe a task")
+        self.assert_draft_height(cleared, 1, b"commands")
+        self.quit_browser()
+
+    def test_click_and_replace_across_wrapped_question_rows(self):
+        self.launch("answer")
+        self.frame(b"@\r", b"CLI default")
+        self.frame(b"\r", b"Ask a question")
+        first = b"a" * 65
+        frame = self.frame(b"\x1b[200~" + first + b"second\x1b[201~", b"second")
+        self.assert_draft_height(frame, 2, b"^V Preview")
+        click = self.point(frame, b"second", 3) + self.point(frame, b"second", 3, "release")
+        frame = self.frame(click + b"X", b"secXond")
+        drag = (self.point(frame, first, 4) + self.point(frame, b"secXond", 4, "drag")
+                + self.point(frame, b"secXond", 4, "release"))
+        replaced = self.frame(drag + b"Z", b"aaaaZond")
+        self.assert_draft_height(replaced, 1, b"^V Preview")
+        grown = self.frame(b"\x1b[200~" + b"x" * 140 + b"\x1b[201~", b"xxxxond")
+        self.assert_draft_height(grown, 3, b"^V Preview")
+        cleared = self.frame(b"\x15", b"Ask a question")
+        self.assert_draft_height(cleared, 1, b"^V Preview")
+        self.assertFalse(self.starts.exists())
+        self.quit_browser()
+
     def test_commands_agent_review_answer_and_local_output(self):
         self.launch("pwd")
         self.frame(b"\x10", b"Commands")
@@ -132,6 +176,16 @@ class LayoutTests(unittest.TestCase):
         self.assertIn(b"\x1b[7m" + command, copied)
         self.frame(b"more", b"Enter Send")
         self.clipboard(self.point(frame, command, 0) + self.point(frame, command, 0, "release"), command)
+        self.quit_browser()
+
+    def test_copy_follows_selection_between_draft_and_reply(self):
+        self.reply("COMMAND grep -F text sample")
+        draft = self.frame(b"old name\x1b[1;2H", b"Esc Deselect")
+        self.assertIn(b"\x1b[7mold name", draft)
+        self.clipboard(b"\x19", b"old name")
+        self.clipboard(self.point(draft, b"grep", 0) + self.point(draft, b"grep", 3, "drag") +
+                       self.point(draft, b"grep", 3, "release"), b"grep")
+        self.clipboard(b"\x19", b"grep")
         self.quit_browser()
 
     def test_reverse_drag_includes_wide_and_combining_characters(self):

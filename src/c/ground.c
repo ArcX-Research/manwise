@@ -99,6 +99,8 @@ int mw_ground(mw_browser *b) {
         excerpt(c, b->page, b->top);
         return 0;
     }
+    /* An empty preview has no topic. Do not look up the last turn's tool. */
+    if (!mw_has_question(c->question.text)) return 0;
     mw_match hit;
     if (!select_tool(b, &hit)) return 0;
     if (!*c->term && !strcmp(c->last_topic, hit.topic)) c->ref_line = c->last_ref_line;

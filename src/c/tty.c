@@ -166,13 +166,15 @@ static int special(const unsigned char *seq, size_t n) {
         if (seq[2] >= 'A' && seq[2] <= 'E') return MW_KEY_F1 + seq[2] - 'A';
         return 0;
     }
+    int shift = n == 5 && seq[0] == '[' && seq[2] == ';' && seq[3] == '2';
+    int shift_cursor = shift && seq[1] == '1';
     switch (seq[n - 1]) {
         case 'A': return MW_KEY_UP;
         case 'B': return MW_KEY_DOWN;
-        case 'C': return MW_KEY_RIGHT;
-        case 'D': return MW_KEY_LEFT;
-        case 'H': return MW_KEY_HOME;
-        case 'F': return MW_KEY_END;
+        case 'C': return shift_cursor ? MW_KEY_SHIFT_RIGHT : MW_KEY_RIGHT;
+        case 'D': return shift_cursor ? MW_KEY_SHIFT_LEFT : MW_KEY_LEFT;
+        case 'H': return shift_cursor ? MW_KEY_SHIFT_HOME : MW_KEY_HOME;
+        case 'F': return shift_cursor ? MW_KEY_SHIFT_END : MW_KEY_END;
         case 'P': return MW_KEY_F1;
         case 'Q': return MW_KEY_F2;
         case 'R': return MW_KEY_F3;
@@ -186,9 +188,9 @@ static int special(const unsigned char *seq, size_t n) {
         number = number * 10U + (unsigned)(seq[i] - '0');
     }
     switch (number) {
-        case 1: case 7: return MW_KEY_HOME;
+        case 1: case 7: return shift ? MW_KEY_SHIFT_HOME : MW_KEY_HOME;
         case 3: return MW_KEY_DELETE;
-        case 4: case 8: return MW_KEY_END;
+        case 4: case 8: return shift ? MW_KEY_SHIFT_END : MW_KEY_END;
         case 5: return MW_KEY_PGUP;
         case 6: return MW_KEY_PGDN;
         case 11: return MW_KEY_F1;

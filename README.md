@@ -83,17 +83,25 @@ selects the model and leaves the draft editable.
 Try `command to search in a file`. With a local `grep(1)` manual, expect
 a reference to that page beside your question. A typical answer is
 `grep 'pattern' filename`. Type a follow-up while the answer stays visible.
-Press **↑** or click **You** to edit the last question. Click in the input
-or use the arrow keys to move the cursor.
+Press **↑** in an empty box or click **You** to edit the last question.
 
-- **Ctrl-V** shows the destination, manual reference and conversation
-  length. Press it again to inspect the CLI path and exact prompt.
-  **Esc** returns to editing.
+Long drafts wrap as you type. The box grows to six lines when space
+allows. Use **↑** and **↓** to move between lines. The line breaks are
+only for display. Drag across text or hold **Shift** and press **←** or
+**→** to select it. Type or paste to replace the selection, press
+**Ctrl-Y** to copy it, or **Esc** to clear the highlight.
+
+- **Ctrl-V** works as soon as you choose a model. Before you type, it
+  shows the AI agent, manual setting and conversation length. Press it
+  again to inspect the CLI path and instructions. With a draft, the
+  preview shows the matching reference and the second press shows the
+  exact prompt. **Esc** returns to editing. An empty preview cannot send.
 - **Tab** in the question box switches manual references on or off.
   Manwise looks up a relevant tool or option and supplies up to 12 lines
   from an installed manual. From the reader it uses the passage in view.
   An **index** label means only the short description was available.
-  The reference shows what Manwise supplied. Check the answer yourself.
+  The reference shows what Manwise supplied. Turning manuals off keeps
+  your question and recent exchanges in the prompt. Check the answer yourself.
 - Follow-ups include excerpts of up to three previous exchanges.
   **Ctrl-P** in the question box switches models. Changing models or
   starting fresh with **Ctrl-N** clears the conversation.

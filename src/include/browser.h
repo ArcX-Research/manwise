@@ -2,6 +2,7 @@
 #define MANWISE_BROWSER_H
 
 #include "catalog.h"
+#include "edit_wrap.h"
 #include "agent.h"
 #include "models.h"
 #include "picker.h"
@@ -21,7 +22,14 @@ typedef struct {
     const char *suggestion;
     int line;
 } mw_hit;
-typedef struct { char text[MW_UI_INPUT + 1]; size_t cursor; } mw_edit;
+typedef struct {
+    char text[MW_UI_INPUT + 1];
+    size_t cursor, anchor, start;
+    int selecting;
+} mw_edit;
+static inline int mw_selected(const mw_edit *e) {
+    return e && e->selecting && e->anchor != e->cursor;
+}
 typedef struct { int key, col, row; } mw_input;
 /* Only controls painted in the last frame can receive a pointer event. */
 typedef enum {
@@ -39,7 +47,7 @@ typedef struct {
     mw_stage stage, switching, composing_from;
     mw_agent providers[2], local;
     int selected, include, scroll, maximum, from_answer, full;
-    int preview;
+    int preview, composing_scroll;
     double started, copy_until;
     size_t anchor, anchor_end, mark_start, mark_end;
     int click_col;
@@ -84,6 +92,8 @@ typedef struct {
     mw_target targets[2 * MW_UI_ROWS + 24], drag;
     size_t target_count;
     mw_edit *editor;
+    mw_edit_wrap editor_lines;
+    int drag_x, drag_y;
     mw_view view;
     mw_action action;
     mw_edit action_query;
@@ -147,6 +157,7 @@ void mw_ground_result(mw_browser *b, const cJSON *data);
 void mw_lookup_reference(mw_browser *b);
 void mw_cancel_reference(mw_browser *b);
 void mw_forget_check(mw_browser *b);
+int mw_has_question(const char *text);
 void mw_ask_ready(mw_browser *b);
 void mw_ask_open(mw_browser *b);
 void mw_ask_submit(mw_browser *b, int preview);
@@ -160,6 +171,8 @@ void mw_copy_text(mw_chat *c, const char *text, size_t length);
 void mw_reply_pointer(mw_browser *b, int key, int x, int y);
 void mw_review_run(mw_browser *b);
 void mw_position_cursor(mw_edit *e, size_t start, int cells);
+void mw_edit_pointer(mw_browser *b, int key, int x, int y);
+int mw_edit_vertical(mw_edit *e, int width, int up);
 int mw_browser_draw(mw_browser *b);
 int mw_browse(mw_server *server, const char *query, int auto_sandbox, const char *audit);
 #endif

@@ -13,6 +13,7 @@ typedef struct {
     mw_browser *b;
     mw_buffer frame;
     int cursor, cursor_row, dx, dy, failed, box;
+    mw_edit_wrap input;
 } screen;
 static void raw(screen *s, const char *p, size_t bytes) {
     if (!mw_append(&s->frame, p, bytes)) s->failed = 1;
@@ -155,24 +156,136 @@ static void footer(screen *s, const char *hints) {
 void mw_position_cursor(mw_edit *e, size_t start, int cells) {
     if (start > strlen(e->text)) return;
     int width;
+    if (cells < 0) {
+        /* A drag beyond the left edge reaches into the hidden prefix. */
+        fit(e->text, start, MW_UI_INPUT * 2, &width, 0);
+        cells += width;
+        start = 0;
+    }
     e->cursor = start + fit(e->text + start, strlen(e->text + start), cells, &width, 0);
 }
+/* A caret at a soft break belongs to the next row. Keep ordinary clicks
+ * and arrow movement on the requested row, but let a drag include it. */
+static void row_cursor(mw_edit *e, const mw_edit_wrap *lines, int row, int cells, int drag) {
+    if (row < 0 || row >= MW_EDIT_ROWS || row >= lines->rows) return;
+    size_t start = lines->start[row], end = lines->start[row + 1];
+    if (start > end || end > strlen(e->text)) return;
+    int used;
+    e->cursor = start + fit(e->text + start, end - start, cells, &used, 0);
+    if (!drag && e->cursor == end && e->text[end] && used)
+        e->cursor = start + fit(e->text + start, end - start, used - 1, &used, 0);
+}
+int mw_edit_vertical(mw_edit *e, int width, int up) {
+    mw_edit_wrap pair;
+    mw_wrap_input(&pair, e->text, e->cursor, width, 2, up ? 0 : strlen(e->text));
+    if (pair.rows < 2) return 0;
+    row_cursor(e, &pair, pair.cursor_row + (up ? -1 : 1), pair.cursor_col, 0);
+    e->selecting = 0;
+    return 1;
+}
+/* Keep the drag attached to the editor, even as the viewport moves.
+ * Releasing at the same cell must not scroll a second time. */
+void mw_edit_pointer(mw_browser *b, int key, int x, int y) {
+    mw_edit *e = b->editor;
+    mw_target t = b->drag;
+    if (key == MW_KEY_RELEASE && x == b->drag_x && y == b->drag_y) return;
+    b->drag_x = x;
+    b->drag_y = y;
+    int cells = x - t.col;
+    const mw_edit_wrap *lines = &b->editor_lines;
+    if (!lines->rows) mw_position_cursor(e, (size_t)t.value, cells);
+    else {
+        int row = y - t.row;
+        if (row < 0 && lines->above) mw_edit_vertical(e, t.width - 1, 1);
+        else if (row >= lines->rows && lines->below) mw_edit_vertical(e, t.width - 1, 0);
+        else {
+            if (row < 0) { row = 0; cells = 0; }
+            if (row >= lines->rows) { row = lines->rows - 1; cells = t.width; }
+            row_cursor(e, lines, row, cells, key != MW_KEY_CLICK);
+        }
+    }
+    if (key == MW_KEY_CLICK) e->anchor = e->cursor;
+    e->selecting = e->anchor != e->cursor;
+}
+static void edit_span(screen *s, const mw_edit *e, size_t start, size_t end) {
+    size_t first = e->anchor < e->cursor ? e->anchor : e->cursor;
+    size_t last = e->anchor > e->cursor ? e->anchor : e->cursor;
+    if (!mw_selected(e) || first >= end || last <= start) {
+        style(s, TITLE);
+        put(s, e->text + start, end - start);
+        return;
+    }
+    if (first < start) first = start;
+    if (last > end) last = end;
+    style(s, TITLE);
+    put(s, e->text + start, first - start);
+    style(s, SELECTED);
+    put(s, e->text + first, last - first);
+    style(s, TITLE);
+    put(s, e->text + last, end - last);
+}
+static void wrapped_input(screen *s, mw_edit *e, int row, int review) {
+    mw_edit_wrap *lines = &s->input;
+    int room = s->b->cols - 9;
+    if (!review) {
+        s->b->editor = e;
+        s->b->editor_lines = *lines;
+        e->start = lines->start[0];
+        target(s, UI_EDIT, 0, row, 6, room + 1, lines->rows);
+        s->cursor = 6 + lines->cursor_col;
+        s->cursor_row = row + lines->cursor_row;
+    }
+    field(s, row, 4, 1, GOLD, "›");
+    for (int i = 0; i < lines->rows; i++) {
+        size_t start = lines->start[i], end = lines->start[i + 1];
+        position(s, row + i, 6);
+        if (review) {
+            style(s, TITLE);
+            put(s, e->text + start, end - start);
+            int cells;
+            fit(e->text + start, end - start, room, &cells, 0);
+            target(s, UI_DRAFT, (int)start + 1, row + i, 6, cells + 1, 1);
+        } else {
+            edit_span(s, e, start, end);
+        }
+    }
+    if (lines->above) field(s, row, s->b->cols - 2, 1, ACCENT, "↑");
+    if (lines->below) field(s, row + lines->rows - 1, s->b->cols - 2, 1, ACCENT, "↓");
+}
 static void input_line(screen *s, mw_edit *e, int row, const char *hint) {
-    int room = s->b->cols - 9, width;
+    if (s->input.rows && *e->text) {
+        wrapped_input(s, e, row, 0);
+        return;
+    }
+    int room = s->b->cols - 9, width, tail;
     const char *text = e->text;
-    size_t start = 0, cursor = e->cursor;
+    size_t start = 0, cursor = e->cursor, n = strlen(text);
+    /* Keep the same left edge during a click or drag. Move it only to
+     * reveal the caret or fill space after a deletion or resize. */
     fit(text, cursor, MW_UI_INPUT * 2, &width, 0);
-    while (width >= room && start < cursor) {
+    fit(text + cursor, n - cursor, room + 1, &tail, 0);
+    while (start < cursor) {
         int cells;
-        start += glyph(text + start, cursor - start, &cells);
+        size_t bytes = glyph(text + start, cursor - start, &cells);
+        if (cells && width <= room && (start >= e->start || width + tail <= room)) break;
+        start += bytes;
         width -= cells < 0 ? 1 : cells;
     }
+    e->start = start;
     s->b->editor = e;
     target(s, UI_EDIT, (int)start, row, 6, room + 1, 1);
     s->cursor = 6 + width;
     s->cursor_row = row;
     field(s, row, 4, 1, GOLD, s->b->chat.stage == PICK ? "@" : s->b->view == FIND ? "/" : "›");
-    field(s, row, 6, room + 1, *text ? TITLE : MUTED, *text ? text + start : hint);
+    if (!mw_selected(e) || !*text) {
+        field(s, row, 6, room + 1, *text ? TITLE : MUTED, *text ? text + start : hint);
+        return;
+    }
+    size_t end = start + fit(text + start, n - start, room + 1, &width, 0);
+    if (end < n) end = start + fit(text + start, n - start, room, &width, 0);
+    position(s, row, 6);
+    edit_span(s, e, start, end);
+    if (end < n) control(s, "…");
 }
 static void index_label(mw_browser *b, char *buf, size_t bytes) {
     size_t n = mw_catalog_size(b->catalog);
@@ -182,13 +295,26 @@ static void index_label(mw_browser *b, char *buf, size_t bytes) {
     else if (n >= 1000) snprintf(buf, bytes, "%zu,%03zu indexed", n / 1000, n % 1000);
     else snprintf(buf, bytes, "%zu indexed", n);
 }
+static int extra_rows(const screen *s) {
+    return s->input.rows > 1 ? s->input.rows - 1 : 0;
+}
 static void frame(screen *s, int top) {
     mw_browser *b = s->b;
     int w = b->cols;
-    for (int i = 0; i < 3; i++) {
+    mw_chat *c = &b->chat;
+    if (!b->action && (c->stage == LOCAL || c->stage == QUESTION ||
+        (c->stage == ANSWER && c->providers[c->selected].result == 1) ||
+        (c->stage == REVIEW && !c->full && mw_has_question(c->question.text)))) {
+        mw_edit *e = c->stage == LOCAL ? &b->query : &c->question;
+        /* Retain room for the reference, an answer and the footer. */
+        int limit = b->rows - top - (c->stage == ANSWER || c->stage == REVIEW ? 6 : 5);
+        mw_wrap_input(&s->input, e->text, e->cursor, w - 9, limit, e->start);
+    }
+    int bottom = 2 + extra_rows(s);
+    for (int i = 0; i <= bottom; i++) {
         position(s, top + i, 2);
-        style(s, i == 1 ? ACCENT : FOLD);
-        if (i == 1) {
+        style(s, i && i < bottom ? ACCENT : FOLD);
+        if (i && i < bottom) {
             control(s, "│");
             position(s, top + i, w - 1);
             control(s, "│");
@@ -257,7 +383,7 @@ static void home_screen(screen *s) {
     int w = b->cols;
     int top = s->box;
     prompt(s, top, 1);
-    int row = top + 4;
+    int row = top + 4 + extra_rows(s);
     if (b->paste_error) field(s, row, 4, w - 6, WARN, b->paste_error);
     else if (*b->message) field(s, row, 2, w, WARN, b->message);
     else if (b->starting && *b->query.text) return;
@@ -545,7 +671,7 @@ static void chat_footer(screen *s, int row) {
     const char *last = reply ? "↑ Edit" : "^P Agent";
     int width = reply ? 6 : 8;
     int show_last = w >= (command ? 49 : 46);
-    if (!command && c->copy_until > 0 && w < 64) {
+    if (!command && !mw_selected(&c->question) && c->copy_until > 0 && w < 64) {
         field(s, row, left, 14, ACCENT, "Copy requested");
         return;
     }
@@ -573,7 +699,7 @@ static void chat_footer(screen *s, int row) {
         field(s, row, left, 15, MUTED, c->include ? "Tab Manuals on" : "Tab Manuals off");
         target(s, UI_KEY, 9, row, left, c->include ? 14 : 15, 1);
     }
-    if (!command && c->copy_until > 0) {
+    if (!command && !mw_selected(&c->question) && c->copy_until > 0) {
         field(s, row, w - 16, 14, ACCENT, "Copy requested");
     } else if (show_last) {
         field(s, row, w - width - 2, width, MUTED, last);
@@ -583,7 +709,7 @@ static void chat_footer(screen *s, int row) {
 /* The first preview shows what will be shared, without repeating the
  * question or printing a local filesystem path. Ctrl-V reveals every byte
  * of the prompt in the scrollable view. */
-static void summary_view(screen *s, const char *destination, int top) {
+static void summary_view(screen *s, const char *destination, int top, int draft) {
     mw_chat *c = &s->b->chat;
     int w = s->b->cols, h = s->b->rows;
     int turns = 0;
@@ -593,14 +719,21 @@ static void summary_view(screen *s, const char *destination, int top) {
     else snprintf(history, sizeof(history), "New conversation");
     c->page_size = c->maximum = c->scroll = 0;
     field(s, top, 4, 8, MUTED, "Agent");
-    field(s, top, 14, w - 16, BRAND, destination);
+    /* Keep effort visible even if the model name needs an ellipsis. */
+    const char *effort = mw_effort_name(c->providers[c->selected].effort);
+    if (effort && strlen(destination) > (size_t)(w - 15)) {
+        int n = (int)strlen(effort);
+        field(s, top, 14, w - 17 - n, BRAND, destination);
+        field(s, top, w - 2 - n, n, BRAND, effort);
+    } else field(s, top, 14, w - 16, BRAND, destination);
     field(s, top + 1, 4, 8, MUTED, "Manual");
+    const char *manual = !c->include ? "Off" : draft ? "No match" : "On · match on send";
     field(s, top + 1, 14, w - 16, *c->reference ? ACCENT : PLAIN,
-          *c->reference ? c->reference : c->include ? "No match" : "Off");
+          *c->reference ? c->reference : manual);
     field(s, top + 2, 4, 8, MUTED, "History");
     field(s, top + 2, 14, w - 16, PLAIN, history);
     int end = top + 4 < h ? top + 4 : h;
-    shortcuts(s, end, 4, w - 6, w >= 48 ?
+    shortcuts(s, end, 4, w - 6, !draft ? "^V Instructions    Esc Back" : w >= 48 ?
               "Enter Send    ^V Full prompt    Esc Edit" : "Enter Send  ^V Full  Esc Edit");
 }
 static void chat(screen *s) {
@@ -617,7 +750,7 @@ static void chat(screen *s) {
     char destination[96];
     snprintf(destination, sizeof(destination), "%s%s%s%s%s", name, *a->model ? "  " : "", a->model,
              a->effort ? " · " : "", a->effort ? mw_effort_name(a->effort) : "");
-    int box = s->box, top = box + 4, end = b->rows;
+    int box = s->box, top = box + 4 + extra_rows(s), end = b->rows;
     if (c->stage == QUESTION || (c->stage == ANSWER && a->result == 1)) {
         char label[100];
         snprintf(label, sizeof(label), " %s ", destination);
@@ -655,12 +788,13 @@ static void chat(screen *s) {
     } else {
         const char *title, *body, *summary;
         char expanded[MW_AGENT_INPUT + MW_AGENT_PATH + 128];
+        int draft = c->stage == REVIEW && mw_has_question(c->question.text);
         if (c->stage == REVIEW) {
-            title = "Review before sending";
-            summary = c->question.text;
+            title = draft ? "Review before sending" : "Agent preview";
+            summary = draft ? c->question.text : "No question yet";
             snprintf(expanded, sizeof(expanded), "%s\n%s\n\n%s", a->path, destination, c->prompt);
             body = expanded;
-            hint = "Enter Send   ^V Summary   Esc Edit";
+            hint = draft ? "Enter Send   ^V Summary   Esc Edit" : "^V Summary    Esc Back";
         } else if (c->stage == WAITING || c->stage == LOOKUP) {
             char label[100];
             snprintf(label, sizeof(label), " %s ", destination);
@@ -692,12 +826,15 @@ static void chat(screen *s) {
         char label[100];
         snprintf(label, sizeof(label), " %s ", title);
         field(s, box, 4, w - 8, BRAND, label);
-        field(s, box + 1, 4, 1, GOLD, "›");
-        field(s, box + 1, 6, w - 9, TITLE, summary);
-        if (c->stage == ANSWER || c->stage == REVIEW)
-            target(s, UI_DRAFT, 1, box + 1, 6, w - 8, 1);
+        if (draft && !c->full) wrapped_input(s, &c->question, box + 1, 1);
+        else {
+            field(s, box + 1, 4, 1, GOLD, "›");
+            field(s, box + 1, 6, w - 9, TITLE, summary);
+            if (c->stage == ANSWER || c->stage == REVIEW)
+                target(s, UI_DRAFT, 1, box + 1, 6, w - 8, 1);
+        }
         if (c->stage == REVIEW && !c->full) {
-            summary_view(s, destination, top);
+            summary_view(s, destination, top, draft);
             return;
         }
         int lines = chat_body(s, body, top);
@@ -1129,6 +1266,7 @@ int mw_browser_draw(mw_browser *b) {
     }
     b->target_count = 0;
     b->editor = NULL;
+    b->editor_lines.rows = 0;
     if (resized || s.dy != b->offset || b->height != b->rows || b->view != BROWSE || b->help ||
         b->chat.stage || b->action || !b->split_col || !b->count) b->preview_only = 0;
     if (b->preview_only) {
@@ -1185,8 +1323,17 @@ int mw_browser_draw(mw_browser *b) {
     /* A slash query can open directly into results without visiting home.
      * Keep the notice on the separator in every view, away from user text. */
     if (b->limited && b->cols >= 40 && b->rows >= 10) {
-        int notice = compact ? s.box + 3 : b->view == BROWSE && !b->help ? 3 : 4;
+        int notice = compact ? s.box + 3 + extra_rows(&s) : b->view == BROWSE && !b->help ? 3 : 4;
         field(&s, notice, 3, b->cols - 4, WARN, " Reduced sandbox · manwise doctor ");
+    }
+    if (mw_selected(b->editor) && compact) {
+        int bottom = s.box + 2 + extra_rows(&s);
+        if (b->chat.copy_until > 0)
+            field(&s, bottom, 4, 16, ACCENT, " Copy requested ");
+        else {
+            field(&s, bottom, 4, 25, FOLD, "                         ");
+            shortcuts(&s, bottom, 5, 23, "^Y Copy    Esc Deselect");
+        }
     }
     if (b->align_bottom && !b->job) {
         /* The pass above measured the last viewport. Send only its final

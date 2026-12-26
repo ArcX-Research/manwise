@@ -351,6 +351,65 @@ class AgentTests(unittest.TestCase):
         self.assertNotIn("SCRIPTED ACTIVE codex", turn["prompt"])
         self.quit_browser()
 
+    def test_drag_replaces_text_in_scrolled_question_without_copying(self):
+        self.launch()
+        self.choose()
+        prefix = "abc " * 35
+        self.press(b"\x1b[200~" + prefix.encode() + b"foo end\x1b[201~", b"foo end")
+        # The cursor sits immediately after the visible suffix, even when scrolled.
+        tail = self.expect(b"\x1b[?2026l")
+        row, cursor = map(int, re.findall(rb"\x1b\[(\d+);(\d+)H", tail)[-1])
+        start = cursor - len("foo end")
+        stop = start + len("foo")
+        drag = (f"\x1b[<0;{start};{row}M\x1b[<32;{stop};{row}M"
+                f"\x1b[<0;{stop};{row}m").encode()
+        os.write(self.master, drag + b"bar")
+        self.assertNotIn(b"]52;", self.expect(b"bar end"))
+        self.send("codex", prefix + "bar end")
+        self.quit_browser()
+
+    def test_shift_left_copies_question_selection_and_typing_replaces_it(self):
+        self.launch()
+        self.choose()
+        self.press(b"Replace foo", b"Replace foo")
+        os.write(self.master, b"\x1b[1;2D" * 3 + b"\x19")
+        self.expect(b"\x1b]52;c;Zm9v\x07")  # Only "foo".
+        self.press(b"bar", b"Replace bar")
+        self.send("codex", "Replace bar")
+        self.quit_browser()
+
+    def test_rejected_paste_preserves_question_selection_for_next_paste(self):
+        self.launch()
+        self.choose()
+        self.press(b"Keep old text", b"Keep old text")
+        os.write(self.master, b"\x1b[D" * 5 + b"\x1b[1;2D" * 3)
+        self.press(b"\x1b[200~two\nlines\x1b[201~", b"Paste one line")
+        self.press(b"\x1b[200~new\x1b[201~", b"Keep new text")
+        self.send("codex", "Keep new text")
+        self.quit_browser()
+
+    def test_wrapped_row_arrows_and_deletion_preserve_the_question(self):
+        self.launch()
+        self.choose()
+        draft = b"a" * 65 + b"b" * 65 + b"tail"
+        self.press(b"\x1b[200~" + draft + b"\x1b[201~", b"tail")
+        self.press(b"\x1b[AX", b"bbbbXbbb")
+        self.press(b"\x1b[B\x1b[D\x1b[D\x1b[1;2F", b"Esc Deselect")
+        self.press(b"\x7f", b"bta")
+        expected = "a" * 65 + "bbbbX" + "b" * 61 + "ta"
+        self.assertIn(expected, self.send("codex", expected)["prompt"].splitlines())
+        self.quit_browser()
+
+    def test_shift_selection_treats_combining_marks_and_wide_text_as_units(self):
+        self.launch()
+        self.choose()
+        self.press("Start 界e\u0301".encode(), "界e\u0301".encode())
+        self.press(b"\x1b[1;2D\x1b[1;2D", b"Esc Deselect")
+        self.press(b"\x1b[3~", b"Start ")
+        self.press(b"again", b"Start again")
+        self.send("codex", "Start again")
+        self.quit_browser()
+
     def test_up_recalls_original_prompt_for_left_and_ctrl_a_edits(self):
         self.launch()
         self.choose()
@@ -485,6 +544,54 @@ class AgentTests(unittest.TestCase):
         self.send("codex", "Use the default")
         self.quit_browser()
 
+    def test_empty_preview_shows_destination_without_sending(self):
+        self.launch()
+        self.cache_models()
+        self.choose(b"astra\r")
+        for draft, back in ((b"", b"\x1b"), (b"   ", b"\r"), ("\u00a0\u3000".encode(), b"\x13")):
+            os.write(self.master, draft + b"\x16")
+            preview = self.expect(b"No question yet").rsplit(b"\x1b[?2026h", 1)[-1]
+            preview += self.expect(b"\x1b[?2026l")
+            self.assertIn(b"@codex", preview)
+            self.assertIn(b"night-astra-v2", preview)
+            self.assertIn(b"New conversation", preview)
+            self.assertNotIn(b"No match", preview)
+            self.assertIn(b"Esc Back", preview)
+            self.assertIn(b"^V Instructions", preview)
+            self.assertNotIn(b"Enter Send", preview)
+            if not draft:
+                self.press(b"\x16", os.fsencode(self.root / "codex"))
+                self.expect(b"Help with a terminal task")
+                self.assertNotIn(b"Enter Send", self.expect(b"\x1b[?2026l"))
+            self.press(back, b"^V Preview")
+            self.assertFalse(self.starts.exists())
+            self.press(b"\x15", b"Ask a question")
+        self.review("codex", "Ready now", "night-astra-v2")
+        self.send("codex", "Ready now", "night-astra-v2")
+        self.quit_browser()
+
+    def test_blank_preview_after_reply_and_model_switch(self):
+        self.launch_search_manuals()
+        self.send("codex", "find -name", keys=b"find -name\r")
+        self.press(b"\x16", b"No question yet")
+        summary = self.expect(b"Esc Back")
+        self.assertIn(b"1 prior exchange", summary)
+        self.assertNotIn(b"find(1)", summary)
+        self.press(b"\x1b", b"find(1)")
+        self.expect(b"SCRIPTED ACTIVE codex")
+        self.press(b"\x10claude\r", b"Ask a question")
+        self.press(b"\t", b"Ask a question")
+        self.press(click_label(self, b"^V Preview"), b"No question yet")
+        summary = self.expect(b"Esc Back")
+        self.assertIn(b"@claude", summary)
+        self.assertIn(b"Off", summary)
+        self.assertIn(b"New conversation", summary)
+        self.press(b"\x16", b"Help with a terminal task")
+        self.assertNotIn(b"Previous exchanges", self.expect(b"Esc Back"))
+        self.press(b"\r", b"Ask a question")
+        self.quit_browser()
+        self.assertEqual(self.starts.read_text().splitlines(), ["codex"])
+
     def test_home_ctrl_v_reviews_before_and_after_choosing_a_model(self):
         self.launch()
         self.cache_models()
@@ -609,6 +716,9 @@ class AgentTests(unittest.TestCase):
         self.launch("demo(1)")
         self.press(b"\r", b"DEMO(1)")
         self.choose(b"\x1b[B\r\r")
+        self.press(b"\x16", b"No question yet")
+        self.assertIn(b"demo(1)", self.expect(b"Esc Back"))
+        self.press(b"\x1b", b"Ask a question")
         self.review("claude", "Explain hidden entries")
         self.expect(b"Local reference")
         self.press(b"\x1b[6~", b"demo - a page for tests")
