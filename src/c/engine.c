@@ -1,5 +1,4 @@
 #include "manwise.h"
-#include <fcntl.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -79,18 +78,17 @@ static void fetch_free(mw_fetch *f) {
 /* Phase 0 searches the index and phase 1 asks the viewer which files a topic
  * names. Phase 3 loads the manual: a child of this program chooses among
  * those files, checks and reads them, and writes the manual's text to
- * f->text. Phase 2 formats that text. The formatter is given no file name:
- * a name can lead to another file by the time it is opened again, a page can
- * name further files to read, and the macOS viewer is a shell script that
- * treats file names as shell text. This process opens no manual file itself,
- * because a directory that stalls would stall every call. */
+ * f->text. Phase 2 formats that text. This process opens no manual file
+ * itself, because a directory that stalls would stall every call. The
+ * formatter is given no file name: a name can lead to another file by the
+ * time it is opened again, a page can name further files, and the macOS
+ * viewer is a shell script that treats file names as shell text. */
 static int start_process(mw_server *s, mw_fetch *f, int phase) {
     char *argv[12]; size_t n = 0;
     char escaped[513]; size_t at = 0;
     char base_section[2] = {f->want.section[0], '\0'};
     const char *directory = "/";
     mw_load load = {f->sources, f->subsection_fallback ? f->want.section : NULL, f->text ? fileno(f->text) : -1};
-    mw_child child = {phase == 2 ? MW_ROLE_FORMATTER : phase == 3 ? MW_ROLE_LOADER : MW_ROLE_RESOLVER, load.text, mw_source_work, &load};
     f->phase = phase;
     if (phase == 2) {
         /* The text is read from its start, and from standard input. */
@@ -121,11 +119,12 @@ static int start_process(mw_server *s, mw_fetch *f, int phase) {
         } else argv[n++] = f->want.topic;
     }
     argv[n] = NULL;
+    mw_child child = {phase == 2 ? MW_ROLE_FORMATTER : phase == 3 ? MW_ROLE_LOADER : MW_ROLE_RESOLVER, load.text, mw_source_work, &load};
     int started = mw_spawn(&f->process, argv, directory, f->deadline, &child);
-    /* The formatter holds the text now; a loader's report is larger than a viewer's list of files. */
+    /* The formatter holds the text now. A loader's report is larger than a viewer's list of files, and is no page. */
     if (phase == 2) { fclose(f->text); f->text = NULL; }
-    if (started && phase == 3) f->process.out.limit = MW_INPUT;
-    if (started && phase != 1 && phase != 3 && !(f->process.document = mw_document_create())) f->process.error = "storage_error";
+    if (phase == 3) { if (started) f->process.out.limit = MW_INPUT; return started; }
+    if (started && phase != 1 && !(f->process.document = mw_document_create())) f->process.error = "storage_error";
     return started;
 }
 static int same_want(const mw_want *a, const mw_want *b) {
@@ -197,12 +196,6 @@ static int valid_sources(const char *text, size_t size) {
     }
     return count > 0;
 }
-/* An unnamed file for one manual's text, on its way from the loader to the formatter. */
-static FILE *text_file(void) {
-    FILE *file = tmpfile();
-    if (file && fcntl(fileno(file), F_SETFD, FD_CLOEXEC)) { fclose(file); return NULL; }
-    return file;
-}
 static const char *failure_message(const char *code) {
     return !strcmp(code, "storage_error") ? "Temporary manual storage failed; no partial page was cached." :
         "Manual lookup exceeded its deadline or diagnostic/source metadata limit; no partial page was cached.";
@@ -218,12 +211,12 @@ static void fetch_advance(mw_server *s, mw_fetch *f) {
     /* A loader is this program: what it wrote there is this program's own complaint. */
     if (f->phase == 3 && p->err.size) fwrite(p->err.data, 1, p->err.size, stderr);
     if (p->error) { supply.code = p->error; supply.message = failure_message(p->error); }
-    else if (exitcode != 0 && f->phase == 3) {
-        supply.code = "backend_error"; supply.message = "The manual file for this topic could not be read: its loader stopped early.";
-    } else if (exitcode != 0) {
+    else if (exitcode != 0) {
         int missing = !*out && (strstr(err, "No manual entry") || strstr(err, "No entry for"));
         int no_matches = !*out && (strstr(err, "nothing appropriate") || strstr(err, "no matches"));
-        if (missing && f->phase == 1 && f->want.section[1] && !f->subsection_fallback) {
+        if (f->phase == 3) {
+            supply.code = "backend_error"; supply.message = "The manual file for this topic could not be read: its loader stopped early.";
+        } else if (missing && f->phase == 1 && f->want.section[1] && !f->subsection_fallback) {
             f->subsection_fallback = 1;
             mw_process_free(p);
             if (start_process(s, f, 1)) return;
@@ -240,7 +233,7 @@ static void fetch_advance(mw_server *s, mw_fetch *f) {
         if (!valid_sources(out, p->out.size)) {
             supply.code = "backend_error";
             supply.message = "man -w did not return installed manual file paths. Install or restore the system manual tools.";
-        } else if (!(f->text = text_file())) {
+        } else if (!(f->text = tmpfile())) { /* Unnamed, and closed in every child that starts a program. */
             supply.code = "storage_error"; supply.message = failure_message("storage_error");
         } else {
             f->sources = mw_copy(out);

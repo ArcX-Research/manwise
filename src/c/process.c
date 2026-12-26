@@ -10,27 +10,6 @@
 #include <unistd.h>
 
 static void close_fd(int *fd) { if (*fd >= 0) { close(*fd); *fd = -1; } }
-static int protect_descriptors(void) {
-    /* Enumerate actual descriptors in the single-threaded parent. CLOEXEC avoids
-     * an OPEN_MAX-sized close loop (often a million syscalls per launch). */
-    DIR *directory = opendir("/dev/fd");
-    if (!directory) directory = opendir("/proc/self/fd");
-    if (!directory) return 0;
-    int ok = 1;
-    struct dirent *entry;
-    for (;;) {
-        errno = 0;
-        entry = readdir(directory);
-        if (!entry) { if (errno) ok = 0; break; }
-        char *end = NULL;
-        long fd = strtol(entry->d_name, &end, 10);
-        if (!*entry->d_name || *end || fd < 3 || fd > 2147483647) continue;
-        int flags = fcntl((int)fd, F_GETFD);
-        if (flags < 0 || fcntl((int)fd, F_SETFD, flags | FD_CLOEXEC)) { ok = 0; break; }
-    }
-    closedir(directory);
-    return ok;
-}
 /* Closes every descriptor above the standard three but KEEP, in a child that
  * runs this program's own code and so cannot leave that to close-on-exec.
  * Returns 0 when the open descriptors cannot be listed. */
@@ -76,10 +55,29 @@ static int vacant_directory(void) {
     else if (fd >= 0) close(fd);
     return entered && removed && vacant;
 }
+static int protect_descriptors(void) {
+    /* Enumerate actual descriptors in the single-threaded parent. CLOEXEC avoids
+     * an OPEN_MAX-sized close loop (often a million syscalls per launch). */
+    DIR *directory = opendir("/dev/fd");
+    if (!directory) directory = opendir("/proc/self/fd");
+    if (!directory) return 0;
+    int ok = 1;
+    struct dirent *entry;
+    for (;;) {
+        errno = 0;
+        entry = readdir(directory);
+        if (!entry) { if (errno) ok = 0; break; }
+        char *end = NULL;
+        long fd = strtol(entry->d_name, &end, 10);
+        if (!*entry->d_name || *end || fd < 3 || fd > 2147483647) continue;
+        int flags = fcntl((int)fd, F_GETFD);
+        if (flags < 0 || fcntl((int)fd, F_SETFD, flags | FD_CLOEXEC)) { ok = 0; break; }
+    }
+    closedir(directory);
+    return ok;
+}
 /* Runs argv[0] in its own process group, in the given directory, with a fixed
- * environment and only the standard descriptors. A formatter reads the text
- * it was given as standard input, in a directory of its own that holds
- * nothing. A loader has no program: it runs child->work in this one. */
+ * environment and only the standard descriptors. */
 int mw_spawn(mw_process *p, char *const *argv, const char *directory, double deadline, const mw_child *child) {
     int out[2], err[2];
     memset(p, 0, sizeof(*p)); p->out_fd = -1; p->err_fd = -1;
@@ -97,6 +95,7 @@ int mw_spawn(mw_process *p, char *const *argv, const char *directory, double dea
         int nullfd = open("/dev/null", O_RDONLY);
         if (nullfd < 0 || dup2(nullfd, 0) < 0 || dup2(out[1], 1) < 0 || dup2(err[1], 2) < 0) _exit(126);
         if (nullfd > 2) close(nullfd);
+        /* A formatter reads the manual's text as standard input, and stands where no file is. */
         if (child->role == MW_ROLE_FORMATTER && (dup2(child->text, 0) < 0 || !vacant_directory())) _exit(126);
         struct rlimit core = {0, 0}, cpu = {5, 5};
         if (setrlimit(RLIMIT_CORE, &core) || setrlimit(RLIMIT_CPU, &cpu)) _exit(126);
@@ -112,8 +111,9 @@ int mw_spawn(mw_process *p, char *const *argv, const char *directory, double dea
             "MANOPT=--no-hyphenation --no-justification", NULL
         };
         if (child->role == MW_ROLE_LOADER) {
-            /* The server's other descriptors are its client, its cached pages
-             * and other lookups: a process that reads files it does not
+            /* A loader has no program of its own: it runs child->work in this
+             * one. The server's other descriptors are its client, its cached
+             * pages and other lookups: a process that reads files it does not
              * trust keeps none of them, and does not start without knowing so. */
             mw_forked();
             if (!mw_descriptors_close(child->text)) _exit(126);
