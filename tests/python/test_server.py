@@ -259,7 +259,7 @@ class ManualTests(unittest.TestCase):
             self.assertIn("       -o file, --output=file", lines)
             self.assertNotIn("\b", page["text"])
             other = s.tool("read_manual", topic="demo", section="5")["structuredContent"]
-            self.assertEqual((other["section"], other["other_sections"]), ("5", []))  # Only that section was looked up.
+            self.assertEqual((other["section"], other["other_sections"]), ("5", None))  # Only that section was looked up.
             self.assertIn("DEMO(5)", other["text"])
             self.assertEqual(s.tool("find_in_manual", topic="demo", query="--color")["structuredContent"]["matches"][0]["line"], 7)
 

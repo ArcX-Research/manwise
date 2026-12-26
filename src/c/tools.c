@@ -136,6 +136,8 @@ void mw_describe(cJSON *data, const mw_request *r, const mw_page *page, int cach
         if (!end) break;
         p = end + 1;
     }
+    /* A lookup limited to one section did not look in the others: null, not an empty list. */
+    if (*page->section) { cJSON_Delete(others); others = cJSON_CreateNull(); }
     mw_add(data, "other_sections", others);
     mw_str(data, "text_sha256", mw_document_digest(page->document));
     mw_num(data, "hidden_characters_removed", (double)mw_document_hidden(page->document));
