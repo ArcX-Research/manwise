@@ -100,7 +100,7 @@ static void step(mw_server *s, mw_call *c, const mw_supply *supply) {
         if (mw_document_lines(supply->results)) state->listed = 1;
         /* What the index check lists is not what was asked for. */
         if (lookup < words && (code = mw_search_document(state->search, supply->results, c->deadline))) {
-            mw_call_error(s, c, code, strcmp(code, "timeout") ? "Cannot read the temporary search results." : "The index output was not read within the lookup deadline.");
+            mw_call_error(s, c, code, strcmp(code, "timeout") ? "Cannot read the temporary search results." : "The index output was not read before the call's deadline.");
             return;
         }
     } else mw_search_installed(state->search, mw_search_word(state->search, lookup - words - 1), supply->sources);

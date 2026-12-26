@@ -277,13 +277,13 @@ static cJSON *answer(reply *r, const char *asked, const mw_word *word, const siz
 /* Every name asked for, in order. The room of one reply is shared between the
  * names, and a name's part between the places shown for it, so that one long
  * entry cannot crowd out the others. */
-static cJSON *looked_up(mw_server *s, reply *r, const lookup *asked, const char **error) {
+static cJSON *looked_up(reply *r, const lookup *asked, double deadline, const char **error) {
     const char *names[NAMES];
     mw_word *words = mw_alloc(asked->count * sizeof(*words));
     cJSON *data = NULL, *results = cJSON_CreateArray();
     size_t left = MW_EXCERPT, frames = 0, need[NAMES][MW_WORD_PARTS], rooms[NAMES][MW_WORD_PARTS], wanted[NAMES], given[NAMES];
     for (size_t i = 0; i < asked->count; i++) names[i] = asked->names[i];
-    if (!mw_structure_interpret(r->st, r->d, names, asked->count, words, mw_now() + s->timeout_ms, error)) goto done;
+    if (!mw_structure_interpret(r->st, r->d, names, asked->count, words, deadline, error)) goto done;
     for (size_t i = 0; i < asked->count; i++) {
         frames += frame(&words[i], names[i]);
         measure(r, &words[i], need[i]);
@@ -343,9 +343,9 @@ static void step(mw_server *s, mw_call *c, const mw_supply *supply) {
     mw_structure_info info;
     reply r = {.d = supply->page->document, .lines = c->request.count};
     if (!(r.st = mw_call_structure(s, c, supply->page))) return;
-    cJSON *data = c->state ? looked_up(s, &r, c->state, &error) : listed(&r, &c->request, &error);
+    cJSON *data = c->state ? looked_up(&r, c->state, c->deadline, &error) : listed(&r, &c->request, &error);
     if (!data) {
-        mw_call_error(s, c, error, !strcmp(error, "timeout") ? "The manual could not be searched within the lookup deadline." : "Cannot read the temporary manual.");
+        mw_call_error(s, c, error, !strcmp(error, "timeout") ? "The manual could not be searched before the call's deadline." : "Cannot read the temporary manual.");
         return;
     }
     mw_structure_describe(r.st, &info);

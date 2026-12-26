@@ -9,10 +9,10 @@
  * page. When it cannot be built in time the call ends here. */
 const mw_structure *mw_call_structure(mw_server *s, mw_call *c, mw_page *page) {
     const char *error = "storage_error";
-    if (!page->structure) page->structure = mw_structure_build(page->document, mw_now() + s->timeout_ms, &error);
+    if (!page->structure) page->structure = mw_structure_build(page->document, c->deadline, &error);
     if (!page->structure)
         mw_call_error(s, c, error, !strcmp(error, "timeout") ?
-            "The manual could not be indexed within the lookup deadline. Use read_manual or find_in_manual." :
+            "The manual could not be indexed before the call's deadline. Use read_manual or find_in_manual." :
             "Cannot read the temporary manual.");
     return page->structure;
 }
