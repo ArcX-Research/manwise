@@ -14,16 +14,25 @@ static int select_tool(mw_browser *b, mw_match *out) {
     char text[MW_UI_INPUT + 1];
     memcpy(text, c->question.text, strlen(c->question.text) + 1);
     char *state = NULL;
-    const char *terms[12];
+    const char *terms[24];
     int n = 0, search = 0, files = 0, contents = 0, names = 0;
+    int writing = 0, program = 0, editing = 0;
     const char *delimiters = " \t?!,;:\"'`().";
-    for (char *word = strtok_r(text, delimiters, &state); word && n < 12;
+    for (char *word = strtok_r(text, delimiters, &state); word && n < (program ? 24 : 12);
          word = strtok_r(NULL, delimiters, &state)) {
         if (*word == '-') {
             if (word[1] && !*c->term && strlen(word) < sizeof(c->term))
                 memcpy(c->term, word, strlen(word) + 1);
             continue;
         }
+        if (!strcasecmp(word, "write") &&
+            (!n || !strcasecmp(terms[n - 1], "please") || !strcasecmp(terms[n - 1], "you")))
+            writing = n + 1;
+        if (writing && n - writing <= 3 &&
+            (!strcasecmp(word, "program") || !strcasecmp(word, "script") ||
+             !strcasecmp(word, "function"))) program = 1;
+        if (!strcasecmp(word, "manipulate") || !strcasecmp(word, "edit") ||
+            !strcasecmp(word, "modify") || !strcasecmp(word, "replace")) editing = 1;
         if (!strcasecmp(word, "find") || !strcasecmp(word, "search") ||
             !strcasecmp(word, "locate")) search = 1;
         if (!strcasecmp(word, "file") || !strcasecmp(word, "files")) {
@@ -38,12 +47,25 @@ static int select_tool(mw_browser *b, mw_match *out) {
         if (!strcasecmp(word, "filename") || !strcasecmp(word, "filenames")) names = 1;
         terms[n++] = word;
     }
+    /* In "write a script", write is a request, not the messaging utility.
+     * Prefer an explicitly requested command over an inferred editor. */
+    if (program) {
+        for (int i = 1; i < n; i++) {
+            if (strcasecmp(terms[i - 1], "use") && strcasecmp(terms[i - 1], "using") &&
+                strcasecmp(terms[i - 1], "with")) continue;
+            if ((!strcasecmp(terms[i], "just") || !strcasecmp(terms[i], "only")) && i + 1 < n) i++;
+            if (!strcasecmp(terms[i], "commands") || !strcasecmp(terms[i], "command")) continue;
+            if (exact(b, terms[i], out)) return 1;
+        }
+        if (editing && files && contents && !names) return exact(b, "sed", out);
+    }
     if ((search && (files || contents || names)) || (*c->previous[0] && n <= 3 && (names || contents))) {
         if (exact(b, contents ? "grep" : "find", out)) {
             if (!contents && !*c->term) memcpy(c->term, "-name", 6);
             return 1;
         }
     }
+    if (program) return 0;
     if (n == 1 && !*c->term && (!strcasecmp(terms[0], "hi") ||
         !strcasecmp(terms[0], "hey") || !strcasecmp(terms[0], "hello"))) return 0;
     /* A named tool followed by a flag, or a question such as "explain

@@ -351,7 +351,7 @@ class AgentTests(unittest.TestCase):
         self.assertNotIn("SCRIPTED ACTIVE codex", turn["prompt"])
         self.quit_browser()
 
-    def test_drag_replaces_text_in_scrolled_question_without_copying(self):
+    def test_drag_copies_then_replaces_text_in_scrolled_question(self):
         self.launch()
         self.choose()
         prefix = "abc " * 35
@@ -363,8 +363,8 @@ class AgentTests(unittest.TestCase):
         stop = start + len("foo")
         drag = (f"\x1b[<0;{start};{row}M\x1b[<32;{stop};{row}M"
                 f"\x1b[<0;{stop};{row}m").encode()
-        os.write(self.master, drag + b"bar")
-        self.assertNotIn(b"]52;", self.expect(b"bar end"))
+        self.press(drag, b"\x1b]52;c;Zm9v\x07")  # Only "foo".
+        self.press(b"bar", b"bar end")
         self.send("codex", prefix + "bar end")
         self.quit_browser()
 
@@ -372,7 +372,7 @@ class AgentTests(unittest.TestCase):
         self.launch()
         self.choose()
         self.press(b"Replace foo", b"Replace foo")
-        os.write(self.master, b"\x1b[1;2D" * 3 + b"\x19")
+        os.write(self.master, b"\x1b[1;2D" * 3)
         self.expect(b"\x1b]52;c;Zm9v\x07")  # Only "foo".
         self.press(b"bar", b"Replace bar")
         self.send("codex", "Replace bar")
@@ -682,6 +682,17 @@ class AgentTests(unittest.TestCase):
         expanded = self.picker(b"\r")
         self.assertIn(b"Second", expanded)
         self.assertNotIn(b"Nova", expanded)
+        self.assertFalse(self.starts.exists())
+        self.quit_browser()
+
+    def test_filtered_picker_focuses_first_available_default(self):
+        # Discovery also checks these directories outside the fixture PATH.
+        if shutil.which("codex", path="/opt/homebrew/bin:/usr/local/bin:/usr/bin"):
+            self.skipTest("System Codex would mask the missing fixture")
+        self.launch()
+        (self.root / "codex").unlink()
+        self.choose(b"default\r")
+        self.review("claude", "Check the destination")
         self.assertFalse(self.starts.exists())
         self.quit_browser()
 

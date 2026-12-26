@@ -71,9 +71,10 @@ shortcuts and **Ctrl-Q** quits.
 Sign in to Codex or Claude Code with its CLI. Type **@** in Manwise.
 Click a provider or press **Enter** to expand it. Choose a model or
 **CLI default**. You can also type a name to filter across providers.
-When a model offers effort levels, **Tab** or a click on **Effort** cycles
-through them. Manwise remembers the choice for this session. The local
-catalog can include models your account cannot use.
+A checkmark identifies the current choice as you browse. Press **Tab**
+on a model to cycle through its effort levels, or click **···** or the
+level on the right. Manwise remembers the choice for this session.
+The local catalog can include models your account cannot use.
 
 Type `hi` and press **Enter**. The input clears and **Working** shows
 elapsed time. **Esc** cancels and restores your draft. If you started
@@ -87,9 +88,12 @@ Press **↑** in an empty box or click **You** to edit the last question.
 
 Long drafts wrap as you type. The box grows to six lines when space
 allows. Use **↑** and **↓** to move between lines. The line breaks are
-only for display. Drag across text or hold **Shift** and press **←** or
-**→** to select it. Type or paste to replace the selection, press
-**Ctrl-Y** to copy it, or **Esc** to clear the highlight.
+only for display. **Double-click** a word in an input or reply to select
+and copy it. For example, double-click `--max-time` to copy the whole
+flag. Drag to copy a longer selection on release. In an input,
+**Shift-←** or **Shift-→** also copies the selected text as you adjust it.
+Type or paste to replace the selection, press **Ctrl-Y** to copy it again,
+or **Esc** to clear the highlight.
 
 - **Ctrl-V** works as soon as you choose a model. Before you type, it
   shows the AI agent, manual setting and conversation length. Press it
@@ -106,10 +110,13 @@ only for display. Drag across text or hold **Shift** and press **←** or
   **Ctrl-P** in the question box switches models. Changing models or
   starting fresh with **Ctrl-N** clears the conversation.
   **/** in an empty box opens local manual search.
-- Click a command or press **Ctrl-Y** to copy it. Drag across part of
-  a reply to copy just the highlighted text on release. Wrapping and
-  colors stay out of the clipboard. Copying requires a terminal that
-  allows OSC 52. The highlight confirms the request.
+- Click a command or shell function, or press **Ctrl-Y**, to copy the
+  displayed code while keeping your follow-up draft. Try asking for a
+  shell function that lists files by size. Manwise highlights the code
+  and keeps its line breaks. Tabs become spaces. If a reply includes
+  extra text, drag over just the part you want. Shell scripts are
+  copy-only. Your terminal must allow OSC 52. The highlight confirms
+  the copy request.
 - **Ctrl-T** checks command options against local manuals. **Esc** from
   the results brings back the reply and any unfinished follow-up.
   **Ctrl-R** reviews a supported local action. Only **Enter** on that
@@ -124,9 +131,11 @@ The manual sandbox and tool audit log cover manual lookups only.
 
 Type **/copy files** or press **F2** to try a task. Use **↑** and **↓**
 to select a result and **Enter** to read it. In a wide terminal, a slash
-search shows a live preview. With mouse reporting enabled, scroll over
-the results to change selection or over the preview to read. Drag either
-scroll indicator to jump. Click a result to select it, click the selected
+search shows a live preview. The right side of each title shows its
+manual section so you can tell `printf(1)` from `printf(3)`. With mouse
+reporting enabled, scroll over the results to change selection or over
+the preview to read. Drag either scroll indicator to jump. Click a
+result to select it, click the selected
 result to open it, or click a passage to open the reader at that line.
 **Page Up** and **Page Down** scroll the preview from the keyboard
 (**Fn-↑** and **Fn-↓** on compact Mac keyboards). **Esc** goes back.

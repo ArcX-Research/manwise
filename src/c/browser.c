@@ -8,6 +8,7 @@
 #include <strings.h>
 #include <sys/wait.h>
 #include <wchar.h>
+#include <wctype.h>
 
 const char *const mw_examples[3] = {"/copy files", "printf(3)", "curl --max-tiem 10"};
 
@@ -493,6 +494,30 @@ static size_t next_char(const char *text, size_t at) {
     }
     return at;
 }
+/* Use the base character for classification, but walk whole display
+ * characters. Keep command names and flags such as --max-time intact. */
+static int word_class(const char *p) {
+    size_t n = 1;
+    while (((unsigned char)p[n] & 192U) == 128U) n++;
+    uint32_t cp = mw_codepoint(p, n);
+    if (cp == '_' || cp == '-' || iswalnum((wint_t)cp)) return 1;
+    if (cp != '\n' && (iswspace((wint_t)cp) || mw_char_class(cp) == MW_CHAR_SPACE)) return 2;
+    return 0;
+}
+void mw_word_range(const char *text, size_t at, size_t *from, size_t *end) {
+    *from = *end = at;
+    if (at >= strlen(text) || text[at] == '\n') return;
+    *end = next_char(text, at);
+    int kind = word_class(text + at);
+    if (!kind) return;
+    while (*from) {
+        size_t before = previous_char(text, *from);
+        if (word_class(text + before) != kind) break;
+        *from = before;
+    }
+    while (text[*end] && word_class(text + *end) == kind)
+        *end = next_char(text, *end);
+}
 /* Reject a pasted line as a whole if the displayed text would differ
  * from the query received by the manual tools. */
 int mw_ui_plain(const char *text, size_t n) {
@@ -511,6 +536,12 @@ static void edit_range(const mw_edit *e, size_t *from, size_t *end) {
     if (!mw_selected(e)) return;
     if (e->anchor < e->cursor) *from = e->anchor;
     else *end = e->anchor;
+}
+static void copy_selection(mw_browser *b, const mw_edit *e) {
+    if (!mw_selected(e)) return;
+    size_t from, end;
+    edit_range(e, &from, &end);
+    mw_copy_text(&b->chat, e->text + from, end - from);
 }
 static int insert(mw_edit *e, const char *bytes, size_t count, size_t limit) {
     size_t from, end, n = strlen(e->text);
@@ -545,6 +576,7 @@ int mw_edit_key(mw_browser *b, mw_edit *e, int key, size_t limit) {
         if (key == MW_KEY_SHIFT_HOME) e->cursor = 0;
         if (key == MW_KEY_SHIFT_END) e->cursor = n;
         e->selecting = e->cursor != e->anchor;
+        if (e->cursor != at) copy_selection(b, e);
         return 0;
     }
     switch (key) {
@@ -1091,6 +1123,7 @@ static int pointer(mw_browser *b, int key, int x, int y) {
         }
         /* Clicking Copy must keep the same selection as pressing Ctrl-Y. */
         if (!hit || t.kind != UI_KEY || t.value != 25) clear_selection(&b->chat);
+        if (!hit || (t.kind != UI_EDIT && t.kind != UI_REPLY)) b->click = (mw_click){0};
         if (!hit) return 0;
         if (t.kind == UI_EDIT || t.kind >= UI_REPLY) b->drag = t;
     } else if (!t.height) return 0;
@@ -1137,16 +1170,17 @@ static int pointer(mw_browser *b, int key, int x, int y) {
             mw_position_cursor(&b->chat.question, t.value ? (size_t)t.value - 1 : 0, offset);
             break;
         case UI_EDIT:
-            if (b->editor && b->editor == active_edit(b)) mw_edit_pointer(b, key, x, y);
+            if (b->editor && b->editor == active_edit(b)) {
+                mw_edit_pointer(b, key, x, y);
+                if (key == MW_KEY_RELEASE) copy_selection(b, b->editor);
+            }
             if (key == MW_KEY_RELEASE) b->drag = (mw_target){0};
             break;
         case UI_MODEL:
+        case UI_EFFORT:
             if (t.value >= b->chat.choices) break;
             b->chat.choice = t.value;
-            mw_ask_key(b, MW_KEY_CLICK);
-            break;
-        case UI_MODEL_BAR:
-            b->chat.choice = t.height > 1 ? pos * (b->chat.choices - 1) / (t.height - 1) : 0;
+            mw_ask_key(b, t.kind == UI_EFFORT ? 9 : MW_KEY_CLICK);
             break;
         case UI_COMMAND:
             if (mw_action_match(b, (mw_action)t.value)) action(b, (mw_action)t.value);
@@ -1172,11 +1206,17 @@ static int pointer(mw_browser *b, int key, int x, int y) {
         case UI_MENU_BAR:
             if (!b->job) b->choice = pos ? at + t.height - 1 : 0;
             break;
-        case UI_RESULTS_BAR:
-            if (t.height < 2) break;
-            at = (int)((long long)pos * (b->count - 1) / (t.height - 1));
-            if (at >= 0 && at < b->count && at != b->selected) select_hit(b, at);
+        case UI_MODEL_BAR:
+        case UI_RESULTS_BAR: {
+            /* The indicator tracks selection. Keep the current row when
+             * clicking the thumb, even when many rows share its cell. */
+            int current = t.kind == UI_MODEL_BAR ? b->chat.choice : b->selected;
+            if (t.height < 2 || !t.value || pos == current * (t.height - 1) / t.value) break;
+            at = (pos * t.value + t.height - 2) / (t.height - 1);
+            if (t.kind == UI_MODEL_BAR) b->chat.choice = at;
+            else if (at < b->count) select_hit(b, at);
             break;
+        }
         case UI_PAGE_BAR:
             if (b->view != FIND && b->page && (!b->job || b->job == READ)) {
                 if (b->job == READ) cancel(b);
@@ -1191,6 +1231,7 @@ static int pointer(mw_browser *b, int key, int x, int y) {
 }
 static void handle(mw_browser *b, mw_input event) {
     int key = event.key;
+    if (key != MW_KEY_CLICK && key != MW_KEY_RELEASE) b->click = (mw_click){0};
     int selecting = (b->drag.kind == UI_REPLY || b->drag.kind == UI_EDIT) &&
                     (key == MW_KEY_DRAG || key == MW_KEY_RELEASE);
     if (key != MW_KEY_DRAG && !selecting) b->drag = (mw_target){0};
@@ -1240,12 +1281,7 @@ static void handle(mw_browser *b, mw_input event) {
     mw_edit *e = active_edit(b);
     if (mw_selected(e)) {
         if (key == 27) { e->selecting = 0; return; }
-        if (key == 25) {
-            size_t from, end;
-            edit_range(e, &from, &end);
-            mw_copy_text(&b->chat, e->text + from, end - from);
-            return;
-        }
+        if (key == 25) { copy_selection(b, e); return; }
     }
     int wheel = key == MW_KEY_WHEEL_UP || key == MW_KEY_WHEEL_DOWN;
     if (e && *e->text && (e == &b->chat.question || (e == &b->query && mw_compact(b)))) {
@@ -1363,7 +1399,7 @@ static int startup_edit(void *state, double *suspended_ms) {
         if (key == MW_KEY_CLICK && !b->pending_count) {
             for (size_t j = 0; j < b->target_count; j++) {
                 const mw_target *t = &b->targets[j];
-                if (t->kind == UI_EDIT && event.row == t->row &&
+                if (t->kind == UI_EDIT && event.row >= t->row && event.row < t->row + t->height &&
                     event.col >= t->col && event.col < t->col + t->width) edit = 1;
             }
         }
@@ -1371,6 +1407,8 @@ static int startup_edit(void *state, double *suspended_ms) {
             handle(b, event);
         else b->pending[b->pending_count++] = event;
         if (key == MW_KEY_RESIZE) { b->dirty = 1; break; }
+        /* Refresh cell targets before decoding a drag or the second click. */
+        if (b->dirty && key >= MW_KEY_CLICK && key <= MW_KEY_RELEASE) break;
     }
     *suspended_ms = mw_tty_suspended_ms();
     if (!b->dirty || b->paste) return 1;

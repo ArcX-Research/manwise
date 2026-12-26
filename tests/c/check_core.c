@@ -308,6 +308,10 @@ static void boundaries(void) {
     char *large = mw_alloc(former_limit + 1); memset(large, 'x', former_limit);
     char *clean = mw_clean(large, former_limit); assert(clean); assert(mw_utf8(clean, strlen(clean)));
     check_pages(clean); free(clean);
+    /* The terminal wraps code visually. Only manuals need a stored break. */
+    clean = mw_clean(large, 2049); assert(clean && clean[2048] == '\n'); free(clean);
+    clean = mw_clean_reply(large, 2049); assert(clean && strlen(clean) == 2049);
+    assert(!memcmp(clean, large, 2049)); free(clean);
     /* Expanded tabs and replacement characters must also permit pagination. */
     memset(large, '\t', 32768); clean = mw_clean(large, 32768); assert(clean);
     check_pages(clean); free(clean);

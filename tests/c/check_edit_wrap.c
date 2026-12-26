@@ -1,4 +1,4 @@
-/* cases: words unicode viewport bounds layout */
+/* cases: words unicode viewport bounds layout selection */
 #include "edit_wrap.h"
 #include "browser.h"
 #include <assert.h>
@@ -90,6 +90,36 @@ static void bounds(void) {
     assert(w.rows == 1 && w.start[0] == 99 && w.above && w.below);
 }
 
+static void selection(void) {
+    static const struct { const char *text, *hit, *expected; } cases[] = {
+        {"Prove. Next", "v", "Prove"},
+        {"Prove. Next", ".", "."},
+        {"two   spaces", " spaces", "   "},
+        {"one\ntwo", "two", "two"},
+        {"one\ntwo", "\n", ""},
+        {"café!", "é", "café"},
+        {"界e\u0301?", "e", "界e\u0301"},
+        {"--max-time 30", "x", "--max-time"},
+        {"./file_name.txt", "_", "file_name"},
+        {"", "", ""}
+    };
+    for (size_t i = 0; i < sizeof(cases) / sizeof(*cases); i++) {
+        const char *text = cases[i].text, *hit = strstr(text, cases[i].hit);
+        assert(hit);
+        size_t start, end;
+        mw_word_range(text, (size_t)(hit - text), &start, &end);
+        assert(start <= end && end <= strlen(text));
+        assert(end - start == strlen(cases[i].expected));
+        assert(!memcmp(text + start, cases[i].expected, end - start));
+    }
+    char text[MW_UI_INPUT + 1];
+    memset(text, 'x', MW_UI_INPUT);
+    text[MW_UI_INPUT] = 0;
+    size_t start, end;
+    mw_word_range(text, MW_UI_INPUT - 1, &start, &end);
+    assert(!start && end == MW_UI_INPUT);
+}
+
 int main(int argc, char **argv) {
     const char *mode = argc > 1 ? argv[1] : "all";
     if (!setlocale(LC_CTYPE, "C.UTF-8")) assert(setlocale(LC_CTYPE, "en_US.UTF-8"));
@@ -98,6 +128,7 @@ int main(int argc, char **argv) {
     if (!strcmp(mode, "layout") || !strcmp(mode, "all")) layout();
     if (!strcmp(mode, "viewport") || !strcmp(mode, "all")) viewport();
     if (!strcmp(mode, "bounds") || !strcmp(mode, "all")) bounds();
+    if (!strcmp(mode, "selection") || !strcmp(mode, "all")) selection();
     puts("editor wrapping passed");
     return 0;
 }

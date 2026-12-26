@@ -98,8 +98,8 @@ int mw_char_class(uint32_t c) {
     return MW_CHAR_KEEP;
 }
 
-static int clean_append(mw_buffer *b, size_t *column, const char *text, size_t size) {
-    if (size > 2048 - *column) {
+static int clean_append(mw_buffer *b, size_t *column, size_t width, const char *text, size_t size) {
+    if (size > width - *column) {
         if (!mw_append(b, "\n", 1)) return 0;
         *column = 0;
     }
@@ -107,7 +107,7 @@ static int clean_append(mw_buffer *b, size_t *column, const char *text, size_t s
     *column += size;
     return 1;
 }
-char *mw_clean(const char *data, size_t size) {
+static char *clean(const char *data, size_t size, size_t width) {
     /* In-memory utility for bounded callers; the server streams into documents. */
     if (size > (SIZE_MAX - 1) / 9) return NULL;
     mw_buffer b = {.limit = size * 9 + 1};
@@ -144,7 +144,7 @@ char *mw_clean(const char *data, size_t size) {
         if (c == 127) continue;
         if (c == '\t') {
             size_t spaces = 8 - column % 8;
-            if (!clean_append(&b, &column, "        ", spaces)) goto limit;
+            if (!clean_append(&b, &column, width, "        ", spaces)) goto limit;
             continue;
         }
         size_t bytes = 1;
@@ -152,20 +152,29 @@ char *mw_clean(const char *data, size_t size) {
         else if (c >= 0xe0 && c <= 0xef) bytes = 3;
         else if (c >= 0xf0 && c <= 0xf4) bytes = 4;
         if (bytes > size - (i - 1) || !mw_utf8(data + i - 1, bytes)) {
-            if (!clean_append(&b, &column, "?", 1)) goto limit;
+            if (!clean_append(&b, &column, width, "?", 1)) goto limit;
             continue;
         }
         int class = bytes > 1 ? mw_char_class(mw_codepoint(data + i - 1, bytes)) : MW_CHAR_KEEP;
         if (class == MW_CHAR_HIDDEN) { i += bytes - 1; continue; }
-        if (class == MW_CHAR_SPACE ? !clean_append(&b, &column, " ", 1)
-            : class == MW_CHAR_PRIVATE ? !clean_append(&b, &column, "\xef\xbf\xbd", 3)
-            : !clean_append(&b, &column, data + i - 1, bytes)) goto limit;
+        if (class == MW_CHAR_SPACE ? !clean_append(&b, &column, width, " ", 1)
+            : class == MW_CHAR_PRIVATE ? !clean_append(&b, &column, width, "\xef\xbf\xbd", 3)
+            : !clean_append(&b, &column, width, data + i - 1, bytes)) goto limit;
         i += bytes - 1;
     }
     if (!b.data) return mw_copy("");
     return b.data;
 limit:
     free(b.data); return NULL;
+}
+
+char *mw_clean(const char *data, size_t size) {
+    return clean(data, size, 2048);
+}
+char *mw_clean_reply(const char *data, size_t size) {
+    /* A manual's line break can change the meaning of copied code.
+     * Replies are bounded by the caller and wrapped only for display. */
+    return clean(data, size, SIZE_MAX);
 }
 
 static size_t line_count(const char *s) {

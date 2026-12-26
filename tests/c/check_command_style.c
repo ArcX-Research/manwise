@@ -1,4 +1,4 @@
-/* cases: words quoted escaped operators redirect bounds */
+/* cases: words quoted escaped operators redirect functions parameters bounds */
 #include "command_style.h"
 #include <assert.h>
 #include <stdio.h>
@@ -59,6 +59,25 @@ static void redirect(void) {
     expect("ls >'a|b' -l", "pp.|qqqqq.--");
 }
 
+static void functions(void) {
+    expect("fileedit() { local -a opts=(-E);", "pppppppp||.|.ppppp.--......|--||");
+    expect("if [[ $1 == --apply ]]; then opts+=(-i.bak); shift; fi;",
+           "||.||.--.||.-------.|||.||||.......|------||.ppppp|.|||");
+    expect("(( $# >= 2 )) || { echo x >&2; return 2; }",
+           "||.--.||...||.||.|.pppp...||.|.pppppp..|.|");
+    expect("f() {\n  if test -f x; then cat x; fi\n}",
+           "p||.||..||.pppp.--..|.||||.ppp..|.||||");
+    expect("echo if {a,b} then", "pppp..............");
+    expect("ifconfig -a", "pppppppp.--");
+}
+
+static void parameters(void) {
+    expect("sed \"${opts[@]}\" -e \"$1\" -- \"${@:2}\";",
+           "ppp.q----------q.--.q--q.--.q------q|");
+    expect("echo '$x' \\$x $name \"$#\"", "pppp.qqqq.....-----.q--q");
+    expect("echo ${bad; ls", "pppp......|.pp");
+}
+
 static void bounds(void) {
     expect("", "");
     expect(" \t ", "...");
@@ -75,6 +94,8 @@ int main(int argc, char **argv) {
     if (!strcmp(mode, "escaped") || !strcmp(mode, "all")) escaped();
     if (!strcmp(mode, "operators") || !strcmp(mode, "all")) operators();
     if (!strcmp(mode, "redirect") || !strcmp(mode, "all")) redirect();
+    if (!strcmp(mode, "functions") || !strcmp(mode, "all")) functions();
+    if (!strcmp(mode, "parameters") || !strcmp(mode, "all")) parameters();
     if (!strcmp(mode, "bounds") || !strcmp(mode, "all")) bounds();
     puts("command styling passed");
     return 0;

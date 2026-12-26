@@ -227,6 +227,7 @@ void mw_sha256_final(mw_sha256 *hash, char hex[65]);
 
 /* text.c */
 char *mw_clean(const char *data, size_t size);
+char *mw_clean_reply(const char *data, size_t size);
 uint32_t mw_codepoint(const char *data, size_t size);
 int mw_hidden(uint32_t codepoint);
 /* What the manual text filter does with a character. */

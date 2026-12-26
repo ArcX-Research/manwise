@@ -60,7 +60,8 @@ Esc cancels. Local actions are unavailable to MCP clients.
 .PP
 Type @ and click a provider or press Enter to expand it.
 Type a name to filter models across providers.
-On models that offer effort levels, Tab or a click on Effort changes the level.
+The current choice has a checkmark.
+On supported models, press Tab or click the dots or Effort to change levels.
 Choose a model with Enter or a click. The choice lasts for this session.
 Models come from local Codex and Claude Code catalogs and may be stale.
 The CLI default works without a catalog.
@@ -78,15 +79,17 @@ Esc cancels a pending request and restores the draft.
 Type a follow-up or press Up to edit the previous question.
 Long drafts wrap onto up to six visible lines.
 Click to place the cursor or use Up and Down to move between lines.
-Drag or press Shift-Left or Shift-Right to select text.
-Type to replace it, Ctrl-Y to copy it or Esc to deselect it.
+Double-click to select and copy a word in an input or reply.
+Dragging copies on release. Shift-Left and Shift-Right also copy
+the selected input. Type to replace it, Ctrl-Y to copy it again
+or Esc to deselect it.
 Tab toggles manual excerpts. Follow-ups include excerpts from up to
 three prior exchanges. Ctrl-P in the question box changes the AI agent.
 Changing models or pressing Ctrl-N clears the conversation.
 Ctrl-T checks a suggested command. Esc from the results returns to
 the reply and restores your draft.
-Click a command or press Ctrl-Y to copy it. Drag across a reply to
-copy selected text on release. This requires OSC 52 clipboard support.
+Click a command or shell function or press Ctrl-Y to copy it.
+Shell scripts are copy-only. Copying requires OSC 52 clipboard support.
 .PP
 Type / to search manuals by name, description or section such as /printf(3).
 The index loads in the background. Ctrl-O requests an exact manual name.

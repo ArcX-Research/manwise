@@ -1,4 +1,5 @@
-/* cases: index ranking fuzzy limits tasks commands */
+/* cases: index ranking fuzzy limits tasks commands grounding */
+#include "browser.h"
 #include "catalog.h"
 #include "search.h"
 #include <assert.h>
@@ -210,6 +211,40 @@ static void limits(void) {
     mw_document_free(doc); mw_catalog_free(c);
     puts("empty, unfinished, expired and oversized input checks passed");
 }
+static void grounding(void) {
+    static mw_browser b;
+    b.job = READ; /* Inspect the index reference without starting a viewer. */
+    b.chat.include = 1;
+    b.catalog = build("write(1) - send a message to another user\n"
+                      "sed(1) - stream editor\n"
+                      "awk(1) - pattern scanning and processing language\n"
+                      "grep(1) - search for patterns\n"
+                      "just(1) - command runner\n"
+                      "script(1) - make a typescript\n");
+    const char *const cases[][2] = {
+        {"write a program to manipulate the contents of text files using just commands", "sed"},
+        {"Please write a shell script to edit file contents", "sed"},
+        {"write a shell function to edit file contents", "sed"},
+        {"write a script to replace text in a file using awk", "awk"},
+        {"write a program that is powerful enough to manipulate content in files with awk", "awk"},
+        {"write a script to search for text in files", "grep"},
+        {"write a program to modify filenames", ""},
+        {"write a script to count files", ""},
+        {"explain write", "write"},
+        {"write", "write"}
+    };
+    for (size_t i = 0; i < sizeof(cases)/sizeof(*cases); i++) {
+        snprintf(b.chat.question.text, sizeof(b.chat.question.text), "%s", cases[i][0]);
+        assert(!mw_ground(&b));
+        assert(!strcmp(b.chat.topic, cases[i][1]));
+    }
+    mw_catalog_free(b.catalog);
+    b.catalog = build("write(1) - send a message to another user\n");
+    snprintf(b.chat.question.text, sizeof(b.chat.question.text), "%s", cases[0][0]);
+    assert(!mw_ground(&b) && !*b.chat.topic);
+    mw_catalog_free(b.catalog);
+    puts("program requests, named tools and unavailable editor checks passed");
+}
 int main(int argc, char **argv) {
     const char *mode = argc > 1 ? argv[1] : "all";
     if (!strcmp(mode, "index") || !strcmp(mode, "all")) check_index();
@@ -217,6 +252,7 @@ int main(int argc, char **argv) {
     if (!strcmp(mode, "fuzzy") || !strcmp(mode, "all")) fuzzy();
     if (!strcmp(mode, "tasks") || !strcmp(mode, "all")) tasks();
     if (!strcmp(mode, "commands") || !strcmp(mode, "all")) commands();
+    if (!strcmp(mode, "grounding") || !strcmp(mode, "all")) grounding();
     if (!strcmp(mode, "limits") || !strcmp(mode, "all")) limits();
     return 0;
 }

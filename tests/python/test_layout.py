@@ -9,6 +9,7 @@ import test_agents
 
 
 class LayoutTests(unittest.TestCase):
+    color = False
     resize = test_agents.AgentTests.resize
     cleanup_process = test_agents.AgentTests.cleanup_process
     expect = test_agents.AgentTests.expect
@@ -16,7 +17,7 @@ class LayoutTests(unittest.TestCase):
     quit_browser = test_agents.AgentTests.quit_browser
 
     def start(self, *args, **kwargs):
-        test_agents.AgentTests.start(self, *args, size=self.size, **kwargs)
+        test_agents.AgentTests.start(self, *args, size=self.size, color=self.color, **kwargs)
 
     def launch(self, mode, size=(24, 100)):
         self.size = size
@@ -26,11 +27,13 @@ class LayoutTests(unittest.TestCase):
         self.expect(b"\x1b[?2026l")  # Finish the indexed home redraw.
         self.frame(b"\x0e", b"Ask a question or describe a task")
 
-    def frame(self, keys, label):
+    def frame(self, keys, label, *, no_copy=False):
         """Check complete synchronized redraws, including transient states."""
         while keys:
             keys = keys[os.write(self.master, keys):]
         output = self.expect(label) + label + self.expect(b"\x1b[?2026l")
+        if no_copy:
+            self.assertNotIn(b"]52;", output)
         frames = output.split(b"\x1b[?2026h")[1:]
         self.assertTrue(frames, label)
         for frame in frames:
@@ -76,6 +79,31 @@ class LayoutTests(unittest.TestCase):
         self.assert_draft_height(cleared, 1, b"commands")
         self.quit_browser()
 
+    def test_double_click_home_word_copies_and_selects_for_replacement(self):
+        self.launch("answer")
+        word = "界e\u0301".encode()
+        draft = b"keep " + word + b" here"
+        frame = self.frame(b"\x1b[200~" + draft + b"\x1b[201~", draft)
+        click = self.point(frame, draft, 6) + self.point(frame, draft, 6, "release")
+        copied = self.clipboard(click * 2, word)
+        self.assertIn(b"\x1b[7m" + word, copied)
+        self.frame(b"this", b"keep this here")
+        self.quit_browser()
+
+    def test_double_click_question_selects_word_across_soft_wrap(self):
+        self.launch("answer")
+        self.frame(b"@\r", b"CLI default")
+        self.frame(b"\r", b"Ask a question")
+        # Force a mid-word break after 65 cells. Click the continuation.
+        word = b"a" * 60 + b"ped"
+        draft = b"keep " + word + b" text"
+        frame = self.frame(b"\x1b[200~" + draft + b"\x1b[201~", b"ped text")
+        click = self.point(frame, b"ped text", 1) + self.point(frame, b"ped text", 1, "release")
+        self.clipboard(click * 2, word)
+        self.frame(b"\x1b[200~new\x1b[201~", b"keep new text")
+        self.assertFalse(self.starts.exists())
+        self.quit_browser()
+
     def test_click_and_replace_across_wrapped_question_rows(self):
         self.launch("answer")
         self.frame(b"@\r", b"CLI default")
@@ -84,10 +112,11 @@ class LayoutTests(unittest.TestCase):
         frame = self.frame(b"\x1b[200~" + first + b"second\x1b[201~", b"second")
         self.assert_draft_height(frame, 2, b"^V Preview")
         click = self.point(frame, b"second", 3) + self.point(frame, b"second", 3, "release")
-        frame = self.frame(click + b"X", b"secXond")
-        drag = (self.point(frame, first, 4) + self.point(frame, b"secXond", 4, "drag")
-                + self.point(frame, b"secXond", 4, "release"))
-        replaced = self.frame(drag + b"Z", b"aaaaZond")
+        frame = self.frame(click + b"X", b"secXond", no_copy=True)
+        drag = self.point(frame, first, 4) + self.point(frame, b"secXond", 4, "drag")
+        self.frame(drag, b"\x1b[7msecX", no_copy=True)
+        self.clipboard(self.point(frame, b"secXond", 4, "release"), first[4:] + b"secX")
+        replaced = self.frame(b"Z", b"aaaaZond")
         self.assert_draft_height(replaced, 1, b"^V Preview")
         grown = self.frame(b"\x1b[200~" + b"x" * 140 + b"\x1b[201~", b"xxxxond")
         self.assert_draft_height(grown, 3, b"^V Preview")
@@ -148,7 +177,8 @@ class LayoutTests(unittest.TestCase):
 
     def reply(self, text, label=b"^T Check"):
         self.launch("answer")
-        (self.root / "stub.py").write_text(f"import sys\nsys.stdin.read()\nprint({text!r})\n")
+        # Keep the fixture source ASCII even for long multibyte replies.
+        (self.root / "stub.py").write_text(f"import sys\nsys.stdin.read()\nsys.stdout.write({text!a})\n")
         self.frame(b"@\r", b"CLI default")
         self.frame(b"\r", b"Ask a question")
         return self.frame(b"Show matching lines\r", label)
@@ -161,6 +191,9 @@ class LayoutTests(unittest.TestCase):
 
     def clipboard(self, event, expected):
         os.write(self.master, event)
+        return self.expect_copy(expected)
+
+    def expect_copy(self, expected):
         before = self.expect(b"Copy requested")
         payloads = re.findall(rb"\x1b\]52;c;([a-zA-Z0-9+/=]+)\x07", before)
         self.assertEqual([base64.b64decode(p, validate=True) for p in payloads], [expected])
@@ -176,6 +209,55 @@ class LayoutTests(unittest.TestCase):
         self.assertIn(b"\x1b[7m" + command, copied)
         self.frame(b"more", b"Enter Send")
         self.clipboard(self.point(frame, command, 0) + self.point(frame, command, 0, "release"), command)
+        self.quit_browser()
+
+    def check_script_reply(self, reply, script, line):
+        frame = self.reply(reply, b"^Y Copy")
+        self.assertNotIn(b"^T Check", frame)
+        self.assertNotIn(b"^R Review", frame)
+        self.assertNotIn(b"```", frame)
+        # Ctrl-R must leave the follow-up editable, without opening a run review.
+        self.frame(b"\x12unfinished", b"unfinished")
+        copied = self.clipboard(b"\x19", script.encode())
+        self.assertIn(b"\x1b[7m" + script.split()[0].encode(), copied)
+        draft = self.frame(b" draft", b"unfinished draft")
+        click = self.point(draft, line, 3) + self.point(draft, line, 3, "release")
+        copied = self.clipboard(click, script.encode())
+        self.assertIn(b"\x1b[7m" + script.split()[0].encode(), copied)
+        self.assertIn(b"unfinished draft", copied)
+        self.quit_browser()
+
+    def test_plain_shell_function_is_copyable_across_soft_wraps(self):
+        script = ('showlines() { local -a opts=(-F); if [[ $1 == --number ]]; then opts+=(-n); '
+                  'shift; fi; (( $# >= 2 )) || { echo "Usage: showlines [--number] text file ..." '
+                  '>&2; return 2; }; grep "${opts[@]}" -e "$1" -- "${@:2}"; }')
+        self.check_script_reply(script, script, b"Usage:")
+
+    def test_fenced_shell_function_copies_lines_and_indentation_without_fences(self):
+        script = 'foo() {\n  local value="$1"\n  echo "$value"\n}'
+        self.check_script_reply(f"```bash\n{script}\n```", script, b"  echo")
+
+    def test_copy_and_highlight_at_the_reply_limit(self):
+        self.color = True
+        start, end = 'show() { echo "', '";\n  grep -n \'match\' sample.txt\n}'
+        script = start + 'x' * (32768 - len(start) - len(end)) + end
+        self.reply(script, b"^Y Copy")
+        last = self.frame(b"\x1b[F", b"sample.txt")
+        # Program, option and string must have distinct colors even at the end.
+        colors = [re.search(rb"\x1b\[[0-9;]*38;5;(\d+)m" + word, last)
+                  for word in (b"grep", b"-n", b"'match'")]
+        self.assertTrue(all(colors))
+        self.assertEqual(len({match[1] for match in colors}), 3)
+        self.clipboard(b"\x19", script.encode())
+        self.quit_browser()
+
+    def test_second_command_click_narrows_copy_to_word(self):
+        command = b"grep pattern file"
+        frame = self.reply("COMMAND " + command.decode())
+        click = self.point(frame, command, 7) + self.point(frame, command, 7, "release")
+        self.clipboard(click * 2, command)
+        copied = self.expect_copy(b"pattern")
+        self.assertIn(b"\x1b[7mpattern", copied)
         self.quit_browser()
 
     def test_copy_follows_selection_between_draft_and_reply(self):
@@ -222,6 +304,14 @@ class LayoutTests(unittest.TestCase):
         frame = self.reply("COMMAND " + text)
         events = self.point(frame, b"grep", 55) + self.point(frame, b"bbbb", 2, "drag")
         self.clipboard(events + self.point(frame, b"bbbb", 2, "release"), b"aa bbb")
+        self.quit_browser()
+
+    def test_double_click_reply_copies_just_the_highlighted_word(self):
+        frame = self.reply("Read the manual, then retry.", b"Esc Back")
+        click = self.point(frame, b"Read", 11) + self.point(frame, b"Read", 11, "release")
+        copied = self.clipboard(click * 2, b"manual")
+        self.assertIn(b"\x1b[7mmanual", copied)
+        self.clipboard(b"\x19", b"manual")
         self.quit_browser()
 
     def test_prose_copies_only_when_selected_and_preserves_line_breaks(self):

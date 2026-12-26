@@ -310,7 +310,7 @@ int mw_agent_poll(mw_agent *a) {
         if (!mw_process_poll(p)) return 0;
         if (p->error) error = !strcmp(p->error, "timeout") ? timeout : overflow;
         else if (j->input < 0 && WIFEXITED(p->status) && !WEXITSTATUS(p->status)) {
-            char *clean = mw_clean(p->out.data, p->out.size);
+            char *clean = mw_clean_reply(p->out.data, p->out.size);
             size_t n = clean ? strlen(clean) : 0;
             while (n && (clean[n - 1] == '\n' || clean[n - 1] == ' ')) n--;
             if (clean && (n || j->local) && n <= MW_AGENT_OUTPUT) {

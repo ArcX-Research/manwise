@@ -20,11 +20,11 @@ class ScrollTests(unittest.TestCase):
     expect_exit = test_terminal.TerminalTests.expect_exit
     press = test_terminal.TerminalTests.press
 
-    def launch(self, size=(24, 100)):
+    def launch(self, size=(24, 100), extra=0):
         directory = tempfile.TemporaryDirectory()
         self.addCleanup(directory.cleanup)
         root = Path(directory.name).resolve()
-        names = ("test", "testa", "testb")
+        names = ["test", "testa", "testb"] + [f"test{i:02}" for i in range(extra)]
         (root / "whatis").write_text("".join(f"{name}(1) - scroll fixture\n" for name in names))
         (root / "man1").mkdir()
         for name in names:
@@ -83,6 +83,19 @@ class ScrollTests(unittest.TestCase):
         self.assertNotIn(b"test row 002", preview)
         reader = self.frame(click, b"Line 1 of 110")
         self.assertIn(b"testa row 002", reader)
+        self.quit_browser()
+
+    def test_sidebar_thumb_tracks_selection_when_several_results_share_a_cell(self):
+        first = self.launch(extra=28)
+        self.assertIn(b"1 / 31", first)
+        self.assertIn(b"\x1b[6;28H\x1b[7m (1)", first)
+        self.assertIn(b"\x1b[6;33H\x1b[1m" + "█".encode(), first)
+        # The first two results share the top cell in the 17-row track.
+        self.frame(b"\x1b[B", b"2 / 31")
+        held = self.frame(b"\x1b[<0;33;6M\x1b[<0;33;6m", b"2 / 31")
+        self.assertIn(b"2 / 31", held)
+        last = self.frame(b"\x1b[<0;33;22M\x1b[<0;33;22m", b"31 / 31")
+        self.assertIn(b"\x1b[22;33H\x1b[1m" + "█".encode(), last)
         self.quit_browser()
 
     def test_click_input_uses_terminal_cells(self):

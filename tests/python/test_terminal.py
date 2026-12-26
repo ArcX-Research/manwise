@@ -19,16 +19,22 @@ class TerminalTests(unittest.TestCase):
     def resize(self, rows, columns):
         fcntl.ioctl(self.slave, termios.TIOCSWINSZ, struct.pack("HHHH", rows, columns, 0, 0))
 
-    def start(self, *args, size=(24, 100), env=None):
+    def start(self, *args, size=(24, 100), env=None, color=False):
         self.master, self.slave = os.openpty()
         self.addCleanup(os.close, self.master)
         self.addCleanup(os.close, self.slave)
         self.resize(*size)
         self.original = termios.tcgetattr(self.slave)
         self.blocking = os.get_blocking(self.slave)
+        self.color = color
+        environment = dict(os.environ if env is None else env, TERM="xterm-256color")
+        if color:
+            environment.pop("NO_COLOR", None)
+        else:
+            environment["NO_COLOR"] = "1"
         self.process = subprocess.Popen(
             [str(BUILD / "test-server"), *args], stdin=self.slave, stdout=self.slave,
-            stderr=subprocess.PIPE, env=dict(os.environ if env is None else env, TERM="xterm-256color", NO_COLOR="1"),
+            stderr=subprocess.PIPE, env=environment,
         )
         self.addCleanup(self.cleanup_process)
         self.pending = b""
@@ -66,7 +72,8 @@ class TerminalTests(unittest.TestCase):
             self.pending += os.read(self.master, 65536)
             self.assertLess(len(self.pending), 1024 * 1024)
         # NO_COLOR permits emphasis but suppresses the terminal palette.
-        self.assertNotRegex(self.pending, rb"\x1b\[[0-9;]*[34]8;[25];")
+        if not self.color:
+            self.assertNotRegex(self.pending, rb"\x1b\[[0-9;]*[34]8;[25];")
         before, _, self.pending = self.pending.partition(text)
         return before
 
@@ -370,8 +377,11 @@ class TerminalTests(unittest.TestCase):
             self.process.send_signal(signal.SIGCONT)
         if b"Manuals" in before:
             self.skipTest("Sandbox selection finished before the startup click")
+        # The displaced release selects 'demo'. Left collapses that
+        # selection to the original press, even after the field moves.
+        self.assertIn(b"\x1b]52;c;ZGVtbw==\x07", before)
         self.expect(b"Manuals")
-        self.press(b"X", b"/Xdemo")
+        self.press(b"\x1b[DX", b"/Xdemo")
         os.write(self.master, b"\x11")
         self.expect_exit()
 
