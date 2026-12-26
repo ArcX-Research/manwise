@@ -231,6 +231,27 @@ static void outline(void) {
         B "NAME" P "\n" I7 "demo - a page\n\n"
         B "demo 1.0                         2026-01-01                         DEMO(1)" P "\n",
         "h|1|3|4|NAME\nc|1|0|0|0");
+    /* A footer whose left part is empty starts far from the margin. It
+     * belongs to no section and to no entry, with or without blank lines
+     * after it; any other deep last line is text. */
+    check("footer without a left part",
+        HEAD B "OPTIONS" P "\n"
+        I7 B "--alpha" P " " U "value" P "\n"
+        D7 "The first option.\n\n"
+        "                                   2026-01-01                           DEMO(1)\n",
+        "h|1|3|5|OPTIONS\nt|4|4|5|--alpha value|o\nc|1|1|1|0");
+    check("footer that is only the page name",
+        HEAD "OPTIONS\n"
+        I7 "--alpha\n"
+        D7 "The first option.\n\n"
+        "                                                                        DEMO(1)\n\n\n",
+        "h|1|3|5|OPTIONS\nt|4|4|5|--alpha|o\nc|1|1|1|0");
+    check("deep last line that is no footer",
+        HEAD "OPTIONS\n"
+        I7 "--alpha\n"
+        D7 "The first option, as in:\n\n"
+        "                         a deeply indented example (of sorts)\n",
+        "h|1|3|7|OPTIONS\nt|4|4|7|--alpha|o\nc|1|1|1|0");
     {   /* A line longer than any heading is text. */
         char page[1024]; size_t n = 0;
         n += (size_t)snprintf(page + n, sizeof(page) - n, "X(1)       Manual       X(1)\n\n" B);
@@ -441,6 +462,19 @@ static void terms(void) {
         "t|10|10|11|get [-afpR] remote-path|\nn|get|defined|unstated|-|\nn|-a|listed|none|-|\nn|-R|listed|none|-|\nx|-afpR\n"
         "t|14|14|15|PROMPT_COMMAND|\nt|17|17|17|bs=n|i\nn|bs|defined|required|equals|n\nt|18|18|19|if=file|\nn|if|defined|required|equals|file\n"
         "t|21|21|21|%s|i\nn|%s|defined|unstated|-|\nc|2|8|0|8");
+    /* mdoc prints a blank line between the entries of a list. Styled tags
+     * with one description column are terms even so. Not handled: the same
+     * list without styles, which two paragraphs can look like. */
+    check("styled tags a blank line apart",
+        HEAD B "ENVIRONMENT" P "\n"
+        I5 B "COLUMNS" P "        The width of the terminal.\n\n"
+        I5 B "LISTIT_FORMAT" P "  The date format.\n" FOOT,
+        "t|4|4|4|COLUMNS|i\nt|6|6|6|LISTIT_FORMAT|i\nc|1|2|0|2");
+    check("plain tags a blank line apart",
+        HEAD "ENVIRONMENT\n"
+        I5 "COLUMNS        The width of the terminal.\n\n"
+        I5 "LISTIT_FORMAT  The date format.\n" FOOT,
+        "x|COLUMNS\nx|LISTIT_FORMAT\nc|1|0|0|0");
     check("paragraphs that look like terms",
         HEAD "DESCRIPTION\n"
         I7 "This paragraph ends a sentence here.  Then it goes on with two spaces after the\n"

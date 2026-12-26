@@ -69,7 +69,7 @@ typedef struct {
     size_t last, before;       /* The last two non-blank lines seen. */
     unsigned last_indent; int last_kind, last_colon; uint32_t last_term;
     uint32_t section, subsection; unsigned here; /* Heading flags in force. */
-    int seen, mdoc, body_known;
+    int seen, mdoc, body_known, footer;
     block open[DEPTH]; size_t depth;
     sibling siblings[SIBLINGS]; size_t sibling_next;
     size_t continued; uint32_t continued_term; int continued_listing; /* Lines still to come of a term that wraps. */
@@ -881,7 +881,8 @@ static int other_shape(builder *b, const row *r, shape *out, spec *specs, size_t
         static const char *const operators[] = {"= ", "|| ", "&& ", "# ", "{ ", "=> ", "-> ", ":= ", "== ", NULL};
         for (size_t i = 0; operators[i]; i++) if (!strncmp(t + resume, operators[i], strlen(operators[i]))) return 0;
         int continued = next && !next->blanks && next->record.indent == resume;
-        int follows = next && !next->blanks && next->record.indent == indent && tag_column(next) == resume;
+        /* Styled tags may stand a blank line apart, as mdoc prints a list. */
+        int follows = next && (!next->blanks || (styled && lead_styled(b, next))) && next->record.indent == indent && tag_column(next) == resume;
         if (!continued && !follows && !sibling_behind(b, indent, resume)) return 0;
         out->end = at; out->description = column = resume;
         out->summary_line = r->number; out->summary_column = resume;
@@ -1120,10 +1121,20 @@ static void accept(builder *b, const row *r, const shape *shape_, const spec *sp
     b->last_kind = WAS_TERM; b->last_term = index;
 }
 
+/* The footer is the last line of the page, a blank line after the text. Its
+ * left part can be empty; it then starts far from the margin and ends in the
+ * page's name: "            2026-01-01            DEMO(1)". */
+static int footer(const builder *b, const row *r) {
+    unsigned open = r->end;
+    if (!b->ended || b->count != 1 || !r->blanks || r->record.indent < 20 || r->oversized || r->text[r->end - 1] != ')') return 0;
+    while (open > r->start && !in("( ", r->text[open - 1])) open--;
+    return open > r->start + 1 && r->text[open - 1] == '(' && r->text[open - 2] != ' ';
+}
 static void classify(builder *b, const row *r) {
     unsigned level = heading_level(b, r), indent = r->record.indent;
     shape found; spec specs[SPECS]; size_t count = 0;
     int synopsis = (b->here & MW_HEADING_SYNOPSIS) != 0, kind = WAS_TEXT;
+    if (footer(b, r)) { close_blocks(b, 0, 1); b->footer = 1; b->last_kind = WAS_TEXT; return; }
     if (b->continued) {
         /* The rest of a line that began a term; of a usage line, it may list more options. */
         if (!r->oversized && b->continued_listing) usage(b, r->text + r->start, r->end - r->start, b->continued_term, r->number, 0);
@@ -1271,7 +1282,7 @@ static void finish(builder *b) {
         if (s->name_heading == dropped) s->name_heading = MW_STRUCTURE_NONE;
         if (s->synopsis_heading == dropped) s->synopsis_heading = MW_STRUCTURE_NONE;
         end = b->before;
-    } else if (!b->last_indent && b->last_kind == WAS_TEXT) end = b->before;
+    } else if (b->footer || (!b->last_indent && b->last_kind == WAS_TEXT)) end = b->before;
     close_heading(b, b->subsection, end); close_heading(b, b->section, end);
 
     sort_names(s);
