@@ -77,7 +77,7 @@ def unescape(text):
 def normalised(names):
     """Reference names as an index can hold them, and how many were left out.
 
-    --binary-files= and -d, carry syntax after the name; -o,--output and
+    --binary-files=, -d, and -x. carry syntax after the name; -o,--output and
     -h|--help are two names; -[no]verify is a name and its negation; the # of
     -T# stands for a number written after -T. A lone - or -- is the end of
     options or standard input, not an option, and is compared on neither
@@ -85,7 +85,7 @@ def normalised(names):
     """
     kept, dropped = set(), 0
     for name in names:
-        name = name.split("=", 1)[0].rstrip(":,;")
+        name = re.sub(r"(?<=[A-Za-z0-9])\.$", "", name.split("=", 1)[0].rstrip(":,;"))
         if re.match(r"^-[A-Za-z0-9]+#$", name):
             name = name[:-1]
         pieces = re.split(r"[,|/](?=--?[A-Za-z])", name) if name[:1] == "-" else [name]
@@ -178,6 +178,10 @@ def man_heads(nodes):
                 heads.append(unescape(children[0][1]).strip())
             index += 1
             continue
+        elif (kind == "text" and index + 1 < len(nodes) and nodes[index + 1][1:3] == ("RS", "block") and nodes[index + 1][0] == depth
+              and not (index and nodes[index - 1][2] == "text" and nodes[index - 1][0] == depth)):
+            # The same after .sp, without a paragraph macro, as asciidoctor writes it.
+            heads.append(unescape(name).strip())
         index = end if kind == "head" and name in ("TP", "TQ", "IP") else index + 1
     return heads
 
