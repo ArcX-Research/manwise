@@ -655,8 +655,9 @@ void mw_sandbox_select(mw_server *s, int mode) {
     watch(SIGTERM, &terminate); watch(SIGINT, &interrupt);
     /* A child can only be waited for while its end is not ignored. */
     sigaction(SIGCHLD, &plain, &child);
+    free(box.manual);
+    memset(&box, 0, sizeof(box));
     box.chosen = 1; box.mode = mode;
-    box.level[RESOLVER] = box.level[FORMATTER] = MW_SANDBOX_NONE;
     if (mode == MW_SANDBOX_OFF) missing = "it was turned off with --sandbox off";
     else if (!(missing = mechanism()) && !(temporary && prepare(temporary, &page, canary))) {
         cleanup(); mw_source_free(&page);

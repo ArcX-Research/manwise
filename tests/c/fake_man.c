@@ -236,6 +236,8 @@ int main(int argc, char **argv) {
     }
     if (!strcmp(topic, "long")) { for (size_t i = 0; i < 50000; i++) putchar('x'); return 0; }
     if (!strcmp(topic, "reach") && root) return reach(root);
+    /* What the server sees when a child could not enter its sandbox (MW_SANDBOX_EXIT). */
+    if (!strcmp(topic, "refused")) { fputs("sandbox: scripted refusal\n", stderr); return 125; }
     if (!strcmp(topic, "cached") && root) {
         char path[9000]; int n = snprintf(path, sizeof(path), "%s/count", root);
         if (n < 0 || (size_t)n >= sizeof(path)) return 2;
