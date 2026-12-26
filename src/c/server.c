@@ -58,7 +58,7 @@ int mw_call_once(mw_server *s, const char *tool, const char *arguments) {
         int descriptors[2 * MW_FETCHES];
         size_t running = mw_engine_descriptors(s, descriptors, 2 * MW_FETCHES);
         for (size_t i = 0; i < running; i++) fds[1 + i] = (struct pollfd){descriptors[i], POLLIN, 0};
-        if (poll(fds, (nfds_t)(1 + running), 20) < 0 && errno != EINTR) break;
+        if (poll(fds, (nfds_t)(1 + running), mw_engine_tick(s)) < 0 && errno != EINTR) break;
         mw_engine_poll(s);
     }
     int status = 2;
@@ -118,7 +118,7 @@ int mw_serve(mw_server *s) {
         int descriptors[2 * MW_FETCHES];
         size_t running = mw_engine_descriptors(s, descriptors, 2 * MW_FETCHES);
         for (size_t i = 0; i < running; i++) fds[3 + i] = (struct pollfd){descriptors[i], POLLIN, 0};
-        int ready = poll(fds, (nfds_t)(3 + running), running ? 20 : pending ? 1000 : -1);
+        int ready = poll(fds, (nfds_t)(3 + running), running ? mw_engine_tick(s) : pending ? 1000 : -1);
         if (ready < 0) { if (errno == EINTR) continue; failed = 1; break; }
         if (fds[1].revents & (POLLHUP | POLLERR | POLLNVAL)) { failed = 1; break; }
         if (fds[1].revents & POLLOUT) {

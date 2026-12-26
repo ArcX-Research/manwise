@@ -285,6 +285,7 @@ void mw_engine_poll(mw_server *server);
 int mw_engine_cancel(mw_server *server, const cJSON *id);
 int mw_engine_active(const mw_server *server, const cJSON *id);
 size_t mw_engine_descriptors(const mw_server *server, int *descriptors, size_t capacity);
+int mw_engine_tick(const mw_server *server);
 void mw_engine_free(mw_server *server);
 void mw_want_page(mw_call *call, const char *topic, const char *section, int refresh);
 void mw_want_search(mw_call *call, const char *query, const char *section);

@@ -307,6 +307,16 @@ size_t mw_engine_descriptors(const mw_server *s, int *descriptors, size_t capaci
     }
     return n;
 }
+/* How long the server may sleep, in milliseconds, while lookups run. A child
+ * whose output has ended is about to exit, and nothing wakes the server when
+ * it does: it is looked at again at once, not a whole tick later. */
+int mw_engine_tick(const mw_server *s) {
+    for (size_t i = 0; i < MW_FETCHES; i++) {
+        const mw_process *p = &s->fetches[i].process;
+        if (s->fetches[i].active && p->pid > 0 && p->out_fd < 0 && p->err_fd < 0) return 1;
+    }
+    return 20;
+}
 void mw_engine_free(mw_server *s) {
     for (size_t i = 0; i < MW_CALLS; i++) if (s->calls[i].id) call_free(&s->calls[i]);
     for (size_t i = 0; i < MW_FETCHES; i++) if (s->fetches[i].active) fetch_free(&s->fetches[i]);
