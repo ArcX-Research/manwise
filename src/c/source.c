@@ -30,6 +30,12 @@ static int plain(const char *path, size_t length) {
         /* A file named "[" is the installed alias of test(1). */
         if (c == '[' && path[i - 1] == '/' && i + 1 < length && path[i + 1] == '.' && !memchr(path + i, '/', length - i)) continue;
         if (c < 32 || c == 127 || strchr("$`\"'\\;&|<>()*?[]{}!~#", c)) return 0;
+        if (c < 128) continue;
+        /* The path is shown to the reader, so it must not carry characters
+         * the manual text filter would remove or rewrite. */
+        size_t n = c >= 0xf0 ? 4 : c >= 0xe0 ? 3 : 2;
+        if (n > length - i || !mw_utf8(path + i, n) || mw_char_class(mw_codepoint(path + i, n)) != MW_CHAR_KEEP) return 0;
+        i += n - 1;
     }
     return 1;
 }

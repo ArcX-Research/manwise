@@ -100,6 +100,27 @@ class SourceTests(unittest.TestCase):
         # A viewer that cannot open the file reports that nothing was found.
         self.assertIn(result["structuredContent"]["code"], ("unsafe_source", "not_found"))
 
+    def test_hidden_characters_in_a_file_name_do_not_reach_the_reader(self):
+        # Tag characters spelling a word, and a right-to-left override, after the section.
+        for name in ("wise.1\U000e0049\U000e0067\U000e006e", "wise.1\u202etxt"):
+            with self.subTest(name=name.encode("unicode_escape").decode()):
+                page = self.root / "man1" / name
+                page.write_text(PAGE)
+                result = read(self.root)
+                page.unlink()
+                # A viewer that does not list such a name reports that nothing was found.
+                self.assertIn(result["structuredContent"].get("code"), ("unsafe_source", "not_found"))
+                self.assertNotRegex(json.dumps(result, ensure_ascii=False), "[\U000e0000-\U000e0fff\u202a-\u202e]")
+
+    @unittest.skipUnless(sys.platform == "darwin", "man-db opens every candidate itself and waits on the pipe")
+    def test_unusable_file_in_another_section_does_not_hide_the_manual(self):
+        (self.root / "man1/wise.1").write_text(PAGE)
+        (self.root / "man3").mkdir()
+        os.mkfifo(self.root / "man3/wise.3")
+        data = read(self.root)["structuredContent"]
+        self.assertIn("a page for source checks", data["text"])
+        self.assertEqual((data["section"], data["other_sections"]), ("1", []))
+
     def test_trust_follows_who_can_replace_the_file(self):
         (self.root / "man1/wise.1").write_text(PAGE)
         os.chmod(self.root / "man1", 0o777)  # Anyone could replace the page.

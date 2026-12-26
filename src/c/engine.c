@@ -172,21 +172,28 @@ void mw_call_start(mw_server *s, const cJSON *id, int modern, const cJSON *param
     settle(s);
 }
 
-static int valid_sources(const char *text, size_t size) {
-    if (!size || size > MW_SOURCE || memchr(text, '\0', size) || !mw_utf8(text, size)) return 0;
-    char path[8193]; size_t used = 0, count = 0;
+/* The viewer's answer as candidate files, one path per line. A candidate
+ * that is not a regular file is left out, so that a stray entry in another
+ * section does not hide the manual. NULL when the answer is not a list of
+ * paths, or names no regular file. */
+static char *usable_sources(const char *text, size_t size) {
+    if (!size || size > MW_SOURCE || memchr(text, '\0', size) || !mw_utf8(text, size)) return NULL;
+    char *kept = mw_alloc(size + 2), path[8193]; size_t used = 0, at = 0;
     for (size_t i = 0; i <= size; i++) {
         if (i == size || text[i] == '\n') {
-            if (!used) { if (i == size) break; return 0; }
+            if (!used) { if (i == size) break; at = 0; break; }
             path[used] = '\0'; struct stat st;
-            if (*path != '/' || stat(path, &st) || !S_ISREG(st.st_mode)) return 0;
-            used = 0; count++;
+            if (*path != '/') { at = 0; break; }
+            if (!stat(path, &st) && S_ISREG(st.st_mode)) { memcpy(kept + at, path, used); at += used; kept[at++] = '\n'; }
+            used = 0;
         } else {
-            if ((unsigned char)text[i] < 32 || (unsigned char)text[i] == 127 || used == sizeof(path) - 1) return 0;
+            if ((unsigned char)text[i] < 32 || (unsigned char)text[i] == 127 || used == sizeof(path) - 1) { at = 0; break; }
             path[used++] = text[i];
         }
     }
-    return count > 0;
+    if (!at) { free(kept); return NULL; }
+    kept[at - 1] = '\0';
+    return kept;
 }
 static char *line_copy(const char *p, size_t length) {
     char *path = mw_alloc(length + 1);
@@ -235,11 +242,13 @@ static void fetch_advance(mw_server *s, mw_fetch *f) {
             supply.code = "backend_error"; supply.message = "The manual viewer failed. Check that man and its formatter/index are installed.";
         }
     } else if (f->phase == 1) {
-        int valid = valid_sources(out, p->out.size);
-        char *chosen = valid ? chosen_source(out, f->subsection_fallback ? f->want.section : NULL) : NULL;
+        char *usable = usable_sources(out, p->out.size);
+        char *chosen = usable ? chosen_source(usable, f->subsection_fallback ? f->want.section : NULL) : NULL;
         const char *unsafe = chosen ? mw_source_inspect(chosen, &f->source) : NULL;
-        int found = chosen != NULL;
+        int valid = usable != NULL, found = chosen != NULL;
         free(chosen);
+        if (!unsafe && found && f->source.trust <= s->trust) { f->sources = usable; usable = NULL; }
+        free(usable);
         if (valid && !found) {
             supply.code = "not_found"; supply.message = "No installed manual matched the requested subsection.";
         } else if (!found) {
@@ -254,7 +263,6 @@ static void fetch_advance(mw_server *s, mw_fetch *f) {
             supply.message = "The manual file for this topic was not formatted: this server only serves manuals from more trusted "
                 "locations (see --source-trust). Tell the user; do not work around it.";
         } else {
-            f->sources = mw_copy(out);
             mw_process_free(p);
             if (start_process(s, f, 2)) return;
             supply.code = "backend_unavailable"; supply.message = "Cannot start the installed manual viewer.";
