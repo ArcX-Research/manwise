@@ -8,6 +8,8 @@ are compared, which shows whether a change altered what any manual says.
 import argparse
 import collections
 import concurrent.futures
+import contextlib
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -16,9 +18,13 @@ import re
 import statistics
 import subprocess
 import sys
+import threading
 import time
 
 ROOT = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(ROOT / "tests/python"))
+from harness import Session  # noqa: E402
+
 ENVIRONMENT = {"PATH": "/usr/bin:/bin:/usr/sbin:/sbin", "LANG": "C", "LC_ALL": "C"}
 COMPRESSED = (".gz", ".bz2", ".xz", ".zst", ".lzma", ".Z")
 TOPIC = re.compile(r"^(\[|[A-Za-z0-9_][A-Za-z0-9_.+:-]{0,127})$")
@@ -59,15 +65,30 @@ def installed(directories):
     return pages, unaddressable
 
 
-def read(binary, options, topic, section):
-    arguments = json.dumps({"topic": topic, "section": section, "limit": 1})
+def read(session, topic, section):
+    """Older servers only offer MCP and return text without a digest."""
     begun = time.monotonic()
-    try:
-        done = subprocess.run([binary, "call", "read_manual", arguments, *options], capture_output=True, text=True,
-                              stdin=subprocess.DEVNULL, timeout=60)
-        result = json.loads(done.stdout)
-    except (subprocess.TimeoutExpired, ValueError) as error:
-        result = {"status": "error", "code": "no_answer:" + type(error).__name__}
+    digest = hashlib.sha256()
+    start = 1
+    for _ in range(2048):
+        identity = session.start("read_manual", topic=topic, section=section, start_line=start, limit=200)
+        message = session.read(timeout=12)
+        if identity != message["id"] or "error" in message:
+            raise RuntimeError(message)
+        result = message["result"]["structuredContent"]
+        if result["status"] != "ok" or result.get("text_sha256"):
+            break
+        digest.update(result["text"].encode())
+        following = result["next_start_line"]
+        if following is None:
+            result["text_sha256"] = digest.hexdigest()
+            break
+        if following <= start:
+            result = {"status": "error", "code": "no_progress"}
+            break
+        start = following
+    else:
+        result = {"status": "error", "code": "pagination_limit"}
     return result, (time.monotonic() - begun) * 1000
 
 
@@ -80,22 +101,35 @@ def main():
     parser.add_argument("--jobs", type=int, default=min(6, os.cpu_count() or 2))
     args = parser.parse_args()
 
-    options = ["--manpath", args.manpath] if args.manpath else []
+    options = [arg for root in args.manpath.split(":") for arg in ("--manpath", root)] if args.manpath else []
     pages, unaddressable = installed(manual_path(args.manpath))
     chosen = sorted(pages)
     if args.limit and len(chosen) > args.limit:
         chosen = chosen[:: len(chosen) // args.limit][: args.limit]
 
+    worker = threading.local()
+    lock = threading.Lock()
+
+    def session(binary):
+        # Reuse one pair of processes per worker. No cross-thread reads.
+        if not hasattr(worker, "clients"):
+            worker.clients = {}
+        if binary not in worker.clients:
+            client = Session(binary=Path(binary).resolve(), args=options)
+            with lock:
+                worker.clients[binary] = clients.enter_context(client)
+        return worker.clients[binary]
+
     def one(page):
         topic, section = page
-        result, elapsed = read(args.binary, options, topic, section)
-        other = read(args.compare, options, topic, section)[0] if args.compare else None
+        result, elapsed = read(session(args.binary), topic, section)
+        other = read(session(args.compare), topic, section)[0] if args.compare else None
         return page, result, elapsed, other
 
     outcomes, times, failures, different, trust = collections.Counter(), [], [], [], collections.Counter()
     filtered = collections.Counter()
     begun = time.monotonic()
-    with concurrent.futures.ThreadPoolExecutor(max_workers=args.jobs) as pool:
+    with contextlib.ExitStack() as clients, concurrent.futures.ThreadPoolExecutor(max_workers=args.jobs) as pool:
         for (topic, section), result, elapsed, other in pool.map(one, chosen):
             name = f"{topic}({section})"
             code = "ok" if result.get("status") == "ok" else result.get("code", "unknown")
@@ -108,7 +142,8 @@ def main():
                 for field in ("hidden_characters_removed", "unknown_characters_replaced"):
                     if result.get(field):
                         filtered[field] += 1
-            if other is not None and (other.get("status"), other.get("text_sha256")) != (result.get("status"), result.get("text_sha256")):
+            if other is not None and (other.get("status"), other.get("text_sha256") or other.get("code")) != (
+                    result.get("status"), result.get("text_sha256") or result.get("code")):
                 different.append({"manual": name, "this": result.get("text_sha256") or code,
                                   "other": other.get("text_sha256") or other.get("code", "unknown")})
     times.sort()
@@ -128,6 +163,9 @@ def main():
         "failures": failures[:50],
     }
     if args.compare:
+        report["difference_groups"] = dict(collections.Counter(
+            f"{d['other'] if len(d['other']) != 64 else 'ok'} to {d['this'] if len(d['this']) != 64 else 'ok'}"
+            for d in different))
         report["compared_with"] = args.compare
         report["different"] = len(different)
         report["differences"] = different[:50]
