@@ -104,6 +104,10 @@ class CheckTests(unittest.TestCase):
                 self.assertEqual(options(row), [("--parent", "documented")])
                 self.assertEqual(row["options"][0]["topic"], "branchit")
                 self.assertEqual(row["options_after_operand"], ["--parent"])
+            for word in ('"pr"', '$sub', '"$sub"'):
+                row, = check(s, f"branchit {word} --child --parent")["commands"]
+                self.assertEqual(options(row)[-2:], [("--child", "not_checked"), ("--parent", "documented")])
+                self.assertIn("different manual", row["options"][-2]["reason"])
             row, = check(s, "missing page --fallback")["commands"]
             self.assertEqual(row["topic"], "missing-page")
             self.assertEqual(options(row), [("--fallback", "documented")])

@@ -32,6 +32,7 @@ typedef struct {
     mw_document *doc;
     const char *topic, *section;
     double deadline;
+    int uncertain_operand;
 } manual;
 
 static cJSON *field(cJSON *object, const char *key) { return cJSON_GetObjectItemCaseSensitive(object, key); }
@@ -208,6 +209,7 @@ static int option_text(const mw_shell_word *w, char out[MW_STRUCTURE_NAME + 1]) 
 }
 static int dash(const mw_shell_word *w) { return w->text[0] == '-' && w->text[1]; }
 static const char *uncertain(const manual *m, const char *name) {
+    if (m->uncertain_operand) return "the first operand may select a different manual";
     if (!m->info.options) return "no option definitions were recognised";
     if (m->info.truncated) return "the option index is incomplete";
     if (*name == '+') return "a leading plus may introduce an operand";
@@ -373,7 +375,7 @@ static int embedded(check *x, size_t at) {
     span(x, at + 1, "inner command not analysed");
     return 1;
 }
-static size_t analyse(check *x, mw_call *c, const manual *m, const char **error) {
+static size_t analyse(check *x, mw_call *c, manual *m, const char **error) {
     const mw_shell_word *words = x->cmd->words;
     const size_t count = x->cmd->count, start = x->first;
     /* All unresolved names share one pass over the text. Each option can
@@ -418,12 +420,15 @@ static size_t analyse(check *x, mw_call *c, const manual *m, const char **error)
             }
             if (!dynamic && opaque(x, w, 0)) { embedded(x, i); break; }
             if (found && found->next == MW_NEXT_ARGUMENT) i++;
-            if (dynamic) operand = 1;
+            if (dynamic && !operand) { m->uncertain_operand = 1; operand = 1; }
             continue;
         }
         if (x->wrapper) { inner = wrapped(x, i); break; }
         if (opaque(x, w, 1)) { embedded(x, i); break; }
         if (!operand) {
+            /* A quoted or dynamic operand could name a subcommand. Parent
+             * definitions still stand, but its silence is inconclusive. */
+            if (w->flags & MW_WORD_QUOTED) m->uncertain_operand = 1;
             if (!strcmp(x->program, "tar") || !strcmp(x->program, "ps"))
                 note(x, "Words without a leading dash are treated as operands. Old-style options were not checked.");
             else if (m->st || i == start) candidate(x, c, m, i, error);
