@@ -165,7 +165,9 @@ of these, look at the file it names before you rely on that manual.
 The label covers the files Manwise read and the paths it was given. Your
 computer's `man` chooses the file for a name, and may follow a link or a
 one-line page that points to another page without saying so. Permissions set
-through access control lists are not taken into account.
+through access control lists are not taken into account. On Linux, a manual
+written to deceive can still make the formatter read one more file by its full
+path, in ways Manwise does not look for; that file is not listed.
 
 ## Tests
 
