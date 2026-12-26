@@ -1,4 +1,4 @@
-/* cases: outline terms names synopsis words limits fuzz1 fuzz2 fuzz3 fuzz4 */
+/* cases: outline terms words limits fuzz1 fuzz2 fuzz3 fuzz4 */
 #include "structure.h"
 #include <assert.h>
 #include <math.h>
@@ -917,9 +917,8 @@ int main(int argc, char **argv) {
     const char *mode = argc > 1 ? argv[1] : "all";
     int all = !strcmp(mode, "all"), every = all || !strcmp(mode, "fuzz");
     if (all || !strcmp(mode, "outline")) outline();
-    if (all || !strcmp(mode, "terms")) terms();
-    if (all || !strcmp(mode, "names")) names();
-    if (all || !strcmp(mode, "synopsis")) synopsis();
+    /* Terms, the names they give and the names a synopsis lists. */
+    if (all || !strcmp(mode, "terms")) { terms(); names(); synopsis(); }
     if (all || !strcmp(mode, "words")) words();
     if (all || !strcmp(mode, "limits")) limits();
     /* 20,480 documents in four parts: each document costs three temporary
