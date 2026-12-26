@@ -11,32 +11,120 @@ SOURCES = src/c/main.c $(LIBRARY)
 HEADERS = $(wildcard src/include/*.h) vendor/cjson/cJSON.h
 CHECKS = $(patsubst tests/c/check_%.c,$(BUILD)/check-%,$(sort $(wildcard tests/c/check_*.c)))
 
-.PHONY: all test sanitize install clean boundscope test-sdk
+# Hardening follows the OpenSSF "Compiler Options Hardening Guide for C and C++".
+# Every program built here gets each option below that this compiler and linker
+# accept: the probe builds a small program once per make run and records every
+# verdict in $(BUILD)/hardening/probe.log. HARDENING=0 adds nothing;
+# HARDENING_EXTRA adds options after the probed ones. Sanitizer builds are never
+# hardened, because _FORTIFY_SOURCE and -fno-strict-overflow hide what the
+# sanitizers look for. `make hardening-flags` prints the options in effect.
+# The probe gives the compiler its options in the order the build does: Clang
+# takes an option its target lacks when a linker option follows the source file.
+HARDENING ?= 1
+HARDENING_EXTRA ?=
+define HARDENING_PROBE
+dir="$(BUILD)/hardening"; src="$$dir/probe.c"; exe="$$dir/probe"; log="$$dir/probe.log"; flags=""; fatal="";
+mkdir -p "$$dir" && : > "$$log" || { echo "manwise: cannot write $$dir; building without hardening options" >&2; exit 0; };
+printf '%s\n'
+    '#include <stdio.h>'
+    '#include <string.h>'
+    '#if defined(MW_PROBE_FORTIFY)'
+    '#if defined(__USE_FORTIFY_LEVEL)'
+    '#define MW_PROBE_LEVEL __USE_FORTIFY_LEVEL'
+    '#elif defined(_USE_FORTIFY_LEVEL)'
+    '#define MW_PROBE_LEVEL _USE_FORTIFY_LEVEL'
+    '#else'
+    '#error this C library does not report the fortify level in effect'
+    '#endif'
+    '#if MW_PROBE_LEVEL != MW_PROBE_FORTIFY'
+    '#error the requested fortify level is not in effect'
+    '#endif'
+    '#endif'
+    '#if defined(MW_PROBE_ZERO_REGS) && defined(__clang__) && __clang_major__ < 16'
+    '#error Clang before 16 miscompiles -fzero-call-used-regs'
+    '#endif'
+    'int main(int argc, char **argv) {'
+    '    char text[64];'
+    '    (void)argc;'
+    '    snprintf(text, sizeof(text), "%s", argv[0]);'
+    '    return puts(text) < 0;'
+    '}' > "$$src";
+try() { $(CC) $(CPPFLAGS) $(CFLAGS) $(WARN) $$flags "$$@" $$fatal "$$src" $(LDFLAGS) -o "$$exe" >> "$$log" 2>&1; };
+add() {
+    if ! try "$$@"; then echo "rejected: $$*" >> "$$log"; return 1; fi;
+    for flag in "$$@"; do case "$$flag" in (-DMW_PROBE_*) ;; (*) flags="$$flags $$flag" ;; esac; done;
+    echo "accepted: $$*" >> "$$log";
+};
+if ! try; then echo "manwise: the hardening probe cannot build a program with $(CC); see $$log. Building without hardening options." >&2; exit 0; fi;
+for option in -Wl,--fatal-warnings -Wl,-fatal_warnings; do
+    if [ -z "$$fatal" ] && try "$$option"; then fatal="$$option"; fi;
+done;
+echo "linker warnings are errors while probing: $${fatal:-no}" >> "$$log";
+add -Wformat -Wformat=2 -Werror=format-security;
+add -Wimplicit-fallthrough;
+add -Werror=implicit -Werror=incompatible-pointer-types -Werror=int-conversion;
+add -Wtrampolines;
+add -Wbidi-chars=any;
+add -DMW_PROBE_FORTIFY=3 -U_FORTIFY_SOURCE -D_FORTIFY_SOURCE=3 || add -DMW_PROBE_FORTIFY=2 -U_FORTIFY_SOURCE -D_FORTIFY_SOURCE=2;
+add -fstrict-flex-arrays=3;
+add -fstack-protector-strong || add -fstack-protector;
+add -fstack-clash-protection;
+add -fcf-protection=full;
+add -mbranch-protection=standard;
+add -DMW_PROBE_ZERO_REGS -fzero-call-used-regs=used-gpr;
+add -ftrivial-auto-var-init=zero;
+add -fzero-init-padding-bits=all;
+add -fno-delete-null-pointer-checks;
+add -fno-strict-overflow;
+add -fno-strict-aliasing;
+add -fPIE -pie || add -fPIE -Wl,-pie;
+add -Wl,-z,relro;
+add -Wl,-z,now;
+add -Wl,-z,noexecstack;
+add -Wl,--as-needed;
+add -Wl,--no-copy-dt-needed-entries;
+printf '%s' "$$flags"
+endef
+ifneq (,$(filter 0,$(HARDENING))$(findstring -fsanitize=,$(CFLAGS) $(LDFLAGS)))
+HARDEN =
+else
+HARDENING_FLAGS = $(eval HARDENING_FLAGS := $(shell $(HARDENING_PROBE)))$(HARDENING_FLAGS)
+HARDEN = $(HARDENING_FLAGS) $(HARDENING_EXTRA)
+endif
+
+.PHONY: all test sanitize install clean boundscope test-sdk hardening-flags check-hardening
 all: $(BUILD)/manwise
 
 $(BUILD):
 	mkdir -p "$@"
 
 $(BUILD)/manwise: $(SOURCES) $(HEADERS) | $(BUILD)
-	$(CC) $(CPPFLAGS) $(CFLAGS) $(WARN) $(SOURCES) $(LDFLAGS) -o "$@"
+	$(CC) $(CPPFLAGS) $(CFLAGS) $(WARN) $(HARDEN) $(SOURCES) $(LDFLAGS) -o "$@"
 
 $(BUILD)/check-%: tests/c/check_%.c $(LIBRARY) $(HEADERS) | $(BUILD)
-	$(CC) $(CPPFLAGS) $(CFLAGS) $(WARN) $< $(LIBRARY) $(LDFLAGS) -o "$@"
+	$(CC) $(CPPFLAGS) $(CFLAGS) $(WARN) $(HARDEN) $< $(LIBRARY) $(LDFLAGS) -o "$@"
 
 # The scripted viewer also serves the pages in tests/fixtures.
 $(BUILD)/fake-man: tests/c/fake_man.c | $(BUILD)
-	$(CC) $(CPPFLAGS) -DMW_FIXTURES='"$(abspath tests/fixtures)"' -DMW_STUBS='"$(abspath $(BUILD))/pages"' $(CFLAGS) $(WARN) $< $(LDFLAGS) -o "$@"
+	$(CC) $(CPPFLAGS) -DMW_FIXTURES='"$(abspath tests/fixtures)"' -DMW_STUBS='"$(abspath $(BUILD))/pages"' $(CFLAGS) $(WARN) $(HARDEN) $< $(LDFLAGS) -o "$@"
 
 # The test server reads a scripted viewer and drops a stalled client sooner.
 $(BUILD)/test-server: $(SOURCES) $(HEADERS) $(BUILD)/fake-man | $(BUILD)
-	$(CC) $(CPPFLAGS) -DMW_MAN='"$(abspath $(BUILD)/fake-man)"' -DMW_FORMATTER='"$(abspath $(BUILD)/fake-man)"' -DMW_STALL_MS=1500.0 $(CFLAGS) $(WARN) $(SOURCES) $(LDFLAGS) -o "$@"
+	$(CC) $(CPPFLAGS) -DMW_MAN='"$(abspath $(BUILD)/fake-man)"' -DMW_FORMATTER='"$(abspath $(BUILD)/fake-man)"' -DMW_STALL_MS=1500.0 $(CFLAGS) $(WARN) $(HARDEN) $(SOURCES) $(LDFLAGS) -o "$@"
+
+hardening-flags:
+	@printf '%s\n' $(HARDEN)
+
+# Reads the built program and fails when a protection this host can provide is missing.
+check-hardening: $(BUILD)/manwise
+	$(PYTHON) scripts/python/check_hardening.py --cc "$(CC)" "$(BUILD)/manwise"
 
 test: $(BUILD)/manwise $(CHECKS) $(BUILD)/test-server
 	set -e; for check in $(CHECKS); do "$$check" all; done
 	$(PYTHON) tests/python/run.py "$(BUILD)"
 
 sanitize:
-	$(MAKE) test CC=clang BUILD=build/sanitize CFLAGS='-O1 -g -fsanitize=address,undefined -fno-omit-frame-pointer' LDFLAGS='-fsanitize=address,undefined'
+	$(MAKE) test CC=clang BUILD=build/sanitize HARDENING=0 CFLAGS='-O1 -g -U_FORTIFY_SOURCE -fsanitize=address,undefined -fno-sanitize-recover=undefined -fno-omit-frame-pointer' LDFLAGS='-fsanitize=address,undefined'
 
 boundscope:
 	$(PYTHON) scripts/python/check_boundscope.py
