@@ -785,11 +785,14 @@ static void failures(void) {
     assert(same(problem, "another process kept the file locked"));
     assert(waited >= MW_AUDIT_LOCK_MS * 0.9 && waited < 5000);
     assert_unchanged(data, size);
+    /* A check waits no longer, and does not read what it could not lock: a record
+     * that is being written would look like damage. */
     before = mw_now();
-    assert(mw_audit_check(path, &report) == 0 && report.records == 2 && mw_now() - before < 5000); /* Reading waits no longer. */
+    assert(mw_audit_check(path, &report) == 2 && !strcmp(report.reason, "another process kept it locked") && !report.records);
+    assert(mw_now() - before >= MW_AUDIT_LOCK_MS * 0.9 && mw_now() - before < 5000);
     /* The lock dies with its holder. */
     assert(!kill(holder, SIGKILL) && waitpid(holder, &status, 0) == holder);
-    assert(!try_note(a) && assert_chain() == 3);
+    assert(!seen_locked() && !try_note(a) && !seen_locked() && assert_chain() == 3);
     free(data);
 
     /* A file size limit, reached exactly or part of the way through a record: the

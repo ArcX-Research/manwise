@@ -373,10 +373,15 @@ class AuditTests(unittest.TestCase):
                 began = time.monotonic()
                 held = s.tool("read_manual", topic="test")["structuredContent"]
                 waited = time.monotonic() - began
+                # A check does not read a file that it cannot lock: it could see half a record.
+                checked = run("audit-verify", self.log, binary="manwise")
             finally:
                 os.close(holder)  # Which also gives the lock up.
             self.assertEqual((held["code"], "kept the file locked" in held["message"]), ("audit_error", True), held)
             self.assertTrue(0.2 < waited < 4, waited)  # The wait for the other process is bounded.
+            self.assertEqual((checked.returncode, checked.stdout), (2, ""), checked)
+            self.assertIn(f"cannot check the audit log {self.log}: another process kept it locked", checked.stderr)
+            self.assertEqual(verify(self.log), (0, {"status": "intact", "records": 2, "last_sha256": digest(self.log.read_bytes().splitlines()[-1])}))
             self.assertFalse(s.tool("read_manual", topic="test")["isError"])
             # Records taken from the end of the file are missed by the server that wrote them.
             whole = self.log.read_bytes()

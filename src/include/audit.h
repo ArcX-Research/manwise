@@ -34,7 +34,7 @@ void mw_audit_cancel(mw_server *server, const cJSON *id);
 void mw_audit_stop(mw_server *server); /* Calls never answered are recorded as cancelled first. */
 void mw_audit_close(mw_server *server);
 
-/* Verification: 0 when the chain is intact, 1 when it is damaged, 2 when the file cannot be read. */
+/* Verification: 0 when the chain is intact, 1 when it is damaged, 2 when the file cannot be read or stays locked. */
 int mw_audit_check(const char *path, mw_audit_report *report);
 int mw_audit_verify(const char *path); /* Prints the report as one JSON object. */
 

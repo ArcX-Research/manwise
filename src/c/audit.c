@@ -383,14 +383,16 @@ int mw_audit_check(const char *path, mw_audit_report *report) {
     memset(report, 0, sizeof(*report)); memcpy(report->last, MW_AUDIT_FIRST, 65);
     int fd = open(path, O_RDONLY | O_CLOEXEC | O_NONBLOCK);
     /* Appends happen under the write lock, so the size seen under a read lock ends on a whole record
-     * even while servers are writing. A copy on a file system without locks is still worth checking,
-     * so failing to lock is not an error. */
+     * even while servers are writing. Without the lock a record could be seen half written and be
+     * taken for damage, so a lock that other processes keep ends the check. A copy on a file system
+     * without locks is still worth checking, so a lock that cannot be asked for is not an error. */
     int regular = fd >= 0 && !fstat(fd, &st) && S_ISREG(st.st_mode);
-    int locked = regular && lock_file(fd, F_RDLCK, MW_AUDIT_LOCK_MS) > 0;
-    int sized = regular && !fstat(fd, &st);
-    if (locked) lock_file(fd, F_UNLCK, 0);
+    int locked = regular ? lock_file(fd, F_RDLCK, MW_AUDIT_LOCK_MS) : -1;
+    int sized = regular && locked && !fstat(fd, &st);
+    if (locked > 0) unlock_file(fd);
     if (!sized) {
-        report->reason = fd < 0 ? "it cannot be opened" : regular ? "it cannot be read" : "it is not a regular file";
+        report->reason = fd < 0 ? "it cannot be opened" : !regular ? "it is not a regular file" :
+            locked ? "it cannot be read" : "another process kept it locked";
         if (fd >= 0) close(fd);
         return 2;
     }
