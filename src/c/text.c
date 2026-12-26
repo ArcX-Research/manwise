@@ -179,12 +179,27 @@ cJSON *mw_excerpt(const char *text, size_t start, size_t count) {
     return r;
 }
 static unsigned char fold(unsigned char c) { return c >= 'A' && c <= 'Z' ? (unsigned char)(c + ('a' - 'A')) : c; }
-static int contains(const char *s, size_t n, const char *q) {
-    size_t m = strlen(q);
-    for (size_t i = 0; i < n && m <= n - i; i++) {
-        size_t j = 0;
-        while (j < m && fold((unsigned char)s[i+j]) == fold((unsigned char)q[j])) j++;
-        if (j == m) return 1;
+/* Knuth-Morris-Pratt. back[i] is how much of the phrase still matches after
+ * a mismatch that follows its first i + 1 bytes. */
+int mw_phrase_set(mw_phrase *p, const char *query) {
+    size_t m = strlen(query);
+    p->size = 0;
+    if (!m || m > sizeof(p->text)) return 0;
+    for (size_t i = 0; i < m; i++) p->text[i] = fold((unsigned char)query[i]);
+    p->back[0] = 0;
+    for (size_t i = 1, k = 0; i < m; i++) {
+        while (k && p->text[i] != p->text[k]) k = p->back[k - 1];
+        if (p->text[i] == p->text[k]) k++;
+        p->back[i] = (unsigned short)k;
+    }
+    p->size = m; return 1;
+}
+int mw_phrase_in(const mw_phrase *p, const char *text, size_t size) {
+    if (!p->size) return 0;
+    for (size_t i = 0, k = 0; i < size; i++) {
+        unsigned char c = fold((unsigned char)text[i]);
+        while (k && c != p->text[k]) k = p->back[k - 1];
+        if (c == p->text[k] && ++k == p->size) return 1;
     }
     return 0;
 }
@@ -193,10 +208,11 @@ cJSON *mw_find(const char *text, const char *query, size_t start, size_t count, 
     mw_add(r, "matches", matches);
     size_t line = 1, found = 0, bytes = 0;
     const char *p = text;
+    mw_phrase phrase; mw_phrase_set(&phrase, query);
     for (; *p;) {
         const char *end = strchr(p, '\n');
         size_t n = end ? (size_t)(end - p) + 1 : strlen(p);
-        if (line >= start && contains(p, n, query)) {
+        if (line >= start && mw_phrase_in(&phrase, p, n)) {
             if (found == count) break;
             size_t from = line > context ? line - context : 1;
             cJSON *match = mw_excerpt(text, from, line + context - from + 1);

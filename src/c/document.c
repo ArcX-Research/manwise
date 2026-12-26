@@ -16,6 +16,7 @@ struct mw_document {
     char line[MW_LINE_BYTES], utf8[4], struck[4], digest[65];
     unsigned char style[MW_LINE_BYTES];
     size_t used, pending, expected, lines, struck_size, cursor;
+    size_t unsure; /* One past an underscore whose style the next character decides; 0 for none. */
     uint64_t bytes, hidden, replaced;
     mw_sha256 hash;
     unsigned escape, struck_style;
@@ -79,7 +80,7 @@ static int commit(mw_document *d, int newline) {
     mw_sha256_update(&d->hash, d->line, d->used);
     if (newline) mw_sha256_update(&d->hash, "\n", 1);
     d->bytes += d->used + (newline ? 1U : 0U);
-    d->lines++; d->used = 0; d->split = 0; d->after_strike = 0;
+    d->lines++; d->used = 0; d->split = 0; d->after_strike = 0; d->unsure = 0;
     return 1;
 }
 static int append(mw_document *d, const char *s, size_t n, unsigned style) {
@@ -91,14 +92,38 @@ static int append(mw_document *d, const char *s, size_t n, unsigned style) {
     d->used += n; return 1;
 }
 /* The viewer prints bold as X\bX and underline as _\bX. */
+/* "_\b_" is a bold underscore and an underlined one alike. It takes the
+ * style of the text it continues; at the start of a word it is recorded as
+ * bold and left undecided until the text that follows it shows which. */
+static int undecided(const mw_document *d) {
+    size_t i = d->unsure ? d->unsure - 1 : d->used;
+    if (i >= d->used) return 0;
+    while (i < d->used && d->line[i] == '_' && d->style[i] == BOLD) i++;
+    return i == d->used; /* The undecided underscores still end the line so far. */
+}
 static int visible(mw_document *d, const char *s, size_t n) {
     unsigned style = 0;
+    int unsure = 0;
     if (d->after_strike) {
-        if (n == d->struck_size && !memcmp(s, d->struck, n)) style = d->struck_style | BOLD;
-        else if (d->struck_size == 1 && d->struck[0] == '_') style = d->struck_style | UNDER;
+        if (n == d->struck_size && !memcmp(s, d->struck, n)) {
+            style = d->struck_style | BOLD;
+            if (n == 1 && *s == '_' && !d->struck_style) {
+                unsigned before = d->used ? d->style[d->used - 1] : 0U;
+                if (before == UNDER) style = UNDER;
+                else if (!before || undecided(d)) unsure = 1;
+            }
+        } else if (d->struck_size == 1 && d->struck[0] == '_') style = d->struck_style | UNDER;
         d->after_strike = 0;
     }
-    return append(d, s, n, style);
+    if (unsure) { if (!undecided(d)) d->unsure = 0; }
+    else if (style && d->unsure) {
+        /* An unstyled character decides nothing: it may be the first half of an overstrike. */
+        if (style == UNDER && undecided(d)) memset(d->style + d->unsure - 1, (int)UNDER, d->used - (d->unsure - 1));
+        d->unsure = 0;
+    }
+    if (!append(d, s, n, style)) return 0;
+    if (unsure && !d->unsure) d->unsure = d->used;
+    return 1;
 }
 static int character(mw_document *d, unsigned char c);
 static int invalid_utf8(mw_document *d) {
@@ -191,9 +216,12 @@ int mw_document_seek(mw_document *d, size_t line) {
 }
 /* Lines are stored in order, so a file's position only moves when a caller
  * skipped this part of earlier lines. */
+/* Reads the line and the byte that ends it, so that reading the next line
+ * in order needs no seek. */
 static int line_bytes(FILE *file, const mw_line *record, char *into) {
     if (ftello(file) != (off_t)record->offset && fseeko(file, (off_t)record->offset, SEEK_SET)) return 0;
-    if (fread(into, 1, record->length, file) != record->length) return 0;
+    /* The last line of a document may have no end byte. */
+    if (fread(into, 1, (size_t)record->length + 1, file) < record->length) return 0;
     into[record->length] = '\0'; return 1;
 }
 int mw_document_next(mw_document *d, mw_line *line, char *text, unsigned char *style) {
@@ -224,26 +252,17 @@ cJSON *mw_document_excerpt(mw_document *d, size_t start, size_t count) {
     mw_add(r, "next_start_line", start + taken <= d->lines ? cJSON_CreateNumber((double)(start + taken)) : cJSON_CreateNull());
     mw_buffer_free(&b); return r;
 }
-static unsigned char fold(unsigned char c) { return c >= 'A' && c <= 'Z' ? (unsigned char)(c + ('a' - 'A')) : c; }
-static int contains(const char *s, const char *q) {
-    size_t n = strlen(s), m = strlen(q);
-    for (size_t i = 0; i < n && m <= n - i; i++) {
-        size_t j = 0;
-        while (j < m && fold((unsigned char)s[i+j]) == fold((unsigned char)q[j])) j++;
-        if (j == m) return 1;
-    }
-    return 0;
-}
 cJSON *mw_document_find(mw_document *d, const char *query, size_t start, size_t count, size_t context, double deadline) {
     cJSON *r = cJSON_CreateObject(), *matches = cJSON_CreateArray();
     mw_add(r, "matches", matches);
     size_t line = start, found = 0, bytes = 0;
+    mw_phrase phrase; mw_phrase_set(&phrase, query);
     if (!start || !d->finished || (start <= d->lines && !seek_line(d, start))) goto error;
     for (; line <= d->lines; line++) {
         if ((line - start) % 256 == 0 && mw_now() >= deadline) { failed(d, "timeout"); goto error; }
         char text[MW_LINE_BYTES + 2];
         if (!fgets(text, sizeof(text), d->text)) { failed(d, "storage_error"); goto error; }
-        if (!contains(text, query)) continue;
+        if (!mw_phrase_in(&phrase, text, strlen(text))) continue;
         if (found == count) break;
         off_t position = ftello(d->text);
         size_t from = line > context ? line - context : 1;

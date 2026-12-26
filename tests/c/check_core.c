@@ -1,4 +1,5 @@
 /* cases: parser text documents styles hidden digests boundaries fuzz */
+#undef NDEBUG /* These checks are assertions: they must never be compiled out. */
 #include "manwise.h"
 #include <assert.h>
 #include <stdint.h>
@@ -156,6 +157,58 @@ static void styles(void) {
     mw_document_free(d);
     puts("line style, indentation and sequential reading checks passed");
 }
+/* "_\b_" is a bold underscore and an underlined one alike; its neighbours decide. */
+static void underscores(void) {
+    const char *raw =
+        "_\b__\bi_\bn_\bi_\bt plain\n"                 /* underlined _init */
+        "_\bf_\bi_\bl_\be_\b__\bn_\ba_\bm_\be\n"      /* underlined file_name */
+        "S\bSS\bSL\bL_\b_r\bre\bea\bad\bd\n"          /* bold SSL_read */
+        "_\b_e\bex\bxi\bit\bt _\b_ x\n"               /* bold _exit, then a lone one */
+        "_\b__\b__\bi_\bn_\bi_\bt_\b__\b_\n";          /* underlined __init__ */
+    const unsigned expected[][9] = {
+        {2, 2, 2, 2, 2, 0, 0, 0, 0}, {2, 2, 2, 2, 2, 2, 2, 2, 2}, {1, 1, 1, 1, 1, 1, 1, 1, 9},
+        {1, 1, 1, 1, 1, 0, 1, 0, 0}, {2, 2, 2, 2, 2, 2, 2, 2, 9}};
+    mw_document *d = document_from(raw, strlen(raw));
+    char text[MW_LINE_BYTES + 1]; unsigned char style[MW_LINE_BYTES + 1];
+    assert(mw_document_lines(d) == 5 && mw_document_seek(d, 1));
+    for (size_t line = 0; line < 5; line++) {
+        assert(mw_document_next(d, NULL, text, style));
+        for (size_t i = 0; i < 9 && expected[line][i] != 9; i++) {
+            if (style[i] != expected[line][i]) fprintf(stderr, "line %zu \"%s\" byte %zu: style %u, expected %u\n", line + 1, text, i, style[i], expected[line][i]);
+            assert(style[i] == expected[line][i]);
+        }
+    }
+    assert(!strcmp(text, "__init__"));
+    mw_document_free(d);
+}
+static void phrases(void) {
+    mw_phrase p;
+    char long_query[258], text[4097];
+    assert(!mw_phrase_set(&p, "") && !mw_phrase_in(&p, "anything", 8));
+    assert(mw_phrase_set(&p, "AaB") && mw_phrase_in(&p, "xaaab", 5) && mw_phrase_in(&p, "AAB", 3) && !mw_phrase_in(&p, "aa b", 4));
+    assert(mw_phrase_in(&p, "aaaaab", 6) && !mw_phrase_in(&p, "aab", 2) && !mw_phrase_in(&p, "", 0));
+    assert(mw_phrase_set(&p, "abcabd") && mw_phrase_in(&p, "abcabcabd", 9) && !mw_phrase_in(&p, "abcabcabc", 9));
+    assert(mw_phrase_set(&p, "--no-x") && mw_phrase_in(&p, "  --NO-X  off", 13));
+    memset(long_query, 'x', 256); long_query[256] = '\0';
+    memset(text, 'x', sizeof(text));
+    assert(mw_phrase_set(&p, long_query) && mw_phrase_in(&p, text, 256) && !mw_phrase_in(&p, text, 255));
+    long_query[255] = 'y';
+    assert(mw_phrase_set(&p, long_query) && !mw_phrase_in(&p, text, sizeof(text)));
+    text[4096] = 'y'; assert(mw_phrase_in(&p, text, sizeof(text)));
+    memset(long_query, 'x', 257); long_query[257] = '\0';
+    assert(!mw_phrase_set(&p, long_query));
+    /* Every line of a large page nearly matches: the search still ends at once. */
+    size_t lines = 4000, size = lines * 2049;
+    char *page = malloc(size + 1); assert(page);
+    for (size_t i = 0; i < lines; i++) { memset(page + i * 2049, 'x', 2048); page[i * 2049 + 2048] = '\n'; }
+    page[size] = '\0';
+    memset(long_query, 'x', 255); long_query[255] = 'y'; long_query[256] = '\0';
+    mw_document *d = document_from(page, size);
+    double begun = mw_now();
+    cJSON *found = mw_document_find(d, long_query, 1, 20, 0, mw_now() + 60000);
+    assert(found && !cJSON_GetArraySize(cJSON_GetObjectItem(found, "matches")) && mw_now() - begun < 2000);
+    cJSON_Delete(found); mw_document_free(d); free(page);
+}
 static void hidden(void) {
     const uint32_t removed[] = {0x80, 0x9f, 0xad, 0x34f, 0x61c, 0x115f, 0x1160, 0x17b4, 0x180e, 0x200b, 0x200d,
         0x200e, 0x200f, 0x202a, 0x202e, 0x2060, 0x2064, 0x2066, 0x2069, 0x206f, 0x3164, 0xfe00, 0xfe0f, 0xfeff,
@@ -273,9 +326,9 @@ static void fuzz(void) {
 int main(int argc, char **argv) {
     const char *mode = argc > 1 ? argv[1] : "all";
     if (!strcmp(mode, "parser") || !strcmp(mode, "all")) parser();
-    if (!strcmp(mode, "text") || !strcmp(mode, "all")) text_cases();
+    if (!strcmp(mode, "text") || !strcmp(mode, "all")) { text_cases(); phrases(); }
     if (!strcmp(mode, "documents") || !strcmp(mode, "all")) documents();
-    if (!strcmp(mode, "styles") || !strcmp(mode, "all")) styles();
+    if (!strcmp(mode, "styles") || !strcmp(mode, "all")) { styles(); underscores(); }
     if (!strcmp(mode, "hidden") || !strcmp(mode, "all")) hidden();
     if (!strcmp(mode, "digests") || !strcmp(mode, "all")) digests();
     if (!strcmp(mode, "boundaries") || !strcmp(mode, "all")) boundaries();

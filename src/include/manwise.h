@@ -41,6 +41,7 @@
 #define MW_RESULT 65536U       /* Largest serialized tool result. */
 #define MW_SOURCE 32768U
 #define MW_SOURCE_FILE 8388608U /* Largest manual source file whose digest is taken. */
+#define MW_PATH 4096U           /* Longest manual file path. */
 #define MW_WIDTH "100"          /* Columns of formatted text. */
 #define MW_MAX_LINE 9007199254740991ULL /* Largest exact JSON integer. */
 #define MW_EXCERPT 24000U
@@ -90,7 +91,7 @@ typedef struct {
 typedef struct {
     char *path;       /* As the viewer resolved it. */
     char *root;       /* The manual directory that holds its section directory. */
-    char *real;       /* After following symbolic links. */
+    char *real;       /* After following symbolic links; not always in a manual directory. */
     char sha256[65];  /* Of the file's bytes; empty above MW_SOURCE_FILE. */
     uint64_t bytes;
     int64_t modified; /* Seconds since the epoch. */
@@ -203,11 +204,17 @@ int mw_section(const char *section);
 int mw_source_section(const char *path, size_t length, char section[17]);
 
 /* source.c */
+size_t mw_source_root(const char *path, size_t length); /* Of ROOT in ROOT/man<section>/<file>, else 0. */
 int mw_source_plain(const char *path, size_t length);
 const char *mw_source_inspect(const char *path, mw_source *source); /* NULL, or an error code. */
 void mw_source_free(mw_source *source);
 const char *mw_trust_name(int trust);
 cJSON *mw_excerpt(const char *text, size_t start, size_t count);
+/* A literal phrase prepared for finding it in many lines, letter case ignored.
+ * The time to search a line does not depend on how nearly the phrase matches. */
+typedef struct { unsigned char text[256]; unsigned short back[256]; size_t size; } mw_phrase;
+int mw_phrase_set(mw_phrase *phrase, const char *query); /* 0 when empty or over 256 bytes. */
+int mw_phrase_in(const mw_phrase *phrase, const char *text, size_t size);
 cJSON *mw_find(const char *text, const char *query, size_t start, size_t count, size_t context);
 
 /* document.c */

@@ -24,6 +24,7 @@ class Session:
         self.buffer = b""
         self.counter = 0
         self.modern = modern
+        self.exits = (0,)  # Exit statuses close() accepts; a test that makes the server fail widens it.
         if not modern:
             result = self.call("initialize", {
                 "protocolVersion": "2025-11-25", "capabilities": {},
@@ -96,6 +97,7 @@ class Session:
         self.process.stdout.close()
         self.process.stderr.close()
         assert "Sanitizer" not in err and "runtime error:" not in err, err
+        assert self.process.returncode in self.exits, f"server exited with {self.process.returncode}: {err}"
         return err
 
     def __enter__(self):
@@ -113,6 +115,18 @@ def wait_pids(directory, name="pids"):
             return [int(p) for p in path.read_text().split()]
         time.sleep(0.01)
     raise AssertionError("Fixture did not start")
+
+
+def assert_none_running(case, marker, server):
+    """No process but the server has MARKER (a test's own directory) in its command line."""
+    deadline = time.monotonic() + 3
+    while time.monotonic() < deadline:
+        found = subprocess.run(["pgrep", "-f", marker], capture_output=True, text=True).stdout.split()
+        found = [pid for pid in found if int(pid) != server.process.pid]
+        if not found:
+            return
+        time.sleep(0.05)
+    case.fail(f"Processes still running for {marker}: {found}")
 
 
 def assert_stopped(case, pids):

@@ -3,8 +3,9 @@
  *
  * Topics and sections must be exactly what the tool schema's patterns allow.
  * A manual file's path must be accepted exactly when it is ROOT/man<section>/
- * <file> spelled without control or shell characters, and the section read
- * from a path must always be a terminated, valid section or empty. */
+ * <file> spelled without control or shell characters or characters the text
+ * filter would change, and the section read from a path must always be a
+ * terminated, valid section or empty. */
 #include "manwise.h"
 #include <stdio.h>
 #include <stdlib.h>
@@ -77,17 +78,65 @@ static size_t file_section(const unsigned char *s, size_t n, char out[17]) {
     out[taken] = '\0';
     return taken;
 }
+/* The length of the well-formed UTF-8 sequence at s, or 0: Unicode Table 3-7. */
+static int tail(unsigned char c) { return c >= 0x80 && c <= 0xbf; }
+static size_t sequence(const unsigned char *s, size_t n) {
+    unsigned char lead = s[0];
+    if (lead < 0x80) return 1;
+    if (lead < 0xc2 || lead > 0xf4) return 0;
+    if (lead <= 0xdf) return n >= 2 && tail(s[1]) ? 2 : 0;
+    if (lead <= 0xef) {
+        if (n < 3 || !tail(s[2])) return 0;
+        if (lead == 0xe0) return s[1] >= 0xa0 && s[1] <= 0xbf ? 3 : 0;
+        if (lead == 0xed) return s[1] >= 0x80 && s[1] <= 0x9f ? 3 : 0;
+        return tail(s[1]) ? 3 : 0;
+    }
+    if (n < 4 || !tail(s[2]) || !tail(s[3])) return 0;
+    if (lead == 0xf0) return s[1] >= 0x90 && s[1] <= 0xbf ? 4 : 0;
+    if (lead == 0xf4) return s[1] >= 0x80 && s[1] <= 0x8f ? 4 : 0;
+    return tail(s[1]) ? 4 : 0;
+}
+static unsigned long decode(const unsigned char *s, size_t k) {
+    unsigned long c = k == 1 ? s[0] : s[0] & (0x7fUL >> k);
+    for (size_t i = 1; i < k; i++) c = c << 6 | (s[i] & 0x3fUL);
+    return c;
+}
+/* Characters beyond ASCII that the manual text filter removes or rewrites,
+ * taken from the Unicode 18.0.0 character database and not from
+ * mw_char_class: C1 controls, every Default_Ignorable_Code_Point, the
+ * interlinear annotation controls, the line and paragraph separators, every
+ * space but U+1680 and U+3000, the blank braille pattern, private use and
+ * every Noncharacter_Code_Point. */
+static int rewritten(unsigned long c) {
+    static const unsigned long ranges[][2] = {
+        {0x0080, 0x00a0}, {0x00ad, 0x00ad}, {0x034f, 0x034f}, {0x061c, 0x061c}, {0x115f, 0x1160},
+        {0x17b4, 0x17b5}, {0x180b, 0x180f}, {0x2000, 0x200f}, {0x2028, 0x202f}, {0x205f, 0x206f}, {0x2800, 0x2800},
+        {0x3164, 0x3164}, {0xe000, 0xf8ff}, {0xfdd0, 0xfdef}, {0xfe00, 0xfe0f}, {0xfeff, 0xfeff}, {0xffa0, 0xffa0},
+        {0xfff0, 0xfffb}, {0xfffe, 0xffff}, {0x1bca0, 0x1bca3}, {0x1d173, 0x1d17a}, {0x1fffe, 0x1ffff},
+        {0x2fffe, 0x2ffff}, {0x3fffe, 0x3ffff}, {0x4fffe, 0x4ffff}, {0x5fffe, 0x5ffff}, {0x6fffe, 0x6ffff},
+        {0x7fffe, 0x7ffff}, {0x8fffe, 0x8ffff}, {0x9fffe, 0x9ffff}, {0xafffe, 0xaffff}, {0xbfffe, 0xbffff},
+        {0xcfffe, 0xcffff}, {0xdfffe, 0xe0fff}, {0xefffe, 0x10ffff}
+    };
+    for (size_t i = 0; i < sizeof(ranges) / sizeof(ranges[0]); i++)
+        if (c >= ranges[i][0] && c <= ranges[i][1]) return 1;
+    return 0;
+}
 /* A path the viewers may be given: absolute, 1 to 4096 bytes, shaped
  * ROOT/man<section>/<file>, and free of control and shell characters. The one
- * exception is the file "[", the installed name of test(1): "[.1" and so on. */
+ * exception is the file "[", the installed name of test(1): "[.1" and so on.
+ * The reader is shown the path, so beyond ASCII it holds only well-formed
+ * characters that the manual text filter would keep as they are. */
 static int plain(const unsigned char *s, size_t n) {
     static const char shell[] = "$`\"'\\;&|<>()*?[]{}!~#";
     parts p = split(s, n);
     size_t where, length;
     if (n < 1 || n > 4096 || s[0] != '/' || p.slashes < 2 || p.file == n || !manual_directory(s, p, &where, &length)) return 0;
-    for (size_t i = 0; i < n; i++) {
-        if (s[i] == '[' && i == p.file && i + 1 < n && s[i + 1] == '.') continue;
-        if (s[i] < 0x20 || s[i] == 0x7f || memchr(shell, s[i], sizeof(shell) - 1)) return 0;
+    for (size_t i = 0; i < n;) {
+        size_t k = sequence(s + i, n - i);
+        int alias = s[i] == '[' && i == p.file && i + 1 < n && s[i + 1] == '.';
+        if (!k || (k > 1 && rewritten(decode(s + i, k)))) return 0;
+        if (k == 1 && !alias && (s[i] < 0x20 || s[i] == 0x7f || memchr(shell, s[i], sizeof(shell) - 1))) return 0;
+        i += k;
     }
     return 1;
 }
