@@ -48,7 +48,7 @@ int mw_source_plain(const char *path, size_t length) {
     size_t tail = length, slashes = 0;
     if (!length || length > MW_PATH || *path != '/') return 0;
     while (tail && slashes < 2) if (path[--tail] == '/') slashes++;
-    for (size_t i = 0; i < length; i++) {
+    for (size_t i = 1; i < length; i++) { /* The first character is already known to be '/'. */
         unsigned char c = (unsigned char)path[i];
         if (c < 32 || c == 127) return 0;
         if (c < 128) {
@@ -525,7 +525,7 @@ static int take(assembly *a, const char *named, const char *include_as, mw_buffe
     if (!mw_source_plain(r.real, strlen(r.real))) { mw_buffer_free(&stored); return stop(a, LOAD_NAME, include_as); }
     mw_sha256_init(&hash); mw_sha256_update(&hash, stored.data ? stored.data : "", stored.size); mw_sha256_final(&hash, digest);
     uint64_t bytes = stored.size;
-    for (size_t i = 0; i < PACKINGS && !format; i++)
+    for (size_t i = 0; stored.data && i < PACKINGS && !format; i++)
         if (stored.size >= packings[i].size && !memcmp(stored.data, packings[i].magic, packings[i].size)) format = &packings[i];
     if (format) {
         text->limit = (size_t)(MW_SOURCE_TEXT - a->text);
@@ -736,6 +736,9 @@ const char *mw_source_report(const char *report, size_t size, const char *candid
         if (flags[i] != '1') continue;
         if (kept) list[kept++] = '\n';
         memcpy(list + kept, line, length); kept += length;
+    }
+    if (!chosen_line || !mw_source_plain(chosen_line, chosen_length)) {
+        free(list); cJSON_Delete(root); return code;
     }
     size_t prefix = mw_source_root(chosen_line, chosen_length);
     source->path = mw_alloc(chosen_length + 1); memcpy(source->path, chosen_line, chosen_length);
