@@ -4,7 +4,7 @@
 #include <sys/utsname.h>
 
 /* The tool registry, and the schema and argument helpers tools share. */
-static const mw_tool *const registry[] = {&mw_search_tool, &mw_read_tool, &mw_find_tool, &mw_outline_tool, &mw_lookup_tool};
+static const mw_tool *const registry[] = {&mw_search_tool, &mw_read_tool, &mw_find_tool, &mw_outline_tool, &mw_lookup_tool, &mw_check_tool};
 #define TOOLS (sizeof(registry) / sizeof(registry[0]))
 
 const mw_tool *mw_tool_named(const char *name) {
@@ -71,7 +71,7 @@ int mw_arguments(mw_server *s, mw_call *c, const cJSON *args, const char *const 
         for (const char *p = v->string; *p && n < sizeof(name) - 3; p++)
             name[n++] = (unsigned char)*p < 32 || (unsigned char)*p > 126 || *p == '"' ? '?' : *p;
         name[n++] = '"'; name[n++] = '.'; name[n] = '\0';
-        return invalid(s, c, name, "Manwise takes manual names and line ranges; it never takes paths, flags or commands to run.");
+        return invalid(s, c, name, "Check the tool schema. Manwise reads manual topics and never runs a proposed command.");
     }
     return 1;
 }
