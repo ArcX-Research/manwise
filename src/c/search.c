@@ -15,9 +15,12 @@
  * are still checked here, and a name is kept only if read_manual would accept
  * it. Memory is fixed: the best MW_SEARCH_KEEP manuals are kept, in order. */
 
-/* How a query word matched a manual, best first. */
-enum { EXACT, PREFIX, NAME_WORD, TEXT_WORD, NAME_PART, TEXT_PART, MISS };
-#define ELSEWHERE 4U /* NAME_PART and TEXT_PART rank alike: the word is inside a longer one. */
+/* How a query word matched a manual, best first: it is the name; the name
+ * starts with it; it is a word of the name, or begins one ("sync" in
+ * "re-syncing"); it is a word of the description, or begins one ("compress"
+ * in "compression"); or it lies further inside a word of either. */
+enum { EXACT, PREFIX, NAME_WORD, NAME_START, TEXT_WORD, TEXT_START, NAME_PART, TEXT_PART, MISS };
+#define ELSEWHERE 6U /* NAME_PART and TEXT_PART rank alike. */
 
 typedef struct {
     char topic[129], section[17], text[MW_SEARCH_TEXT + 4];
@@ -52,16 +55,17 @@ static int fold_compare(const char *a, const char *b) {
         if (!x) return 0;
     }
 }
-/* Where a lower-case word occurs in text, ignoring ASCII case: 2 as a whole
- * word, 1 only inside a longer word, 0 nowhere. */
+/* Where a lower-case word occurs in text, ignoring ASCII case: 3 as a whole
+ * word, 2 at the start of a longer word, 1 only further inside one, 0 nowhere. */
 static int occurs(const char *text, size_t size, const char *word, size_t n) {
     int found = 0;
     for (size_t i = 0; n && n <= size && i <= size - n; i++) {
         size_t j = 0;
         while (j < n && lower((unsigned char)text[i + j]) == (unsigned char)word[j]) j++;
         if (j < n) continue;
-        if ((!i || !word_char((unsigned char)text[i - 1])) && (i + n == size || !word_char((unsigned char)text[i + n]))) return 2;
-        found = 1;
+        if (i && word_char((unsigned char)text[i - 1])) { if (!found) found = 1; continue; }
+        if (i + n == size || !word_char((unsigned char)text[i + n])) return 3;
+        found = 2;
     }
     return found;
 }
@@ -71,7 +75,7 @@ static unsigned char name_match(const char *name, size_t size, const char *word,
     size_t same = 0;
     while (same < n && lower((unsigned char)name[same]) == (unsigned char)word[same]) same++;
     if (same == n) return size == n ? EXACT : PREFIX;
-    return where == 2 ? NAME_WORD : NAME_PART;
+    return where == 3 ? NAME_WORD : where == 2 ? NAME_START : NAME_PART;
 }
 /* "git commit" names git-commit: the query words in order, with only
  * punctuation between them. */
@@ -107,14 +111,25 @@ static void rate(const mw_search *s, entry *e) {
     }
     if (s->whole && s->count > 1 && e->matched == s->count && joined(s, e->topic)) e->best = e->sum = EXACT;
 }
-/* Negative when a ranks before b: more query words matched, then the best
- * match of any word, then how well all the words matched together, then the
- * section, then the name. A shorter name comes first: cp before cpio, and git
- * before git-commit-tree, the plain tool before its relatives. Two entries
- * never share a topic and a section, so no two rank alike and the order never
+/* A manual the query names exactly, then one where a query word is or begins
+ * a word of the name or description, then one where it only lies inside a word. */
+static unsigned level(const entry *e) { return e->best == EXACT ? 0U : e->best < ELSEWHERE ? 1U : 2U; }
+/* Negative when a ranks before b. More query words matched come first, then
+ * the level above. An exact name leads whatever its section; among the
+ * manuals of the middle level the section decides before the kind of match,
+ * so that commands come first: whoever searches "copy" or "compress" mostly
+ * wants cp(1) or gzip(1), not the library functions whose names start with
+ * the word, and can ask for a section to get those. Then the best match of
+ * any word, how well all the words matched together, the section, and the
+ * name. A shorter name comes first: cp before cpio, and git before
+ * git-commit-tree, the plain tool before its relatives. Two entries never
+ * share a topic and a section, so no two rank alike and the order never
  * depends on how the index was sorted. */
 static int compare(const entry *a, const entry *b) {
+    unsigned first = level(a), second = level(b);
     if (a->matched != b->matched) return a->matched > b->matched ? -1 : 1;
+    if (first != second) return first < second ? -1 : 1;
+    if (first == 1U && a->order != b->order) return a->order < b->order ? -1 : 1;
     if (a->best != b->best) return a->best < b->best ? -1 : 1;
     if (a->sum != b->sum) return a->sum < b->sum ? -1 : 1;
     if (a->order != b->order) return a->order < b->order ? -1 : 1;
@@ -252,7 +267,7 @@ static void parse(mw_search *s, const char *line, size_t length, int cut) {
     memcpy(text, line + from, size);
     for (size_t i = 0; i < s->count; i++) {
         int where = occurs(text, size, s->folded[i], s->lengths[i]);
-        in_text[i] = where == 2 ? TEXT_WORD : where ? TEXT_PART : MISS;
+        in_text[i] = where == 3 ? TEXT_WORD : where == 2 ? TEXT_START : where ? TEXT_PART : MISS;
     }
     /* Names are read from the right, because a name without a section takes
      * the sections of the next name that has them: "a, b(3)" is a(3), b(3). */
@@ -349,7 +364,7 @@ cJSON *mw_search_result(const mw_search *s, size_t start, size_t limit) {
             if (e->match[i] == MISS) continue;
             cJSON *match = cJSON_CreateObject();
             mw_str(match, "word", s->words[i]);
-            mw_str(match, "in", e->match[i] == TEXT_WORD || e->match[i] == TEXT_PART ? "description" : "name");
+            mw_str(match, "in", e->match[i] == TEXT_WORD || e->match[i] == TEXT_START || e->match[i] == TEXT_PART ? "description" : "name");
             mw_push(matched, match);
         }
         mw_add(item, "matched", matched); mw_push(results, item);

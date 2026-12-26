@@ -68,12 +68,13 @@ static void formats(void) {
         "printf(1)                - formatted output", /* Listed again from a second manual directory. */
         NULL};
     mw_search *s = fed("printf", NULL, macos);
-    /* How the word matched, then the section, then shorter names first. */
-    expect(s, "printf(1) printf(3) printf_l(3) ber_printf(3) xprintf(5) fmtcheck(3) "
+    /* The exact names; then where the word is or begins a word, by section
+     * and by how it matched; then where it lies inside a word, shorter names first. */
+    expect(s, "printf(1) printf(3) xprintf(5) printf_l(3) ber_printf(3) fmtcheck(3) "
         "dprintf(3) fprintf(3) sprintf(3) vprintf(3) asprintf(3) snprintf(3) vdprintf(3) vfprintf(3) vsprintf(3) "
         "dprintf_l(3) fprintf_l(3) sprintf_l(3) vasprintf(3) vsnprintf(3) asprintf_l(3) snprintf_l(3) format(ntcl)");
     expect_detail(s, 1, "printf(1) formatted output [printf:name]");
-    expect_detail(s, 5, "xprintf(5) extensible printf [printf:description]");
+    expect_detail(s, 3, "xprintf(5) extensible printf [printf:description]");
     expect_detail(s, 23, "format(ntcl) Format a string in the style of sprintf [printf:description]");
     assert(number(s, "total_results") == 23 && number(s, "dropped_entries") == 0 && number(s, "truncated_entries") == 0);
     mw_search_free(s);
@@ -91,8 +92,8 @@ static void formats(void) {
         "aarch64-linux-gnu-objcopy (1) - copy and translate object files, and a description that the line width of printf c...",
         NULL};
     s = fed("printf", NULL, man_db);
-    expect(s, "printf(3) printf.h(3head) printf_arginfo_size_function(3type) register_printf_modifier(3) "
-        "aarch64-linux-gnu-objcopy(1) PA_FLAG_LONG_DOUBLE(3const) sprintf(3) asprintf(3)");
+    expect(s, "printf(3) aarch64-linux-gnu-objcopy(1) register_printf_modifier(3) printf.h(3head) "
+        "printf_arginfo_size_function(3type) PA_FLAG_LONG_DOUBLE(3const) sprintf(3) asprintf(3)");
     expect_detail(s, 7, "sprintf(3) formatted output conversion [printf:name]");
     assert(number(s, "dropped_entries") == 1); /* The name man-db shortened cannot be read. */
     mw_search_free(s);
@@ -150,9 +151,10 @@ static void lists(void) {
         "read(1p), read(3p), read(0p), read(p), read(o), read(l) - sections other systems use",
         NULL};
     s = fed("read", NULL, suffixes);
-    /* Exact names by section, then names that start with the word, hold it as a word or describe it. */
-    expect(s, "read(1p) read(2) read(3p) read(l) read(ntcl) readv(2) SSL_read(3ssl) SSL_read_ex(3ssl) Tcl_Read(3tcl) creatbyproc.d(1m) pread(2) "
-        "addch(3x) waddch(3x) echochar(3x) SSL_peek(3ssl) glReadPixels(3G) IO::Handle(3pm) Tcl_ReadChars(3tcl)");
+    /* Exact names by section. Then section by section: names that start with the word,
+     * hold it as a word or begin a word with it, and descriptions. */
+    expect(s, "read(1p) read(2) read(3p) read(l) read(ntcl) creatbyproc.d(1m) readv(2) pread(2) SSL_read(3ssl) SSL_read_ex(3ssl) "
+        "addch(3x) waddch(3x) echochar(3x) SSL_peek(3ssl) glReadPixels(3G) Tcl_Read(3tcl) Tcl_ReadChars(3tcl) IO::Handle(3pm)");
     assert(number(s, "dropped_entries") == 3); /* Sections 0p, p and o are not ones read_manual takes. */
     mw_search_free(s);
     s = fed("read", "3ssl", suffixes);
@@ -327,7 +329,9 @@ static void hostile(void) {
     puts("malformed, hostile and over-long index line checks passed");
 }
 static void ranking(void) {
-    /* One word: how it matched, then the section, then the name. */
+    /* One word: a manual of that name, whatever its section; then where the
+     * word is or begins a word, section by section and by how it matched
+     * within one; then where it lies inside a longer word. */
     const char *const tiers[] = {
         "recopy(1)                - in a name, inside a longer word",
         "pbcopy(8)                - provide copying and pasting",
@@ -341,10 +345,32 @@ static void ranking(void) {
         "Copy(3pm)                - the same name in other letters",
         NULL};
     mw_search *s = fed("copy", NULL, tiers);
-    expect(s, "copy(9) Copy(3pm) copy-tool(1) copyfile(3) git-copy(1) transfer::copy(n) scp(1) asr(8) recopy(1) pbcopy(8)");
+    expect(s, "copy(9) Copy(3pm) copy-tool(1) git-copy(1) scp(1) asr(8) pbcopy(8) copyfile(3) transfer::copy(n) recopy(1)");
+    expect_detail(s, 7, "pbcopy(8) provide copying and pasting [copy:description]"); /* The start of "copying" counts for more than the end of the name. */
     mw_search_free(s);
     s = fed("COPY", NULL, tiers); /* Letter case is ignored. */
-    expect(s, "copy(9) Copy(3pm) copy-tool(1) copyfile(3) git-copy(1) transfer::copy(n) scp(1) asr(8) recopy(1) pbcopy(8)");
+    expect(s, "copy(9) Copy(3pm) copy-tool(1) git-copy(1) scp(1) asr(8) pbcopy(8) copyfile(3) transfer::copy(n) recopy(1)");
+    mw_search_free(s);
+
+    /* A word that begins a longer word is found at a word, just below the
+     * whole word; further inside a word it comes last. Commands come before
+     * the library, however well a library name matches. */
+    const char *const starts[] = {
+        "gzip(1)                  - compression/decompression tool using Lempel-Ziv coding (LZ77)",
+        "zlib(3)                  - compression/decompression library",
+        "compress(1)              - compress and expand data",
+        "uncompress(1)            - expand data",
+        "zip(1)                   - package and compress (archive) files",
+        "compress_file(3)         - a library function whose name starts with the word",
+        "xz-compressor(1)         - a name in which the word begins a longer one",
+        NULL};
+    s = fed("compress", NULL, starts);
+    expect(s, "compress(1) xz-compressor(1) zip(1) gzip(1) compress_file(3) zlib(3) uncompress(1)");
+    expect_detail(s, 2, "xz-compressor(1) a name in which the word begins a longer one [compress:name]");
+    expect_detail(s, 4, "gzip(1) compression/decompression tool using Lempel-Ziv coding (LZ77) [compress:description]");
+    mw_search_free(s);
+    s = fed("compress", "3", starts); /* A section brings the library pages. */
+    expect(s, "compress_file(3) zlib(3)");
     mw_search_free(s);
 
     /* Sections: commands, administration, games, formats, overviews, calls,
