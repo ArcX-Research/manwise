@@ -38,7 +38,7 @@ static int signals(void) {
 }
 /* Run one tool call the way a client would, print its structured result, and
  * exit 0, or 1 when the tool reports an error. Used from scripts and hooks. */
-int mw_call_once(mw_server *s, const char *tool, const char *arguments) {
+int mw_call_once(mw_server *s, const char *tool, const char *arguments, cJSON **answer) {
     if (!signals()) return 2;
     cJSON *parsed = mw_parse(arguments, strlen(arguments));
     int object = cJSON_IsObject(parsed);
@@ -72,7 +72,10 @@ int mw_call_once(mw_server *s, const char *tool, const char *arguments) {
     cJSON *reply = s->output.size ? cJSON_ParseWithLength(s->output.data, s->output.size) : NULL;
     const cJSON *result = mw_get(reply, "result"), *failure = mw_get(reply, "error");
     const cJSON *data = mw_get(result, "structuredContent");
-    if (data) {
+    if (data && answer) {
+        status = cJSON_IsTrue(mw_get(result, "isError")) ? 1 : 0;
+        *answer = cJSON_Duplicate(data, 1);
+    } else if (data) {
         char *printed = cJSON_Print(data);
         if (!printed) mw_fatal("out of memory");
         status = puts(printed) == EOF || fflush(stdout) ? 2 : cJSON_IsTrue(mw_get(result, "isError")) ? 1 : 0;

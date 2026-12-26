@@ -25,3 +25,5 @@ reports
 .zed
 compile_flags.txt
 compile_commands.json
+handoff.md
+HANDOFF.md

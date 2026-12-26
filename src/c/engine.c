@@ -108,7 +108,9 @@ int mw_fetch_start(mw_server *s, mw_fetch *f, int phase) {
     char escaped[513]; size_t at = 0;
     char base_section[2] = {f->want.section[0], '\0'};
     const char *directory = "/";
-    mw_load load = {f->sources, f->subsection_fallback ? f->want.section : NULL, f->text ? fileno(f->text) : -1, s->trust};
+    /* A viewer can return a base page even when the explicit subsection
+     * lookup succeeds. Apply the same exact check on both resolver paths. */
+    mw_load load = {f->sources, f->want.section[1] ? f->want.section : NULL, f->text ? fileno(f->text) : -1, s->trust};
     mw_roots roots = {.path = s->manpath ? s->manpath : mw_manual_path(), .trust = s->trust, .index = phase == 0};
     int restrict_roots = phase < 2 && s->trust < MW_TRUST_SHARED;
     if (phase == 3 && s->trust < MW_TRUST_SHARED && redirected(f->sources, f->want.topic)) {
@@ -228,6 +230,74 @@ static int valid_sources(const char *text, size_t size) {
     }
     return count > 0;
 }
+/* Apple's resolver can hide name.3G behind name.3 in the same man3
+ * directory. Only after an explicit subsection lookup failed, add the
+ * exact sibling of a returned base name. Prefer all viewer results. The
+ * loader checks existence, trust, links and bytes as for any candidate. */
+static char *candidates(const mw_fetch *f, const char *out, size_t size) {
+#ifdef __APPLE__
+    if (f->subsection_fallback) {
+        mw_buffer list = {.limit = MW_SOURCE};
+        const char *section = f->want.section;
+        char suffix[sizeof(f->want.topic) + 8];
+        snprintf(suffix, sizeof(suffix), "/man%c/%s.%c", *section, f->want.topic, *section);
+        size_t base = strlen(suffix), extra = strlen(section + 1);
+        if (!mw_append(&list, out, size)) return mw_copy(out);
+        for (const char *p = out; *p; p += *p == '\n') {
+            size_t n = strcspn(p, "\n");
+            /* Match the literal /manN/topic.N suffix, never a redirected
+             * alias, a prefix of the topic or a different section. */
+            if (n >= base && n + extra <= MW_PATH && n + extra + 1 <= MW_SOURCE - list.size &&
+                !memcmp(p + n - base, suffix, base)) {
+                if (list.data[list.size - 1] != '\n') mw_append(&list, "\n", 1);
+                mw_append(&list, p, n);
+                mw_append(&list, section + 1, extra);
+            }
+            p += n;
+        }
+        return list.data;
+    }
+#else
+    /* man-db can replace an explicit name.3type link or .so stub with
+     * its target in a different section. Ask the loader to verify the
+     * original entry in the same manual tree. A missing entry must never
+     * turn a successful base-page lookup into a subsection match. */
+    const char *section = f->want.section;
+    if (section[1] && !f->subsection_fallback) {
+        static const char *const suffixes[] = {"", ".gz", ".bz2", ".xz", ".zst", ".Z", ".lzma", ".lz"};
+        mw_buffer list = {.limit = MW_SOURCE};
+        /* Keep an alias at its viewer position, ahead of later manual
+         * roots. Reserve space for every original path and separator. */
+        size_t spare = MW_SOURCE - size;
+        for (const char *p = out; *p; p += *p == '\n') {
+            size_t n = strcspn(p, "\n"), root = mw_source_root(p, n);
+            mw_append(&list, p, n);
+            char reported[17];
+            if (root && n <= MW_PATH && mw_source_section(p, n, reported) && strcmp(reported, section)) {
+                char path[MW_PATH + 1];
+                /* An alias may keep the topic while changing the section.
+                 * Numeric subsections can live in man3 or in man3type. */
+                int numeric = *section >= '0' && *section <= '9';
+                for (int variant = numeric; variant >= 0; variant--) {
+                    int dir = variant || !strcmp(section, "tcl") ? (int)strlen(section) : 1;
+                    for (size_t i = 0; i < sizeof(suffixes) / sizeof(*suffixes); i++) {
+                        int length = snprintf(path, sizeof(path), "%.*s%sman%.*s/%s.%s%s", (int)root, p,
+                                              root == 1 ? "" : "/", dir, section, f->want.topic, section, suffixes[i]);
+                        if (length <= 0 || (size_t)length >= sizeof(path) || (size_t)length + 1 > spare) break;
+                        mw_append(&list, "\n", 1);
+                        mw_append(&list, path, (size_t)length);
+                        spare -= (size_t)length + 1;
+                    }
+                }
+            }
+            p += n;
+            if (*p == '\n') mw_append(&list, "\n", 1);
+        }
+        return list.data;
+    }
+#endif
+    return mw_copy(out);
+}
 static const char *failure_message(const char *code) {
     return !strcmp(code, "storage_error") ? "Temporary manual storage failed; no partial page was cached." :
         "Manual lookup exceeded its deadline or diagnostic/source metadata limit; no partial page was cached.";
@@ -276,7 +346,7 @@ static void fetch_advance(mw_server *s, mw_fetch *f) {
         } else if (!(f->text = tmpfile())) { /* Unnamed, and closed in every child that starts a program. */
             supply.code = "storage_error"; supply.message = failure_message("storage_error");
         } else {
-            f->sources = mw_copy(out);
+            f->sources = candidates(f, out, p->out.size);
             mw_process_free(p);
             if (mw_fetch_start(s, f, 3)) return;
             supply.code = "backend_unavailable"; supply.message = "Cannot start the process that reads manual files.";

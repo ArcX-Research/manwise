@@ -1,4 +1,5 @@
 """A manual's files are read once, checked as they are read, and results say which files they were."""
+import gzip
 import hashlib
 import json
 import os
@@ -76,6 +77,59 @@ class SourceTests(unittest.TestCase):
         self.root = Path(self.directory.name).resolve()
         (self.root / "man1").mkdir()
         self.addCleanup(self.directory.cleanup)
+
+    def test_exact_subsection_beside_a_base_manual(self):
+        self.page("man3/wise.3", ".TH WISE 3\n.SH NAME\nwise - base manual\n")
+        exact = self.page("man3/wise.3G", ".TH WISE 3G\n.SH NAME\nwise - extended manual\n")
+        with Session(binary="manwise", args=["--manpath", str(self.root)]) as client:
+            data = client.tool("read_manual", topic="wise", section="3G")["structuredContent"]
+            self.assertIn("extended manual", data["text"])
+            self.assertEqual(data["section"], "3G")
+            self.assertEqual(data["source_sha256"], hashlib.sha256(exact.read_bytes()).hexdigest())
+            missing = client.tool("read_manual", topic="wise", section="3None")
+            self.refused(missing, "not_found")
+        exact.chmod(0o666)
+        self.refused(read(self.root, "--source-trust", "user", section="3G"), "untrusted_source")
+
+    @unittest.skipIf(DARWIN, "man-db resolves subsection links and includes before reporting the path")
+    def test_subsection_redirect_uses_the_installed_alias_and_its_own_section(self):
+        target = self.page("man7/types.7.gz", gzip.compress(b".TH TYPES 7\n.SH NAME\ntypes - alias target\n"))
+        stub = self.page("man3/wise.3type.gz", gzip.compress(b".so man7/types.7\n"))
+        link = stub.with_name("reference.3type.gz")
+        link.symlink_to("../man7/types.7.gz")
+        same = self.page("man3/types.3type.gz", stub.read_bytes())
+        other = self.page("man3type/alternate.3type.gz", stub.read_bytes())
+        # man-db prefers the full directory when both contain this subsection.
+        self.page("man3/alternate.3type.gz", stub.read_bytes())
+        for entry, topic in ((stub, "wise"), (link, "reference"), (same, "types"), (other, "alternate")):
+            result = read(self.root, "--source-trust", "user", topic=topic, section="3type")
+            self.assertFalse(result["isError"], result)
+            page = result["structuredContent"]
+            self.assertIn("alias target", page["text"])
+            self.assertEqual((page["section"], page["source"]), ("3type", str(entry)))
+            self.assertEqual(page["source_sha256"], digest(entry.read_bytes()))
+            if entry != link:
+                self.assertEqual(page["source_includes"], [{"source": str(target), "sha256": digest(target.read_bytes())}])
+            else:
+                self.assertEqual(page["source_real"], str(target))
+
+    @unittest.skipIf(DARWIN, "man-db reports the target of a subsection alias")
+    def test_subsection_alias_preserves_manual_root_order(self):
+        first, second = self.root / "first", self.root / "second"
+        for topic, a, b in (("wise", first, second), ("other", second, first)):
+            target = self.page(a / "man7/types.7", ".TH TYPES 7\n.SH NAME\ntypes - alias target\n")
+            alias = self.page(a / f"man3/{topic}.3type", ".so man7/types.7\n")
+            direct = self.page(b / f"man3/{topic}.3type", ".TH DIRECT 3type\n.SH NAME\ndirect - direct page\n")
+            # man-db can reorder roots. Follow the viewer's actual first result.
+            paths = subprocess.check_output(
+                ["man", "-M", f"{first}:{second}", "-a", "-w", "-S", "3type", "--", topic], text=True
+            ).splitlines()
+            entry, text = (alias, "alias target") if paths[0] in (str(target), str(alias)) else (direct, "direct page")
+            result = read((first, second), "--source-trust", "user", topic=topic, section="3type")
+            self.assertFalse(result["isError"], result)
+            page = result["structuredContent"]
+            self.assertEqual((page["section"], page["source"]), ("3type", str(entry)))
+            self.assertIn(text, page["text"])
 
     def page(self, relative, text=PAGE):
         path = self.root / relative

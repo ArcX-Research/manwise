@@ -274,6 +274,14 @@ static void digests(void) {
               "248d6a61d20638b8e5c026930c3e6039a33ce45964ff2167f6ecedd419db06c1");
     digest_of("a", 1, 1000000, "cdc76e5c9914fb9281a1c7e284d73e67f1809a48a497200e046d39ccc7112cd0");
     char block[200]; memset(block, 'q', sizeof(block));
+    /* Fixed independent answers at both sides of padding and block boundaries. */
+    digest_of(block, 55, 1, "85528b5baff5639cb8e7daca79d085ac29ac0978e873ed7527158616b2b6c379");
+    digest_of(block, 56, 1, "f8ce2f8d6990c639668fe404262f35ed72d8bb145ad6bae786af7284447386df");
+    digest_of(block, 63, 1, "9b49777003a4143d8c3f4d3002eb631c6bda8b030a3ccc87f8a21d5f61c89e87");
+    digest_of(block, 64, 1, "ee8e658590c9a5e119400a774415a01db104de1ee6e2c29ec69aa73ef46544d2");
+    digest_of(block, 65, 1, "2b6c3f7f12b1b12fc5409626dc4e5302d8d37082cbeddea7755eac43aba039c8");
+    digest_of(block, 119, 1, "c8bc8a6e9626586bb888ad131d44ed2bd37fc608e902904ade3c566c4208e6ca");
+    digest_of(block, 120, 1, "77a2d49d72a11e41678c51f8f0cb67f5cb570f30370c3aeffe266a0d1ee43209");
     for (size_t n = 0; n <= sizeof(block); n++) {
         mw_sha256 whole, pieces; char a[65], b[65];
         mw_sha256_init(&whole); mw_sha256_update(&whole, block, n); mw_sha256_final(&whole, a);

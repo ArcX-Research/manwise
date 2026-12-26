@@ -42,12 +42,19 @@ jobs:
           persist-credentials: false
       - name: Build the test image
         run: docker build --pull --no-cache -f tests/Dockerfile -t manwise-release:ci .
-      - name: Build, test and check the binary
+      - name: Build, test and package the binary
+        env:
+          TAG: ${{ github.event.release.tag_name }}
+          REPOSITORY: ${{ github.repository }}
         run: |
           test "$(uname -m)" = "$ARCH"
-          docker run --name manwise-release --init --network none manwise-release:ci \
-            sh -c 'gcc --version | head -n 1 && make test CC=gcc && make check-hardening CC=gcc'
+          docker run --name manwise-release --init --network none --env TAG --env REPOSITORY manwise-release:ci \
+            sh -ec 'gcc --version | head -n 1
+              make test CC=gcc CFLAGS=-O2
+              make check-hardening CC=gcc
+              python3 scripts/python/package.py --release-tag "$TAG" --repository "$REPOSITORY"'
           mkdir dist
+          docker cp manwise-release:/work/dist/. dist/
           docker cp manwise-release:/work/build/manwise "dist/manwise-linux-$ARCH"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
@@ -75,13 +82,16 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - name: Build, test and check the binary
+      - name: Build, test and package the binary
+        env:
+          TAG: ${{ github.event.release.tag_name }}
+          REPOSITORY: ${{ github.repository }}
         run: |
           test "$(uname -m)" = "$ARCH"
           cc --version
-          make test
+          make test CFLAGS=-O2
           make check-hardening
-          mkdir dist
+          python3 scripts/python/package.py --release-tag "$TAG" --repository "$REPOSITORY"
           cp build/manwise "dist/manwise-macos-$ARCH"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
@@ -134,9 +144,19 @@ jobs:
         run: |
           cd dist
           ls -l
-          test "$(find . -type f | wc -l)" -eq 5
+          # Four binaries, four bundles with matching registry records and one SBOM.
+          test "$(find . -type f | wc -l)" -eq 13
+          packages=()
+          for target in darwin-arm64 darwin-x86_64 linux-arm64 linux-x86_64; do
+            bundles=(manwise-*-"$target".mcpb)
+            test "${#bundles[@]}" -eq 1
+            metadata="${bundles[0]%.mcpb}.server.json"
+            test -f "${bundles[0]}" && test -f "$metadata" || exit 1
+            packages+=("${bundles[0]}" "$metadata")
+          done
           sha256sum manwise-linux-x86_64 manwise-linux-aarch64 manwise-macos-arm64 manwise-macos-x86_64 > ../binaries.sha256
-          sha256sum manwise-linux-x86_64 manwise-linux-aarch64 manwise-macos-arm64 manwise-macos-x86_64 manwise.spdx.json > SHA256SUMS
+          cp ../binaries.sha256 SHA256SUMS
+          sha256sum "${packages[@]}" manwise.spdx.json >> SHA256SUMS
           cat SHA256SUMS
       - name: Attest build provenance
         id: provenance

@@ -20,7 +20,7 @@
 #include <stdio.h>
 #include <sys/types.h>
 
-#define MW_VERSION "0.1.0"
+#define MW_VERSION "0.2.0"
 #define MW_MODERN "2026-07-28"
 #define MW_LEGACY "2025-11-25"
 #ifndef MW_MAN
@@ -279,6 +279,7 @@ const char *mw_document_error(const mw_document *document);
 int mw_document_styled(const mw_document *document);
 uint64_t mw_document_hidden(const mw_document *document);
 uint64_t mw_document_replaced(const mw_document *document);
+const char *mw_document_footer(const mw_document *document);
 const char *mw_document_digest(const mw_document *document);
 /* Sequential reading: seek to a one-based line, then take lines in order.
  * text and style may be NULL; otherwise each needs MW_LINE_BYTES + 1 bytes.
@@ -342,6 +343,9 @@ void mw_dispatch(mw_server *server, const char *data, size_t size);
 
 /* server.c */
 int mw_serve(mw_server *server);
-int mw_call_once(mw_server *server, const char *tool, const char *arguments);
+int mw_call_once(mw_server *server, const char *tool, const char *arguments, cJSON **answer);
+
+/* hook.c */
+int mw_hook(mw_server *server, const char *client);
 
 #endif

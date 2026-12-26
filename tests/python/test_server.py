@@ -257,6 +257,20 @@ class ManualTests(unittest.TestCase):
                 self.assertEqual(plain["other_sections"], [])
                 self.assertEqual(plain["section"], "1")
 
+    def test_successful_resolver_cannot_substitute_a_base_page_for_a_subsection(self):
+        with tempfile.TemporaryDirectory() as d:
+            root = Path(d).resolve()
+            (root / "man3").mkdir()
+            (root / "man3/multi.3").write_text("base manual\n")
+            # The scripted resolver reports success and lists multi.3 even for 3p.
+            with Session(args=["--manpath", str(root)]) as s:
+                for tool in ("read_manual", "outline_manual", "lookup_options"):
+                    reply = s.tool(tool, topic="multi", section="3p")
+                    self.assertTrue(reply["isError"], reply)
+                    self.assertEqual(reply["structuredContent"]["code"], "not_found")
+                base = s.tool("read_manual", topic="multi", section="3")["structuredContent"]
+                self.assertEqual(base["section"], "3")
+
     def test_fixture_pages_keep_their_layout_and_sections(self):
         with Session() as s:
             page = s.tool("read_manual", topic="demo")["structuredContent"]

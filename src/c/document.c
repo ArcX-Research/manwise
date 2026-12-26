@@ -8,12 +8,11 @@
 #define UNDER MW_STYLE_UNDER
 
 /* Text, styles and line records live in anonymous temporary files, not growing
- * RAM buffers. Only the unfinished line and at most one UTF-8 character are
- * held while the viewer is running. Closing/evicting a page releases the
+ * RAM buffers. Keep a short last nonblank line for version and date hints. Closing/evicting a page releases the
  * files. The style file holds one byte per text byte, at the same offsets. */
 struct mw_document {
     FILE *text, *index, *styles;
-    char line[MW_LINE_BYTES], utf8[4], struck[4], digest[65];
+    char line[MW_LINE_BYTES], utf8[4], struck[4], digest[65], footer[513];
     unsigned char style[MW_LINE_BYTES];
     size_t used, pending, expected, lines, struck_size, cursor;
     size_t unsure; /* One past an underscore whose style the next character decides; 0 for none. */
@@ -70,6 +69,13 @@ static int commit(mw_document *d, int newline) {
         if (all) flags |= MW_LINE_BOLD_ALL;
         if (any) { flags |= MW_LINE_STYLED; d->styled = 1; }
         if (!d->style[indent]) end = 0;
+    }
+    if (!(flags & MW_LINE_BLANK)) {
+        d->footer[0] = 0;
+        if (!d->split && d->used < sizeof(d->footer)) {
+            memcpy(d->footer, d->line, d->used);
+            d->footer[d->used] = 0;
+        }
     }
     record.offset = d->bytes; record.length = (uint16_t)d->used; record.indent = (uint16_t)indent;
     record.styled = (uint16_t)end; record.flags = (uint16_t)flags;
@@ -193,6 +199,7 @@ const char *mw_document_error(const mw_document *d) { return d && d->error ? d->
 int mw_document_styled(const mw_document *d) { return d && d->styled; }
 uint64_t mw_document_hidden(const mw_document *d) { return d ? d->hidden : 0; }
 uint64_t mw_document_replaced(const mw_document *d) { return d ? d->replaced : 0; }
+const char *mw_document_footer(const mw_document *d) { return d && d->finished ? d->footer : ""; }
 const char *mw_document_digest(const mw_document *d) { return d && d->finished ? d->digest : ""; }
 
 static int record_at(mw_document *d, size_t line, mw_line *record) {
