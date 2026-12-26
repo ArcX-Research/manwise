@@ -31,9 +31,9 @@ static int protect_descriptors(void) {
     closedir(directory);
     return ok;
 }
-/* Runs argv[0] in its own process group, in the given directory, with a fixed
- * environment, only the standard descriptors and the sandbox chosen for what
- * the child is for. */
+/* Runs argv[0] in its own session and process group, in the given directory,
+ * with a fixed environment, only the standard descriptors and the sandbox
+ * chosen for what the child is for. */
 int mw_spawn(mw_process *p, char *const *argv, const char *directory, double deadline, const mw_child *child) {
     int out[2], err[2];
     memset(p, 0, sizeof(*p)); p->out_fd = -1; p->err_fd = -1;
@@ -47,7 +47,10 @@ int mw_spawn(mw_process *p, char *const *argv, const char *directory, double dea
         action.sa_handler = SIG_DFL; sigemptyset(&action.sa_mask);
         sigaction(SIGTERM, &action, NULL); sigaction(SIGINT, &action, NULL); sigaction(SIGPIPE, &action, NULL);
         sigset_t mask; sigemptyset(&mask); sigprocmask(SIG_SETMASK, &mask, NULL);
-        if (setpgid(0, 0) || chdir(directory)) _exit(126);
+        /* A new session has no controlling terminal: a viewer that can open
+         * the user's terminal could type commands into it, whatever else is
+         * denied. The session's process group is the one stopped below. */
+        if (setsid() < 0 || chdir(directory)) _exit(126);
         int nullfd = open("/dev/null", O_RDONLY);
         if (nullfd < 0 || dup2(nullfd, 0) < 0 || dup2(out[1], 1) < 0 || dup2(err[1], 2) < 0) _exit(126);
         if (nullfd > 2) close(nullfd);
@@ -72,8 +75,8 @@ int mw_spawn(mw_process *p, char *const *argv, const char *directory, double dea
     }
     close(out[1]); close(err[1]);
     if (pid < 0) { close(out[0]); close(err[0]); return 0; }
+    /* Until the child has made its session, stopping it reaches the child alone, which is all there is. */
     p->pid = pid; p->out_fd = out[0]; p->err_fd = err[0]; p->deadline = deadline;
-    if (setpgid(pid, pid) && errno != EACCES && errno != ESRCH) { mw_process_stop(p); return 0; }
     if (fcntl(out[0], F_SETFL, O_NONBLOCK) || fcntl(err[0], F_SETFL, O_NONBLOCK)) {
         mw_process_stop(p); return 0;
     }

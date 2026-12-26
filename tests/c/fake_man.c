@@ -120,6 +120,9 @@ static int reach(const char *root) {
     may("udp", fd >= 0 && !sendto(fd, "", 0, 0, (struct sockaddr *)&discard, sizeof(discard)));
     if (fd >= 0) close(fd);
     may("signal", !kill(getppid(), 0)); /* Signal 0 only asks whether one could be sent. */
+    fd = open("/dev/tty", O_RDONLY | O_NOCTTY); /* The terminal the server was started from, if any. */
+    may("terminal", fd >= 0);
+    if (fd >= 0) close(fd);
     /* The server's environment, which may hold what its user keeps from others. */
 #ifdef __APPLE__
     static char block[65536];

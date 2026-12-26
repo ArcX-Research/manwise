@@ -4,17 +4,20 @@ A host without a sandbox, or one where these tests already run inside one,
 serves manuals at a lower level. Each test checks what that level promises and
 says so when a check could not run.
 """
+import fcntl
 import json
 import os
 from pathlib import Path
+import pty
 import re
 import subprocess
 import sys
 import tempfile
+import termios
 import time
 import unittest
 
-from harness import BUILD, Session, assert_stopped
+from harness import BUILD, UNCONFINED, Session, assert_stopped
 
 OUTSIDE = "OUTSIDE-THE-MANUALS-4711"
 INSIDE = "INSIDE-THE-MANUALS-2718"
@@ -224,6 +227,7 @@ class ReachTests(Manuals):
         # The control: every attempt the scripted formatter makes succeeds when Manwise denies nothing.
         report, _ = self.reach("--sandbox", "off")
         self.assertEqual(report["create"], "allowed", report)
+        self.assertEqual(report.pop("terminal"), "denied")  # A viewer never has one: see TerminalTests.
         stopped = sorted(name for name, outcome in report.items() if outcome != "allowed")
         if stopped:
             self.skipTest(f"no comparison: something other than Manwise already denies its viewers {', '.join(stopped)} on this host")
@@ -263,6 +267,39 @@ class ReachTests(Manuals):
         self.assertEqual(result["structuredContent"]["code"], "sandbox_error")
         self.assertIn("was not run", result["structuredContent"]["message"])
         self.assertIn("manwise: sandbox: a viewer was not run: scripted refusal", log)
+
+
+class TerminalTests(Manuals):
+    """A process that can open the user's terminal can type commands into it, so a viewer has none."""
+
+    def terminal(self):
+        """What makes a new pseudo-terminal the controlling terminal of a process about to start."""
+        try:
+            master, terminal = pty.openpty()
+        except OSError as error:
+            self.skipTest(f"not checked: this host has no pseudo-terminal to start the server from ({error})")
+        self.addCleanup(os.close, master)
+        self.addCleanup(os.close, terminal)
+
+        def adopt():
+            os.setsid()
+            fcntl.ioctl(terminal, termios.TIOCSCTTY, 0)
+        return {"preexec_fn": adopt, "pass_fds": (terminal,)}
+
+    def test_viewer_cannot_open_the_terminal_the_server_was_started_from(self):
+        # The control: started from a terminal itself, the scripted viewer opens it.
+        (self.root / "man1/reach.1").write_text("")
+        direct = subprocess.run([str(BUILD / "fake-man"), str(self.root / "man1/reach.1")], stdin=subprocess.DEVNULL,
+                                capture_output=True, text=True, timeout=10, **self.terminal())
+        self.assertIn("terminal allowed", direct.stdout, direct.stderr)
+        # Started by the server, it cannot, even with the sandbox off.
+        session = Session(binary="test-server", args=["--manpath", str(self.root), *UNCONFINED], **self.terminal())
+        try:
+            text = session.tool("read_manual", topic="reach")["structuredContent"]["text"]
+        finally:
+            session.close()
+        self.assertIn("terminal denied", text)
+        self.assertIn("create allowed", text)
 
 
 @unittest.skipUnless(sys.platform == "darwin", "not checked: only macOS has sandbox-exec to start the server inside a sandbox")
