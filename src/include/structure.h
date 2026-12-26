@@ -58,7 +58,7 @@ typedef struct {
 
 #define MW_NAME_OPTION 1U        /* Starts with - or +. */
 #define MW_NAME_SYNOPSIS 2U      /* Listed by the synopsis. */
-#define MW_NAME_INHERITED 4U     /* The argument is printed after a later alias in the same term. */
+#define MW_NAME_INHERITED 4U     /* The argument is printed after another alias in the same term. */
 #define MW_NAME_FROM_SYNOPSIS 8U /* The term shows no argument; the synopsis does. */
 #define MW_NAME_NUMERIC 16U      /* Stands for any number, such as -<number>. */
 #define MW_NAME_EXPANDED 32U     /* Written in a short form such as --[no-]verify, [-+]O or -0 ... -9. */

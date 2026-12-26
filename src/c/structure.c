@@ -728,6 +728,17 @@ static int option_names(const builder *b, const row *r, unsigned from, unsigned 
                                         given->kind == MW_ARGUMENT_OPTIONAL ? MW_ATTACH_DIRECT : MW_ATTACH_SPACE);
         }
     }
+    /* The other order, as rsync prints it: --rsh=COMMAND, -e. Only a one-letter
+     * alias takes the argument: a long name there shows its own or takes none. */
+    if (*count > 1 && *count <= 5 && specs[0].length > 2 && specs[0].kind != MW_ARGUMENT_NONE) {
+        const spec *given = &specs[0];
+        for (size_t q = 1; q < *count; q++) {
+            if (specs[q].kind != MW_ARGUMENT_NONE || specs[q].length != 2 || specs[q].name[0] != '-') continue;
+            specs[q].kind = given->kind; specs[q].argument = given->argument; specs[q].argument_length = given->argument_length;
+            specs[q].flags |= MW_NAME_INHERITED;
+            specs[q].attach = (uint8_t)(given->kind == MW_ARGUMENT_OPTIONAL ? MW_ATTACH_DIRECT : MW_ATTACH_SPACE);
+        }
+    }
     return 1;
 }
 /* A file mode as ls or zipinfo prints it is not an option: -rw-r--r--, -rw-a--.

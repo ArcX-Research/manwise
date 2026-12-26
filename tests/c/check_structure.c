@@ -300,6 +300,21 @@ static void terms(void) {
         "t|7|7|10|-m, --max-time <seconds>|o\nt|12|12|13|--no-buffer|o\nt|15|15|16|-o, --output <file>|o\n"
         "n|-m|defined|required|space|<seconds>\nn|--max-time|defined|required|space|<seconds>\n"
         "n|--no-buffer|defined|none|-|\nn|-o|defined|required|space|<file>\nx|--connect-timeout\nc|3|3|5|0");
+    /* The name that shows the argument may come first. A long alias then shows its own. */
+    check("an alias after the argument",
+        HEAD "OPTIONS\n"
+        "       --rsh=COMMAND, -e\n"
+        "              Choose the remote shell.\n\n"
+        "       --verbose, -v\n"
+        "              Say more.\n\n"
+        "       --compress-level=NUM, --zl=NUM\n"
+        "              Set the level.\n\n"
+        "       --sparse=WHEN, --no-sparse\n"
+        "              Handle sparse files.\n",
+        "n|--rsh|defined|required|equals|COMMAND\nn|-e|defined|required|space|COMMAND\n"
+        "n|--verbose|defined|none|-|\nn|-v|defined|none|-|\n"
+        "n|--compress-level|defined|required|equals|NUM\nn|--zl|defined|required|equals|NUM\n"
+        "n|--sparse|defined|required|equals|WHEN\nn|--no-sparse|defined|none|-|");
     /* A line that continues a paragraph or a description is no term, whatever it starts with;
      * two spaces after a full stop are sentence spacing, not the gap after a term. */
     check("paragraph lines",
