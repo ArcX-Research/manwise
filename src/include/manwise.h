@@ -343,6 +343,9 @@ void mw_dispatch(mw_server *server, const char *data, size_t size);
 
 /* server.c */
 int mw_serve(mw_server *server);
-int mw_call_once(mw_server *server, const char *tool, const char *arguments);
+int mw_call_once(mw_server *server, const char *tool, const char *arguments, cJSON **answer);
+
+/* hook.c */
+int mw_hook(mw_server *server, const char *client);
 
 #endif

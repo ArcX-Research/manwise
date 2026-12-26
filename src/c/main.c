@@ -16,7 +16,8 @@ static const char help[] =
     "Manwise - System manuals for informed agents\n\n"
     "Usage: manwise [serve] [OPTIONS]\n"
     "       manwise call TOOL ['{JSON arguments}'] [OPTIONS]\n"
-    "       manwise client-config [OPTIONS]\n"
+    "       manwise client-config [--ssh HOST] [OPTIONS]\n"
+    "       manwise hook --client NAME [OPTIONS]\n"
     "       manwise doctor [OPTIONS]\n"
     "       manwise audit-verify FILE\n"
     "       manwise --help | --version\n\n"
@@ -24,6 +25,9 @@ static const char help[] =
     "call           Run one tool and print its result as JSON, for scripts and\n"
     "               hooks. Exits 0, or 1 when the tool reports an error.\n"
     "client-config  Print connection JSON using this executable's absolute path.\n"
+    "--ssh HOST     Generate stdio settings for a trusted SSH alias or user@host.\n"
+    "hook           Read a failed shell tool event from stdin. Use --client\n"
+    "               claude-code, codex or gemini for advisory feedback.\n"
     "doctor         Print what the server finds on this host, as JSON: the viewer,\n"
     "               the formatter and the sandbox their processes run in.\n"
     "audit-verify   Check an audit log's chain of records and print the outcome as\n"
@@ -42,8 +46,8 @@ static const char help[] =
     "               Append a record of every tool call, and of the manual file it\n"
     "               served, to this file (absolute path). A call that cannot be\n"
     "               recorded is refused.\n"
-    "Manuals are streamed to temporary storage without a whole-page byte limit.\n\n"
-    "Tools: search_manuals, read_manual, find_in_manual, outline_manual, lookup_options.\n"
+    "Manual sources are limited to 8 MiB each and 32 MiB assembled.\n\n"
+    "Tools: search_manuals, read_manual, find_in_manual, outline_manual, lookup_options, check_command.\n"
     "Requires macOS or Linux with /usr/bin/man. No documented command is executed.\n";
 
 static char *executable_path(const char *arg) {
@@ -80,7 +84,17 @@ int main(int argc, char **argv) {
     if (atexit(cleanup)) return 2;
     int config = argc > 1 && !strcmp(argv[1], "client-config"), call = argc > 1 && !strcmp(argv[1], "call");
     int report = argc > 1 && !strcmp(argv[1], "doctor"), sandbox = MW_SANDBOX_AUTO;
-    int begin = argc > 1 && (config || call || report || !strcmp(argv[1], "serve")) ? 2 : 1;
+    int hook = argc > 1 && !strcmp(argv[1], "hook");
+    if (hook && (argc < 4 || strcmp(argv[2], "--client"))) { fputs(help, stderr); return 2; }
+    const char *host = config && argc >= 4 && !strcmp(argv[2], "--ssh") ? argv[3] : NULL;
+    if (host) {
+        const char *login = strchr(host, '@');
+        const char *valid = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789@_.-";
+        if (!*host || *host == '-' || strlen(host) > 255 || host[strspn(host, valid)] ||
+            (login && (login == host || !login[1] || login[1] == '-' || strchr(login + 1, '@'))))
+            mw_fatal("--ssh needs a host alias or user@host");
+    }
+    int begin = hook || host ? 4 : argc > 1 && (config || call || report || !strcmp(argv[1], "serve")) ? 2 : 1;
     const char *positional[2] = {NULL, "{}"}; size_t positionals = 0;
     const char *audit = NULL;
     if (argc == 2 && !strcmp(argv[1], "--help")) { fputs(help, stdout); return 0; }
@@ -93,8 +107,8 @@ int main(int argc, char **argv) {
     for (int i = begin; i < argc; i++) {
         if (!strcmp(argv[i], "--manpath") && i + 1 < argc) {
             const char *dir = argv[++i]; struct stat st;
-            char *resolved = *dir == '/' ? realpath(dir, NULL) : NULL;
-            if (!resolved || strchr(resolved, ':') || stat(resolved, &st) || !S_ISDIR(st.st_mode)) {
+            char *resolved = *dir == '/' ? (host ? mw_copy(dir) : realpath(dir, NULL)) : NULL;
+            if (!resolved || strchr(resolved, ':') || (!host && (stat(resolved, &st) || !S_ISDIR(st.st_mode)))) {
                 free(resolved); mw_buffer_free(&path); mw_fatal("--manpath needs an absolute directory without ':'");
             }
             if ((path.size && !mw_append(&path, ":", 1)) || !mw_append(&path, resolved, strlen(resolved))) {
@@ -104,7 +118,7 @@ int main(int argc, char **argv) {
         } else if (!strcmp(argv[i], "--timeout-ms") && i + 1 < argc) {
             char *end = NULL; const char *value = argv[++i]; errno = 0;
             unsigned long n = strtoul(value, &end, 10);
-            if (errno || !*value || *end || n < 100 || n > 10000) { mw_buffer_free(&path); mw_fatal("timeout must be 100-10000 milliseconds"); }
+            if (errno || !*value || value[strspn(value, "0123456789")] || *end || n < 100 || n > 10000) { mw_buffer_free(&path); mw_fatal("timeout must be 100-10000 milliseconds"); }
             server.timeout_ms = (unsigned)n;
         } else if (!strcmp(argv[i], "--source-trust") && i + 1 < argc) {
             const char *level = argv[++i];
@@ -124,11 +138,24 @@ int main(int argc, char **argv) {
     server.manpath = path.data;
     if (call && !positionals) { fputs(help, stderr); return 2; }
     if (config) {
-        char *binary = executable_path(argv[0]); if (!binary) mw_fatal("cannot resolve executable path");
+        char *binary = host ? mw_copy("ssh") : executable_path(argv[0]); if (!binary) mw_fatal("cannot resolve executable path");
         cJSON *root = cJSON_CreateObject(), *servers = cJSON_CreateObject(), *entry = cJSON_CreateObject(), *args = cJSON_CreateArray();
         mw_str(entry, "command", binary); free(binary);
+        if (host) {
+            const char *const ssh[] = {"-T", "-oBatchMode=yes", "--", host, "manwise", NULL};
+            for (size_t i = 0; ssh[i]; i++) mw_push(args, cJSON_CreateString(ssh[i]));
+        }
         mw_push(args, cJSON_CreateString("serve"));
-        for (int i = begin; i < argc; i++) mw_push(args, cJSON_CreateString(argv[i]));
+        for (int i = begin; i < argc; i++) {
+            /* ssh joins remote words into shell text. Restrict every word,
+             * including remote paths, to this literal alphabet. */
+            const char *safe = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789/_+.-";
+            if (host && argv[i][strspn(argv[i], safe)]) {
+                cJSON_Delete(root); cJSON_Delete(servers); cJSON_Delete(entry); cJSON_Delete(args);
+                mw_fatal("use simple remote paths without spaces or shell syntax");
+            }
+            mw_push(args, cJSON_CreateString(argv[i]));
+        }
         mw_add(entry, "args", args); mw_add(servers, "manwise", entry); mw_add(root, "mcpServers", servers);
         char *text = cJSON_Print(root); if (!text) mw_fatal("out of memory");
         puts(text); free(text); cJSON_Delete(root); return 0;
@@ -139,7 +166,8 @@ int main(int argc, char **argv) {
     if (report) return doctor();
     if (!mw_sandbox_accept()) return 2;
     if (audit) mw_audit_start(&server, audit);
-    int status = call ? mw_call_once(&server, positional[0], positional[1]) : mw_serve(&server);
+    int status = hook ? mw_hook(&server, argv[3]) :
+                 call ? mw_call_once(&server, positional[0], positional[1], NULL) : mw_serve(&server);
     mw_audit_stop(&server);
     return status;
 }
