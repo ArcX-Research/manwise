@@ -113,6 +113,19 @@ class SourceTests(unittest.TestCase):
             else:
                 self.assertEqual(page["source_real"], str(target))
 
+    @unittest.skipIf(DARWIN, "man-db reports the target of a subsection alias")
+    def test_subsection_alias_preserves_manual_root_order(self):
+        self.page("first/man7/types.7", ".TH TYPES 7\n.SH NAME\ntypes - alias target\n")
+        alias = self.page("first/man3/wise.3type", ".so man7/types.7\n")
+        direct = self.page("second/man3/wise.3type", ".TH WISE 3type\n.SH NAME\nwise - direct page\n")
+        first, second = self.root / "first", self.root / "second"
+        for roots, entry, text in (((first, second), alias, "alias target"), ((second, first), direct, "direct page")):
+            result = read(roots, "--source-trust", "user", section="3type")
+            self.assertFalse(result["isError"], result)
+            page = result["structuredContent"]
+            self.assertEqual((page["section"], page["source"]), ("3type", str(entry)))
+            self.assertIn(text, page["text"])
+
     def page(self, relative, text=PAGE):
         path = self.root / relative
         path.parent.mkdir(parents=True, exist_ok=True)
