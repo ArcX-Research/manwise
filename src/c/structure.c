@@ -64,7 +64,8 @@ typedef struct {
 
 typedef struct {
     mw_structure *s; mw_document *d;
-    row *rows; size_t head, count, read, blanks; int ended;
+    row *rows; size_t head, count, read, blanks; int ended, expired;
+    double deadline;
     size_t last, before;       /* The last two non-blank lines seen. */
     unsigned last_indent; int last_kind, last_colon; uint32_t last_term;
     uint32_t section, subsection; unsigned here; /* Heading flags in force. */
@@ -220,6 +221,8 @@ static row *ahead(const builder *b, size_t k) { return k < b->count ? &b->rows[(
 static void fill(builder *b) {
     while (b->count < WINDOW && !b->ended) {
         row *r = &b->rows[(b->head + b->count) % WINDOW];
+        /* The clock is read every few hundred lines, blank ones too, not for each one. */
+        if (b->read % 256 == 255 && mw_now() >= b->deadline) { b->expired = b->ended = 1; break; }
         if (!mw_document_next(b->d, &r->record, r->text, r->style)) { b->ended = 1; break; }
         b->read++;
         /* The rest of an over-long line belongs to the line before it. */
@@ -1336,17 +1339,16 @@ mw_structure *mw_structure_build(mw_document *document, double deadline, const c
     mw_structure *s = calloc(1, sizeof(*s));
     row *rows = calloc(WINDOW + 1, sizeof(*rows)); /* The window, and one row to join two lines in. */
     if (!b || !s || !rows) mw_fatal("out of memory");
-    b->s = s; b->d = document; b->rows = rows;
+    b->s = s; b->d = document; b->rows = rows; b->deadline = deadline;
     b->section = b->subsection = ABSENT;
     s->styled = mw_document_styled(document); s->lines = mw_document_lines(document);
     s->name_heading = s->synopsis_heading = MW_STRUCTURE_NONE;
     s->text = mw_alloc(256); s->text_capacity = 256; s->text_size = 1; /* Offset 0 is the empty string. */
     int failed = 0;
-    for (size_t done = 0;; done++) {
+    for (;;) {
         fill(b);
+        if (b->expired) { *error = "timeout"; failed = 1; break; }
         if (!b->count) break;
-        /* The clock is read every few hundred lines, not for each one. */
-        if (done % 256 == 255 && mw_now() >= deadline) { *error = "timeout"; failed = 1; break; }
         const row *r = ahead(b, 0);
         classify(b, r);
         b->seen = 1; b->before = b->last; b->last = r->number; b->last_indent = r->record.indent;

@@ -751,6 +751,20 @@ static void limits(void) {
     mw_structure_free(s);
     assert(!mw_structure_build(d, 0, &error) && !strcmp(error, "timeout"));
     mw_document_free(d);
+    /* The deadline also holds where nothing but blank lines is read, and for the search of the text. */
+    d = lined(50000, "OPTIONS\n", "\n");
+    assert(!mw_structure_build(d, 0, &error) && !strcmp(error, "timeout"));
+    s = limited(d, 0, &info); assert(info.lines == 50001 && !info.terms);
+    {
+        mw_word word; const char *asked = "--nowhere";
+        assert(!mw_structure_interpret(s, d, &asked, 1, &word, 0, &error) && !strcmp(error, "timeout"));
+        assert(mw_structure_interpret(s, d, &asked, 1, &word, INFINITY, &error) && word.count == 1 && word.parts[0].found == MW_FOUND_ABSENT);
+    }
+    mw_structure_free(s); mw_document_free(d);
+    /* A page shorter than the interval between two looks at the clock is always built. */
+    d = lined(100, "OPTIONS\n", "       -o%zu  text\n");
+    s = mw_structure_build(d, 0, &error); assert(s);
+    mw_structure_free(s); mw_document_free(d);
     assert(!mw_structure_build(NULL, INFINITY, &error) && !strcmp(error, "storage_error"));
     mw_structure_free(NULL);
     puts("limit checks passed");

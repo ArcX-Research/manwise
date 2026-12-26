@@ -11,7 +11,7 @@
  * Memory for one manual is bounded by the limits below: at most
  * 1024 * 20 + 8192 * 40 + 16384 * 24 + 393217 bytes, about 1.1 MiB, when
  * every limit is reached, and a few kilobytes for an ordinary page. Building
- * also holds a window of 16 lines (about 70 KiB) that is freed afterwards.
+ * also holds a window of 17 lines (about 71 KiB) that is freed afterwards.
  * When a limit is reached nothing more is added and the structure is marked
  * truncated; the page is still usable. */
 #define MW_STRUCTURE_HEADINGS 1024U
@@ -112,7 +112,9 @@ typedef struct {
 } mw_word;
 
 /* The only input is a finished document, read in order. NULL means the
- * document could not be read or the deadline passed; *error says which. */
+ * document could not be read ("storage_error") or the deadline passed
+ * ("timeout"); *error says which. The clock is read every 256 lines, so a
+ * shorter document is built whatever the deadline. */
 mw_structure *mw_structure_build(mw_document *document, double deadline, const char **error);
 void mw_structure_free(mw_structure *structure);
 void mw_structure_describe(const mw_structure *structure, mw_structure_info *info);
@@ -123,10 +125,21 @@ int mw_structure_name(const mw_structure *structure, size_t index, mw_name *out)
  * line; MW_STRUCTURE_NONE when there is none. */
 size_t mw_structure_heading_at(const mw_structure *structure, size_t line);
 size_t mw_structure_term_from(const mw_structure *structure, size_t line);
-/* Interpret words such as --max-time=5, -xzf, -n5 or install against the
- * index. Parts the index does not hold are searched for in the text, in one
- * pass for all words. Returns 0 with *error set when the document cannot be
- * read in time; a word that is empty, too long or not UTF-8 gets no parts. */
+/* Interpret command-line words such as --max-time=5, -xzf, -n5 or install
+ * against the index. A word is one argument as the program would receive it:
+ * the caller has split the command, removed the shell's quoting and chosen
+ * the manual. Each word is read on its own, so the caller follows the order:
+ * when next is set the following word may be this option's argument, and
+ * after MW_WORD_END the rest are operands. Nothing is ever called invalid: a
+ * name the manual does not hold, a value given to an option that takes none
+ * and what a value says are for the caller to weigh.
+ *
+ * Parts the index does not hold are searched for in the text, in one pass
+ * for all words, reading the clock every 256 lines. Returns 0 with *error
+ * set to "timeout" or "storage_error" when that pass cannot finish; out is
+ * then not to be used. A word that is empty, longer than MW_STRUCTURE_NAME,
+ * not UTF-8 or holds a control character gets no parts. The document must be
+ * the one the structure was built from; its reading position is moved. */
 int mw_structure_interpret(const mw_structure *structure, mw_document *document, const char *const *words,
                            size_t count, mw_word *out, double deadline, const char **error);
 /* Up to three indexed names close to one that is absent. */
