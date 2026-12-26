@@ -80,7 +80,8 @@ static int stub(const char *base, const char *topic, const char *section, char p
  * -S, so the tests see the server's own section filter. A first line
  * "!unavailable" makes every search fail, as where apropos cannot run, and a
  * manual directory without a whatis file answers like a man-db index that was
- * never built. A KEY that starts with "slow" is answered after 300 ms. A
+ * never built. A KEY that starts with "slow" is answered after 300 ms, and
+ * every KEY is added to ROOT/asked when a test put that file there. A
  * directory with a whatis file resolves only the pages it holds, as
  * ROOT/man<section>/<topic>.<section>, and gets no stub pages. */
 #include <time.h>
@@ -107,6 +108,9 @@ static int scripted_index(const char *root, const char *escaped) {
         key[n++] = *p;
     }
     key[n] = '\0';
+    char asked[8300]; int used = snprintf(asked, sizeof(asked), "%s/asked", root ? root : "");
+    int fd = root && used > 0 && (size_t)used < sizeof(asked) ? open(asked, O_WRONLY | O_APPEND) : -1;
+    if (fd >= 0) { dprintf(fd, "%s\n", key); close(fd); }
     if (!strncmp(key, "slow", 4)) { struct timespec wait = {0, 300000000L}; nanosleep(&wait, NULL); }
     FILE *f = scripted(root) ? fopen(scripted(root), "r") : NULL;
     if (!f) { fprintf(stderr, "%s: nothing appropriate.\n", key); return 16; }

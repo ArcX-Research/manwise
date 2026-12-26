@@ -136,6 +136,8 @@ class RankingTests(Scripted):
         self.assertEqual(names(data), ["printf(3)", "fprintf(3)", "sprintf(3)"])
         self.assertEqual(data["section"], "3")
         self.assertEqual(names(self.search(root, query="read", section="3ssl")), ["SSL_read(3ssl)", "SSL_peek(3ssl)"])
+        # A line is listed for any of its names; only the names that match are results.
+        self.assertEqual(names(self.search(root, query="peek")), ["SSL_peek(3ssl)"])
         none = self.search(root, query="read", section="3")
         self.assertEqual((none["results"], none["index"]), ([], "ok"))
         self.assertIn("without a section", none["hint"])
@@ -289,11 +291,16 @@ class ProcessTests(Scripted):
 
     def test_a_queued_search_times_out_without_starting_a_viewer(self):
         root = self.root()
+        (root / "asked").write_text("")  # The scripted index notes each word it is asked for here.
         with Session(args=["--manpath", str(root), "--timeout-ms", "600"]) as s:
-            # Sixteen searches that hang arrive together: four get a viewer, twelve wait for one.
-            calls = [s.message("tools/call", {"name": "search_manuals", "arguments": {"query": f"hang{n}"}}) for n in range(16)]
+            # Sixteen searches arrive together. Four hang and hold every viewer; the index
+            # would need 300 ms for each of the other twelve, which wait for a viewer.
+            waiting = [f"slowq{n}" for n in range(12)]
+            calls = [s.message("tools/call", {"name": "search_manuals", "arguments": {"query": word}})
+                     for word in [f"hang{n}" for n in range(4)] + waiting]
             began = time.monotonic()
             s.send_bytes(b"".join(json.dumps(call).encode() + b"\n" for call in calls))
+            holders = [wait_pids(root, f"pids-{n}") for n in range(4)]
             replies = [s.read() for _ in calls]
             elapsed = time.monotonic() - began
             self.assertEqual({r["id"] for r in replies}, {call["id"] for call in calls})
@@ -301,10 +308,12 @@ class ProcessTests(Scripted):
             # One deadline each, counted from when the call arrived: not one more for every
             # turn in the queue, which would take four times as long.
             self.assertLess(elapsed, 1.5)
-            # A call that arrived a moment after the first four may get a freed viewer for
-            # that moment; the others end without one.
-            started = len(list(root.glob("pids-*")))
-            self.assertTrue(4 <= started <= 8, started)
+            # The waiting calls are past their deadline when a viewer is free, and end without
+            # one. Those that arrived a moment after the first four may get one for that moment.
+            reached = set((root / "asked").read_text().split()) & set(waiting)
+            self.assertLessEqual(len(reached), 8, reached)
+            for pair in holders:
+                assert_stopped(self, pair)
             self.assert_no_viewers(root)
             self.assertFalse(s.tool("search_manuals", query="copy")["isError"])
 
