@@ -114,13 +114,15 @@ void mw_describe(cJSON *data, const mw_request *r, const mw_page *page, int cach
     char section[17] = "";
     if (!uname(&os)) { mw_str(data, "os", os.sysname); mw_str(data, "os_release", os.release); }
     if (*r->topic) mw_str(data, "topic", r->topic);
-    if (page && !mw_source_section(page->source, strlen(page->source), section))
+    if (page && !mw_source_section(page->source.path, strlen(page->source.path), section))
         snprintf(section, sizeof(section), "%s", r->section);
     if (!page) snprintf(section, sizeof(section), "%s", r->section);
     if (*section) mw_str(data, "section", section);
     if (*r->query) mw_str(data, "query", r->query);
     if (!page) return;
-    mw_str(data, "source", page->source);
+    mw_str(data, "source", page->source.path);
+    if (*page->source.sha256) mw_str(data, "source_sha256", page->source.sha256);
+    mw_str(data, "source_trust", mw_trust_name(page->source.trust));
     /* Other installed sections with the same name, e.g. printf(3) beside printf(1). */
     cJSON *others = cJSON_CreateArray();
     for (const char *p = page->sources ? page->sources : ""; *p && cJSON_GetArraySize(others) < 16;) {
@@ -134,9 +136,12 @@ void mw_describe(cJSON *data, const mw_request *r, const mw_page *page, int cach
         if (!end) break;
         p = end + 1;
     }
+    /* A lookup limited to one section did not look in the others: null, not an empty list. */
+    if (*page->section) { cJSON_Delete(others); others = cJSON_CreateNull(); }
     mw_add(data, "other_sections", others);
     mw_str(data, "text_sha256", mw_document_digest(page->document));
     mw_num(data, "hidden_characters_removed", (double)mw_document_hidden(page->document));
+    mw_num(data, "unknown_characters_replaced", (double)mw_document_replaced(page->document));
     mw_add(data, "cache_hit", cJSON_CreateBool(cached));
     mw_num(data, "cache_age_ms", cached ? mw_now() - page->created : 0);
 }

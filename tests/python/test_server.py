@@ -8,9 +8,10 @@ import signal
 import subprocess
 import tempfile
 import threading
+import time
 import unittest
 
-from harness import BUILD, MODERN, Session, assert_stopped, wait_pids
+from harness import BUILD, MODERN, Session, assert_none_running, assert_stopped, wait_pids
 
 
 class ProtocolTests(unittest.TestCase):
@@ -245,19 +246,20 @@ class ManualTests(unittest.TestCase):
                 plain = s.tool("read_manual", topic="test")["structuredContent"]
                 self.assertNotIn("\n", plain["source"])
                 self.assertEqual(plain["other_sections"], [])
-                self.assertNotIn("section", plain)
+                self.assertEqual(plain["section"], "1")
 
     def test_fixture_pages_keep_their_layout_and_sections(self):
         with Session() as s:
             page = s.tool("read_manual", topic="demo")["structuredContent"]
             self.assertTrue(page["source"].endswith("tests/fixtures/man1/demo.1"))
+            self.assertEqual(page["source_sha256"], hashlib.sha256(Path(page["source"]).read_bytes()).hexdigest())
             self.assertEqual((page["section"], page["other_sections"]), ("1", ["5"]))
             lines = page["text"].split("\n")
             self.assertEqual(lines[2], "NAME")  # Overstrikes are gone.
             self.assertIn("       -o file, --output=file", lines)
             self.assertNotIn("\b", page["text"])
             other = s.tool("read_manual", topic="demo", section="5")["structuredContent"]
-            self.assertEqual((other["section"], other["other_sections"]), ("5", []))  # Only that section was looked up.
+            self.assertEqual((other["section"], other["other_sections"]), ("5", None))  # Only that section was looked up.
             self.assertIn("DEMO(5)", other["text"])
             self.assertEqual(s.tool("find_in_manual", topic="demo", query="--color")["structuredContent"]["matches"][0]["line"], 7)
 
@@ -276,9 +278,13 @@ class ManualTests(unittest.TestCase):
     def test_hidden_characters_are_removed_and_counted(self):
         with Session() as s:
             data = s.tool("read_manual", topic="hidden")["structuredContent"]
-            self.assertEqual(data["text"], "visible text end\n")
+            self.assertEqual(data["text"], "visible text end\nno break \ufffd\n")
             self.assertEqual(data["hidden_characters_removed"], 4)
-            self.assertEqual(s.tool("read_manual", topic="test")["structuredContent"]["hidden_characters_removed"], 0)
+            self.assertEqual(data["unknown_characters_replaced"], 1)
+            found = s.tool("find_in_manual", topic="hidden", query="no break")["structuredContent"]
+            self.assertEqual([m["line"] for m in found["matches"]], [2])
+            plain = s.tool("read_manual", topic="test")["structuredContent"]
+            self.assertEqual((plain["hidden_characters_removed"], plain["unknown_characters_replaced"]), (0, 0))
 
     def test_long_lines_remain_readable(self):
         with Session() as s:
@@ -329,7 +335,8 @@ class ProcessTests(unittest.TestCase):
 
     def test_eviction_releases_temporary_files(self):
         def restrict_descriptors():
-            resource.setrlimit(resource.RLIMIT_NOFILE, (32, 32))
+            # Enough for a full cache, one lookup and the server's own descriptors, with none to spare.
+            resource.setrlimit(resource.RLIMIT_NOFILE, (34, 34))
         with Session(preexec_fn=restrict_descriptors) as s:
             for n in range(32):
                 result = s.tool("read_manual", topic=f"page{n}")
@@ -350,6 +357,7 @@ class ProcessTests(unittest.TestCase):
                 pass
             self.assertEqual(s.process.wait(timeout=8), 2)
         finally:
+            s.exits = (2,)
             error = s.close()
         self.assertIn("output queue", error)
 
@@ -412,6 +420,18 @@ class ProcessTests(unittest.TestCase):
             for identity in calls:
                 s.send({"jsonrpc": "2.0", "method": "notifications/cancelled", "params": {"requestId": identity}})
             self.assertFalse(s.tool("read_manual", topic="test")["isError"])
+            # A viewer that was forking when its lookup was cancelled must not survive.
+            assert_none_running(self, d, s)
+
+    def test_an_idle_client_is_not_mistaken_for_a_stalled_one(self):
+        with Session() as s:
+            self.assertFalse(s.tool("read_manual", topic="test")["structuredContent"]["cache_hit"])
+            time.sleep(2.2)  # Longer than the test server waits for a client that stopped reading.
+            self.assertTrue(s.tool("read_manual", topic="test")["structuredContent"]["cache_hit"])
+            self.assertEqual(s.tool("read_manual", topic="missing")["structuredContent"]["code"], "not_found")
+            time.sleep(2.2)
+            self.assertIn("tools", s.call("tools/list")["result"])
+            self.assertIsNone(s.process.poll())
 
     def test_calls_for_the_same_page_share_one_lookup(self):
         with tempfile.TemporaryDirectory() as d, Session(args=["--manpath", d]) as s:

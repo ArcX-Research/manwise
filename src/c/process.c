@@ -31,7 +31,9 @@ static int protect_descriptors(void) {
     closedir(directory);
     return ok;
 }
-int mw_spawn(mw_process *p, char *const *argv, double deadline) {
+/* Runs argv[0] in its own process group, in the given directory, with a fixed
+ * environment and only the standard descriptors. */
+int mw_spawn(mw_process *p, char *const *argv, const char *directory, double deadline) {
     int out[2], err[2];
     memset(p, 0, sizeof(*p)); p->out_fd = -1; p->err_fd = -1;
     p->out.limit = MW_SOURCE; p->err.limit = 16384;
@@ -44,7 +46,7 @@ int mw_spawn(mw_process *p, char *const *argv, double deadline) {
         action.sa_handler = SIG_DFL; sigemptyset(&action.sa_mask);
         sigaction(SIGTERM, &action, NULL); sigaction(SIGINT, &action, NULL); sigaction(SIGPIPE, &action, NULL);
         sigset_t mask; sigemptyset(&mask); sigprocmask(SIG_SETMASK, &mask, NULL);
-        if (setpgid(0, 0) || chdir("/")) _exit(126);
+        if (setpgid(0, 0) || chdir(directory)) _exit(126);
         int nullfd = open("/dev/null", O_RDONLY);
         if (nullfd < 0 || dup2(nullfd, 0) < 0 || dup2(out[1], 1) < 0 || dup2(err[1], 2) < 0) _exit(126);
         if (nullfd > 2) close(nullfd);
@@ -52,13 +54,16 @@ int mw_spawn(mw_process *p, char *const *argv, double deadline) {
         if (setrlimit(RLIMIT_CORE, &core) || setrlimit(RLIMIT_CPU, &cpu)) _exit(126);
         char *const env[] = {
             "PATH=/usr/bin:/bin:/usr/sbin:/sbin", "LANG=C", "LC_ALL=C", "TERM=dumb",
-            "MANPAGER=/bin/cat", "PAGER=/bin/cat", "MANWIDTH=100", "COLUMNS=100",
-            "GROFF_NO_SGR=1", "MAN_KEEP_FORMATTING=0",
+            "MANPAGER=/bin/cat", "PAGER=/bin/cat", "MANWIDTH=" MW_WIDTH, "COLUMNS=" MW_WIDTH,
+            /* man-db keeps bold and underline in piped output only when
+             * MAN_KEEP_FORMATTING is set, and prints them as overstrikes
+             * when GROFF_NO_SGR is. */
+            "GROFF_NO_SGR=1", "MAN_KEEP_FORMATTING=1",
             /* man-db reads MANOPT; other viewers ignore it. Unbroken words
              * keep options and phrases findable. */
             "MANOPT=--no-hyphenation --no-justification", NULL
         };
-        execve(MW_MAN, argv, env);
+        execve(argv[0], argv, env);
         _exit(127);
     }
     close(out[1]); close(err[1]);
@@ -72,9 +77,16 @@ int mw_spawn(mw_process *p, char *const *argv, double deadline) {
 }
 void mw_process_stop(mw_process *p) {
     if (p->pid > 0) {
+        siginfo_t info; memset(&info, 0, sizeof(info));
         kill(-p->pid, SIGKILL);
         /* The direct child has not been reaped, so its PID cannot be reused. */
         kill(p->pid, SIGKILL);
+        /* A member that was inside fork() when the group was killed can leave
+         * a child the signal missed (seen on macOS). Until the leader is
+         * reaped its group id cannot be reused, so wait for it to die and
+         * kill the group once more. */
+        while (waitid(P_PID, (id_t)p->pid, &info, WEXITED | WNOWAIT) < 0 && errno == EINTR) {}
+        kill(-p->pid, SIGKILL);
         while (waitpid(p->pid, &p->status, 0) < 0 && errno == EINTR) {}
         p->pid = 0;
     }
@@ -98,10 +110,10 @@ int mw_process_poll(mw_process *p) {
     if (!p->pid) return 1;
     if (!drain(&p->out_fd, &p->out, p->document)) p->error = p->document ? "storage_error" : "output_limit";
     if (!drain(&p->err_fd, &p->err, NULL)) p->error = "output_limit";
-    if (mw_now() >= p->deadline) p->error = "timeout";
-    if (p->error) { mw_process_stop(p); return 1; }
-    /* Keep the leader unreaped until both pipes close and its group is stopped. */
-    if (p->out_fd < 0 && p->err_fd < 0) {
+    /* A viewer that has finished is accepted even when this process was too
+     * busy to notice before the deadline.
+     * Keep the leader unreaped until both pipes close and its group is stopped. */
+    if (!p->error && p->out_fd < 0 && p->err_fd < 0) {
         siginfo_t info; memset(&info, 0, sizeof(info));
         if (waitid(P_PID, (id_t)p->pid, &info, WEXITED | WNOHANG | WNOWAIT) == 0 && info.si_pid) {
             kill(-p->pid, SIGKILL);
@@ -111,6 +123,8 @@ int mw_process_poll(mw_process *p) {
             return 1;
         }
     }
+    if (!p->error && mw_now() >= p->deadline) p->error = "timeout";
+    if (p->error) { mw_process_stop(p); return 1; }
     return 0;
 }
 void mw_process_free(mw_process *p) {

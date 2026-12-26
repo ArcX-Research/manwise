@@ -12,9 +12,9 @@ static void cleanup(void) {
 }
 static const char help[] =
     "Manwise - System manuals for informed agents\n\n"
-    "Usage: manwise [serve] [--manpath DIR] [--timeout-ms N]\n"
-    "       manwise call TOOL ['{JSON arguments}'] [--manpath DIR] [--timeout-ms N]\n"
-    "       manwise client-config [--manpath DIR] [--timeout-ms N]\n"
+    "Usage: manwise [serve] [OPTIONS]\n"
+    "       manwise call TOOL ['{JSON arguments}'] [OPTIONS]\n"
+    "       manwise client-config [OPTIONS]\n"
     "       manwise --help | --version\n\n"
     "serve          Run the local MCP server over stdio (default).\n"
     "call           Run one tool and print its result as JSON, for scripts and\n"
@@ -22,6 +22,9 @@ static const char help[] =
     "client-config  Print connection JSON using this executable's absolute path.\n"
     "--manpath DIR  Search only these installed manual directories; repeat to add.\n"
     "--timeout-ms N Set the whole lookup deadline (100-10000; default 5000).\n"
+    "--source-trust LEVEL\n"
+    "               Serve only manual files that are at least this trusted:\n"
+    "               system (owned by root), user (root or you) or any (default).\n"
     "Manuals are streamed to temporary storage without a whole-page byte limit.\n\n"
     "Tools: search_manuals, read_manual, find_in_manual.\n"
     "Requires macOS or Linux with /usr/bin/man. No documented command is executed.\n";
@@ -41,7 +44,7 @@ static char *executable_path(const char *arg) {
     free(copy); return result;
 }
 int main(int argc, char **argv) {
-    server.timeout_ms = 5000;
+    server.timeout_ms = 5000; server.trust = MW_TRUST_SHARED;
     if (atexit(cleanup)) return 2;
     int config = argc > 1 && !strcmp(argv[1], "client-config"), call = argc > 1 && !strcmp(argv[1], "call");
     int begin = argc > 1 && (config || call || !strcmp(argv[1], "serve")) ? 2 : 1;
@@ -65,6 +68,12 @@ int main(int argc, char **argv) {
             unsigned long n = strtoul(value, &end, 10);
             if (errno || !*value || *end || n < 100 || n > 10000) { mw_buffer_free(&path); mw_fatal("timeout must be 100-10000 milliseconds"); }
             server.timeout_ms = (unsigned)n;
+        } else if (!strcmp(argv[i], "--source-trust") && i + 1 < argc) {
+            const char *level = argv[++i];
+            if (!strcmp(level, "system")) server.trust = MW_TRUST_SYSTEM;
+            else if (!strcmp(level, "user")) server.trust = MW_TRUST_USER;
+            else if (!strcmp(level, "any")) server.trust = MW_TRUST_SHARED;
+            else { mw_buffer_free(&path); mw_fatal("--source-trust must be system, user or any"); }
         } else if (call && positionals < 2 && *argv[i] != '-') positional[positionals++] = argv[i];
         else { mw_buffer_free(&path); fputs(help, stderr); return 2; }
     }
@@ -80,6 +89,6 @@ int main(int argc, char **argv) {
         char *text = cJSON_Print(root); if (!text) mw_fatal("out of memory");
         puts(text); free(text); cJSON_Delete(root); return 0;
     }
-    if (access(MW_MAN, X_OK)) mw_fatal("install the system man command before starting Manwise");
+    if (access(MW_MAN, X_OK) || access(MW_FORMATTER, X_OK)) mw_fatal("install the system man command and its formatter before starting Manwise");
     return call ? mw_call_once(&server, positional[0], positional[1]) : mw_serve(&server);
 }

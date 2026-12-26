@@ -25,11 +25,11 @@ $(BUILD)/check-%: tests/c/check_%.c $(LIBRARY) $(HEADERS) | $(BUILD)
 
 # The scripted viewer also serves the pages in tests/fixtures.
 $(BUILD)/fake-man: tests/c/fake_man.c | $(BUILD)
-	$(CC) $(CPPFLAGS) -DMW_FIXTURES='"$(abspath tests/fixtures)"' $(CFLAGS) $(WARN) $< $(LDFLAGS) -o "$@"
+	$(CC) $(CPPFLAGS) -DMW_FIXTURES='"$(abspath tests/fixtures)"' -DMW_STUBS='"$(abspath $(BUILD))/pages"' $(CFLAGS) $(WARN) $< $(LDFLAGS) -o "$@"
 
 # The test server reads a scripted viewer and drops a stalled client sooner.
 $(BUILD)/test-server: $(SOURCES) $(HEADERS) $(BUILD)/fake-man | $(BUILD)
-	$(CC) $(CPPFLAGS) -DMW_MAN='"$(abspath $(BUILD)/fake-man)"' -DMW_STALL_MS=1500.0 $(CFLAGS) $(WARN) $(SOURCES) $(LDFLAGS) -o "$@"
+	$(CC) $(CPPFLAGS) -DMW_MAN='"$(abspath $(BUILD)/fake-man)"' -DMW_FORMATTER='"$(abspath $(BUILD)/fake-man)"' -DMW_STALL_MS=1500.0 $(CFLAGS) $(WARN) $(SOURCES) $(LDFLAGS) -o "$@"
 
 test: $(BUILD)/manwise $(CHECKS) $(BUILD)/test-server
 	set -e; for check in $(CHECKS); do "$$check" all; done

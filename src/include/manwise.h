@@ -25,6 +25,13 @@
 #ifndef MW_MAN
 #define MW_MAN "/usr/bin/man"
 #endif
+#ifndef MW_FORMATTER
+#ifdef __APPLE__
+#define MW_FORMATTER "/usr/bin/mandoc" /* The macOS viewer is a shell script; its formatter is run directly. */
+#else
+#define MW_FORMATTER MW_MAN
+#endif
+#endif
 #ifndef MW_STALL_MS
 #define MW_STALL_MS 30000.0 /* A client that reads nothing for this long is dropped. */
 #endif
@@ -33,6 +40,9 @@
 #define MW_HIGH_WATER 1048576U /* Requests wait while more than this is queued. */
 #define MW_RESULT 65536U       /* Largest serialized tool result. */
 #define MW_SOURCE 32768U
+#define MW_SOURCE_FILE 8388608U /* Largest manual source file whose digest is taken. */
+#define MW_PATH 4096U           /* Longest manual file path. */
+#define MW_WIDTH "100"          /* Columns of formatted text. */
 #define MW_MAX_LINE 9007199254740991ULL /* Largest exact JSON integer. */
 #define MW_EXCERPT 24000U
 #define MW_LINE_BYTES 2048U    /* Longer formatted lines are split. */
@@ -74,10 +84,23 @@ typedef struct {
     double deadline;
     const char *error;
 } mw_process;
+/* Who could have put a manual file where it is. */
+#define MW_TRUST_SYSTEM 0 /* The file and every directory above it belong to root. */
+#define MW_TRUST_USER 1   /* Some belong to the user running the server. */
+#define MW_TRUST_SHARED 2 /* Another user owns part of the path, or anyone can write to it. */
+typedef struct {
+    char *path;       /* As the viewer resolved it. */
+    char *root;       /* The manual directory that holds its section directory. */
+    char *real;       /* After following symbolic links; not always in a manual directory. */
+    char sha256[65];  /* Of the file's bytes; empty above MW_SOURCE_FILE. */
+    uint64_t bytes;
+    int64_t modified; /* Seconds since the epoch. */
+    int trust;
+} mw_source;
 typedef struct {
     char topic[129], section[17];
-    char *source;  /* The file the viewer formats for this topic. */
-    char *sources; /* Every installed candidate, one path per line. */
+    mw_source source; /* The verified file that was formatted. */
+    char *sources;    /* Every installed candidate, one path per line. */
     mw_document *document;
     double created, used;
 } mw_page;
@@ -124,12 +147,14 @@ typedef struct {
     int active, phase, subsection_fallback;
     mw_want want;
     mw_process process;
-    char *source, *sources;
+    mw_source source;
+    char *sources;
     double deadline;
 } mw_fetch;
 struct mw_server {
     char *manpath;
     unsigned timeout_ms;
+    int trust; /* The least trusted kind of source that is still served. */
     int initialized, ready, closing;
     mw_call calls[MW_CALLS];
     mw_fetch fetches[MW_FETCHES];
@@ -168,10 +193,28 @@ void mw_sha256_final(mw_sha256 *hash, char hex[65]);
 char *mw_clean(const char *data, size_t size);
 uint32_t mw_codepoint(const char *data, size_t size);
 int mw_hidden(uint32_t codepoint);
+/* What the manual text filter does with a character. */
+#define MW_CHAR_KEEP 0
+#define MW_CHAR_HIDDEN 1  /* Invisible: removed. */
+#define MW_CHAR_SPACE 2   /* A space of another width, or a line separator: becomes a space. */
+#define MW_CHAR_PRIVATE 3 /* Private-use, or not a character: becomes U+FFFD. */
+int mw_char_class(uint32_t codepoint);
 int mw_topic(const char *topic);
 int mw_section(const char *section);
 int mw_source_section(const char *path, size_t length, char section[17]);
+
+/* source.c */
+size_t mw_source_root(const char *path, size_t length); /* Of ROOT in ROOT/man<section>/<file>, else 0. */
+int mw_source_plain(const char *path, size_t length);
+const char *mw_source_inspect(const char *path, mw_source *source); /* NULL, or an error code. */
+void mw_source_free(mw_source *source);
+const char *mw_trust_name(int trust);
 cJSON *mw_excerpt(const char *text, size_t start, size_t count);
+/* A literal phrase prepared for finding it in many lines, letter case ignored.
+ * The time to search a line does not depend on how nearly the phrase matches. */
+typedef struct { unsigned char text[256]; unsigned short back[256]; size_t size; } mw_phrase;
+int mw_phrase_set(mw_phrase *phrase, const char *query); /* 0 when empty or over 256 bytes. */
+int mw_phrase_in(const mw_phrase *phrase, const char *text, size_t size);
 cJSON *mw_find(const char *text, const char *query, size_t start, size_t count, size_t context);
 
 /* document.c */
@@ -183,6 +226,7 @@ size_t mw_document_lines(const mw_document *document);
 const char *mw_document_error(const mw_document *document);
 int mw_document_styled(const mw_document *document);
 uint64_t mw_document_hidden(const mw_document *document);
+uint64_t mw_document_replaced(const mw_document *document);
 const char *mw_document_digest(const mw_document *document);
 /* Sequential reading: seek to a one-based line, then take lines in order.
  * text and style may be NULL; otherwise each needs MW_LINE_BYTES + 1 bytes.
@@ -193,7 +237,7 @@ cJSON *mw_document_excerpt(mw_document *document, size_t start, size_t count);
 cJSON *mw_document_find(mw_document *document, const char *query, size_t start, size_t count, size_t context, double deadline);
 
 /* process.c */
-int mw_spawn(mw_process *process, char *const *argv, double deadline);
+int mw_spawn(mw_process *process, char *const *argv, const char *directory, double deadline);
 int mw_process_poll(mw_process *process);
 void mw_process_stop(mw_process *process);
 void mw_process_free(mw_process *process);
