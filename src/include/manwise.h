@@ -273,10 +273,10 @@ cJSON *mw_document_find(mw_document *document, const char *query, size_t start, 
 
 /* process.c */
 int mw_spawn(mw_process *process, char *const *argv, const char *directory, double deadline, const mw_child *child);
-int mw_descriptors_close(int keep);
 int mw_process_poll(mw_process *process);
 void mw_process_stop(mw_process *process);
 void mw_process_free(mw_process *process);
+int mw_descriptors_close(int keep); /* In a child that runs no new program: all above the standard three but KEEP. */
 
 /* engine.c */
 void mw_call_start(mw_server *server, const cJSON *id, int modern, const cJSON *params);
