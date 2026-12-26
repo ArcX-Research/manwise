@@ -1,4 +1,4 @@
-/* cases: shape trust walk outside includes packed limits report child */
+/* cases: shape trust walk outside includes packed limits loader */
 #undef NDEBUG /* These checks are assertions: they must never be compiled out. */
 #include "manwise.h"
 #include <assert.h>
@@ -603,18 +603,41 @@ static void limits(void) {
     l = load(in("r/man1/a.1"), NULL); assert(!l.code && l.source.include_count == MW_INCLUDE_DEPTH && strstr(l.text, "END")); release(&l);
     page("r/man1/a.1", ".so man7/level1.7\n"); expect("r/man1/a.1", "source_too_large");
     page("r/man7/self.7", ".so man7/self.7\n"); page("r/man1/a.1", ".so man7/self.7\n"); expect("r/man1/a.1", "source_too_large");
-    /* Files: MW_INCLUDES of them, and no more. */
+    /* Files: MW_INCLUDES of them, and no more. Every result lists their paths, which may come to MW_INCLUDE_PATHS bytes. */
     mw_buffer many = {.limit = 65536};
+    size_t listed = 0;
     for (unsigned i = 0; i <= MW_INCLUDES; i++) {
         snprintf(name, sizeof(name), "r/man7/part%u.7", i); snprintf(text, sizeof(text), "P%u\n", i); page(name, text);
         if (i == MW_INCLUDES) {
             page("r/man1/a.1", many.data);
-            l = load(in("r/man1/a.1"), NULL); assert(!l.code && l.source.include_count == MW_INCLUDES); release(&l);
+            l = load(in("r/man1/a.1"), NULL);
+            /* Below a scratch directory with a very long name, the paths are too many bytes before the files are too many. */
+            if (listed <= MW_INCLUDE_PATHS) assert(!l.code && l.source.include_count == MW_INCLUDES);
+            else assert(l.code && !strcmp(l.code, "source_too_large"));
+            release(&l);
         }
+        listed += strlen(in(name));
         snprintf(text, sizeof(text), ".so man7/part%u.7\n", i); assert(mw_append(&many, text, strlen(text)));
     }
     page("r/man1/a.1", many.data); expect("r/man1/a.1", "source_too_large");
     mw_buffer_free(&many);
+    /* The same bound, met by long paths before the count: 40 includes of more than 410 bytes each, then 8 of them. */
+    char deep[512] = "deep/", line[64];
+    memset(deep + 5, 'p', 200); memcpy(deep + 205, "/", 2); memset(deep + 206, 'q', 200); deep[406] = '\0';
+    mw_buffer few = {.limit = 65536};
+    for (unsigned i = 0; i < 40; i++) {
+        char path[600];
+        snprintf(path, sizeof(path), "%s/man7/part%u.7", deep, i); page(path, "P\n");
+        if (i == 8) {
+            snprintf(path, sizeof(path), "%s/man1/a.1", deep); page(path, few.data);
+            l = load(in(path), NULL); assert(!l.code && l.source.include_count == 8); release(&l);
+        }
+        snprintf(line, sizeof(line), ".so man7/part%u.7\n", i); assert(mw_append(&few, line, strlen(line)));
+    }
+    char *whole = mw_alloc(strlen(deep) + 16);
+    memcpy(whole, deep, strlen(deep)); memcpy(whole + strlen(deep), "/man1/a.1", 10);
+    page(whole, few.data); expect(whole, "source_too_large");
+    free(whole); mw_buffer_free(&few);
     finish();
     puts("limit checks passed: file size, total size, include depth and include count");
 }
@@ -749,10 +772,13 @@ static void child(void) {
     puts("child process checks passed: a loader keeps no inherited descriptor, a formatter reads the text as standard input");
 }
 
+/* What the loader tells the server, and how it runs as the server's child. */
+static void loader(void) { report(); child(); }
+
 int main(int argc, char **argv) {
     const struct { const char *name; void (*run)(void); } cases[] = {
         {"shape", shape}, {"trust", trust}, {"walk", walk}, {"outside", outside}, {"includes", includes},
-        {"packed", packed}, {"limits", limits}, {"report", report}, {"child", child}};
+        {"packed", packed}, {"limits", limits}, {"loader", loader}};
     size_t count = sizeof(cases) / sizeof(cases[0]), ran = 0;
     if (argc != 2) { fprintf(stderr, "usage: check-source CASE|all\n"); return 2; }
     for (size_t i = 0; i < count; i++)

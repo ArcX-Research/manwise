@@ -274,7 +274,7 @@ static const struct { const char *code, *text; } failures[LOAD_FAILURES] = {
     [LOAD_INCLUDE] = {"unsafe_source", "The manual for this topic was not formatted: it includes a file by a name that is "
         "not a plain relative one such as man3/printf.3, or from outside the man<section> directories beside it. " REFUSAL},
     [LOAD_LARGE] = {"source_too_large", "The manual for this topic was not formatted: one of its files is larger than 8 MiB, "
-        "or it and the files it includes come to more than 64 files, 8 levels of inclusion or 32 MiB."},
+        "or it and the files it includes come to more than 64 files, 8 levels of inclusion, 32 MiB, or paths too long to list."},
     [LOAD_UNREADABLE] = {"backend_error", "could not be read: permission was denied or reading failed."},
     [LOAD_PACKED] = {"backend_error", "could not be decompressed."},
     [LOAD_PROGRAM] = {"backend_error", "cannot be decompressed here: this host has no program for that format in /usr/bin or /bin."},
@@ -548,7 +548,7 @@ static int take(assembly *a, const char *named, const char *include_as, mw_buffe
     for (size_t i = 0; i < s->include_count; i++)
         if (!strcmp(s->includes[i].path, named) && !strcmp(s->includes[i].sha256, digest)) return 0;
     /* The list is part of every result, which has a size limit of its own. */
-    if ((a->listed += length) > 2 * MW_PATH) return stop(a, LOAD_LARGE, include_as);
+    if ((a->listed += length) > MW_INCLUDE_PATHS) return stop(a, LOAD_LARGE, include_as);
     if (!s->includes) s->includes = mw_alloc(MW_INCLUDES * sizeof(*s->includes));
     s->includes[s->include_count].path = mw_copy(named);
     memcpy(s->includes[s->include_count++].sha256, digest, sizeof(digest));

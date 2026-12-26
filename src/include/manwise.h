@@ -45,6 +45,7 @@
 #define MW_SOURCE_TEXT 33554432U /* Most bytes one manual may take, stored or as text, with what it includes. */
 #define MW_INCLUDES 64U         /* Files one manual may include, */
 #define MW_INCLUDE_DEPTH 8U     /* and how deep they may include each other. */
+#define MW_INCLUDE_PATHS 16384U /* Most bytes their paths may come to: every result lists them. */
 #define MW_PATH 4096U           /* Longest manual file path. */
 #define MW_WIDTH "100"          /* Columns of formatted text. */
 #define MW_MAX_LINE 9007199254740991ULL /* Largest exact JSON integer. */
