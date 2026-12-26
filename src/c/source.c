@@ -283,7 +283,9 @@ static const struct { const char *code, *text; } failures[LOAD_FAILURES] = {
 
 /* Compressed files are known by how they begin, never by their names, and
  * are decompressed by the system's own programs. Apple's gzip also reads
- * bzip2 and xz, for which macOS ships no program of their own. */
+ * bzip2, xz and lzip, for which macOS ships no program of their own. An LZMA
+ * file has no signature: it begins with its settings, which are these three
+ * bytes for the usual ones, and no manual's text has a zero byte there. */
 #ifdef __APPLE__
 #define ALSO "/usr/bin/gzip"
 #else
@@ -296,6 +298,8 @@ static const packing packings[] = {
     {"bzip2", {'B', 'Z', 'h'}, 3, {"/usr/bin/bzip2", "/bin/bzip2", ALSO}},
     {"xz", {0xfd, '7', 'z', 'X', 'Z', 0}, 6, {"/usr/bin/xz", "/bin/xz", ALSO}},
     {"zstd", {0x28, 0xb5, 0x2f, 0xfd}, 4, {"/usr/bin/zstd", "/bin/zstd", NULL}},
+    {"lzip", {'L', 'Z', 'I', 'P'}, 4, {"/usr/bin/lzip", "/bin/lzip", ALSO}},
+    {"lzma", {0x5d, 0, 0}, 3, {"/usr/bin/xz", "/bin/xz", "/usr/bin/lzma"}},
 };
 #define PACKINGS (sizeof(packings) / sizeof(packings[0]))
 
@@ -467,7 +471,7 @@ static int emit(assembly *a, const char *named, unsigned depth, const char *incl
  * directories may include only from its own directory. A compressed file
  * stands in for a name that does not exist. */
 static int include(assembly *a, const char *from, const char *name, unsigned depth) {
-    static const char *const packed[] = {"", ".gz", ".bz2", ".xz", ".zst", ".Z"};
+    static const char *const packed[] = {"", ".gz", ".bz2", ".xz", ".zst", ".Z", ".lzma", ".lz"};
     char path[MW_PATH + 1];
     size_t whole = strlen(from), root = mw_source_root(from, whole), directory = whole, length = strlen(name);
     const char *slash = strchr(name, '/');

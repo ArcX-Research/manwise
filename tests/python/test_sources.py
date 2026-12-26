@@ -16,11 +16,11 @@ NOTES = "PRIVATE-NOTES\n"
 OWNER = "system" if os.geteuid() == 0 else "user"
 DARWIN = sys.platform == "darwin"
 
-# ".TH ZED 1 / .SH NAME / zed \- a compressed page", compressed five ways. The second
+# ".TH ZED 1 / .SH NAME / zed \- a compressed page", compressed seven ways. The second
 # member names the format as an error message does; the rest are the programs the
 # server may run for it.
 GZIP = ("/usr/bin/gzip", "/bin/gzip")
-ALSO = ("/usr/bin/gzip",) if DARWIN else ()  # Apple's gzip also reads bzip2 and xz.
+ALSO = ("/usr/bin/gzip",) if DARWIN else ()  # Apple's gzip also reads bzip2, xz and lzip.
 PACKED = {
     "gz": ("gzip", GZIP, "1f8b08000000000002ffd30bf1508872755130e4d20bf650f073f475e5aa4a4d5188d155485448cecf2d284a2d2e06f2"
            "0b12d353b900838da45a2c000000"),
@@ -33,6 +33,10 @@ PACKED = {
            "010000000004595a"),
     "zst": ("zstd", ("/usr/bin/zstd", "/bin/zstd"), "28b52ffd04586101002e5448205a454420310a2e5348204e414d450a7a6564205c2d2061"
             "20636f6d7072657373656420706167650ac5d8f7fc"),
+    "lz": ("lzip", ("/usr/bin/lzip", "/bin/lzip", *ALSO), "4c5a495001100017150502027b5b453386158eba5154ed97f46dc59f93"
+           "581233a54d207bcd965b0f641e071c217a4529f76cd949f710a08cffead6b800838da45a2c000000000000005100000000000000"),
+    "lzma": ("lzma", ("/usr/bin/xz", "/bin/xz", "/usr/bin/lzma"), "5d00008000ffffffffffffffff0017150502027b5b45338615"
+             "8eba5154ed97f46dc59f93581233a54d207bcd965b0f641e071c217a4529f76cd949f710a08cffead6b800"),
 }
 
 # Replaces the manual while lookups run: in turn the entry, or the section directory itself.
