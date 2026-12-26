@@ -243,6 +243,7 @@ typedef struct {
     const char *candidates; /* One absolute path per line, as man -a -w printed them. */
     const char *subsection; /* The exact section a candidate must have, or NULL for the first usable one. */
     int text;
+    int trust; /* Least trusted source permitted by the host. */
 } mw_load;
 char *mw_source_load(const mw_load *load);
 int mw_source_work(void *load); /* The same for mw_child: the report goes to standard output. */

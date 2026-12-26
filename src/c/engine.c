@@ -95,7 +95,7 @@ int mw_fetch_start(mw_server *s, mw_fetch *f, int phase) {
     char escaped[513]; size_t at = 0;
     char base_section[2] = {f->want.section[0], '\0'};
     const char *directory = "/";
-    mw_load load = {f->sources, f->subsection_fallback ? f->want.section : NULL, f->text ? fileno(f->text) : -1};
+    mw_load load = {f->sources, f->subsection_fallback ? f->want.section : NULL, f->text ? fileno(f->text) : -1, s->trust};
     f->phase = phase;
     if (phase == 2) {
         /* The text is read from its start, and from standard input. */

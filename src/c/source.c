@@ -259,7 +259,7 @@ static int walk(const char *path, reached *r) {
  * files. A text that starts in lower case follows the file it is about. */
 enum {
     LOAD_NONE, LOAD_SUBSECTION, LOAD_GONE, LOAD_NAME, LOAD_FILE, LOAD_OUTSIDE, LOAD_INCLUDE, LOAD_LARGE,
-    LOAD_UNREADABLE, LOAD_PACKED, LOAD_PROGRAM, LOAD_STORAGE, LOAD_FAILURES
+    LOAD_UNREADABLE, LOAD_PACKED, LOAD_PROGRAM, LOAD_STORAGE, LOAD_TRUST, LOAD_FAILURES
 };
 static const struct { const char *code, *text; } failures[LOAD_FAILURES] = {
     [LOAD_NONE] = {"backend_error", "None of the files that man -w named for this topic is a regular file."},
@@ -278,6 +278,8 @@ static const struct { const char *code, *text; } failures[LOAD_FAILURES] = {
     [LOAD_UNREADABLE] = {"backend_error", "could not be read: permission was denied or reading failed."},
     [LOAD_PACKED] = {"backend_error", "could not be decompressed."},
     [LOAD_PROGRAM] = {"backend_error", "cannot be decompressed here: this host has no program for that format in /usr/bin or /bin."},
+    [LOAD_TRUST] = {"untrusted_source", "The manual for this topic was not read: a source is less trusted than this "
+        "server permits (see --source-trust). " REFUSAL},
     [LOAD_STORAGE] = {"storage_error", "Temporary manual storage failed; no partial page was cached."},
 };
 
@@ -363,6 +365,7 @@ static int unpack(const packing *format, const mw_buffer *stored, mw_buffer *pla
 /* One manual being put together: its own file, then the files it includes. */
 typedef struct {
     int out;                    /* Where the text goes. */
+    int allowed;                /* Least trusted input allowed before reading any bytes. */
     int trust, failure, format; /* The least trusted file so far; why loading stopped, or -1. */
     char name[NAME_BYTES + 1];  /* The include a failure is about. */
     uint64_t stored, text, written;
@@ -503,6 +506,7 @@ static int take(assembly *a, const char *named, const char *include_as, mw_buffe
     int outcome = walk(named, &r), unread = 0;
     if (outcome == ABSENT) return ABSENT;
     if (outcome != REACHED) return stop(a, outcome == FAILED ? LOAD_UNREADABLE : LOAD_FILE, include_as);
+    if (r.trust > a->allowed) { close(r.fd); return stop(a, LOAD_TRUST, NULL); }
     /* The file may grow after its size was read, so the limit holds while reading too. */
     if ((uint64_t)r.st.st_size > MW_SOURCE_FILE) unread = 1;
     while (!unread) {
@@ -628,7 +632,7 @@ char *mw_source_load(const mw_load *load) {
     char path[MW_PATH + 1], section[17];
     mw_source source = {0};
     assembly *a = mw_alloc(sizeof(*a));
-    a->out = load->text; a->failure = a->format = -1; a->source = &source;
+    a->out = load->text; a->allowed = load->trust; a->failure = a->format = -1; a->source = &source;
     while (candidate(&at, &line, &length)) lines++;
     char *usable = mw_alloc(lines + 1);
     for (at = load->candidates; candidate(&at, &line, &length); count++) {
@@ -637,9 +641,18 @@ char *mw_source_load(const mw_load *load) {
         if (*line != '/' || length > MW_PATH) continue;
         memcpy(path, line, length); path[length] = '\0';
         if (stat(path, &st) || !S_ISREG(st.st_mode)) continue;
-        usable[count] = '1';
         if (!chosen && (!load->subsection || !*load->subsection ||
-            (mw_source_section(line, length, section) && !strcmp(section, load->subsection)))) { chosen = line; index = count; }
+            (mw_source_section(line, length, section) && !strcmp(section, load->subsection)))) {
+            chosen = line; index = count; /* take() checks this path and its includes. */
+        } else if (load->trust < MW_TRUST_SHARED) {
+            /* Search and other_sections use these names, too. Do not list
+             * alternatives on the strength of the selected file's trust. */
+            reached other;
+            if (!mw_source_plain(path, length) || walk(path, &other) != REACHED) continue;
+            close(other.fd);
+            if (other.trust > load->trust || !mw_source_plain(other.real, strlen(other.real))) continue;
+        }
+        usable[count] = '1';
     }
     if (!strchr(usable, '1')) stop(a, LOAD_NONE, NULL);
     else if (!chosen) stop(a, LOAD_SUBSECTION, NULL);
