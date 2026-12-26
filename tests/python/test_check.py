@@ -4,7 +4,7 @@ from pathlib import Path
 import tempfile
 import unittest
 
-from harness import Session, wait_pids, assert_stopped
+from harness import Session, UNCONFINED, wait_pids, assert_stopped
 
 
 def check(session, command):
@@ -134,7 +134,7 @@ class CheckTests(unittest.TestCase):
             self.assertEqual(result["not_analysed"][-1]["reason"], "limit")
 
     def test_cancel_mid_pipeline(self):
-        with tempfile.TemporaryDirectory() as d, Session(args=["--manpath", d, "--timeout-ms", "10000"]) as s:
+        with tempfile.TemporaryDirectory() as d, Session(args=[*UNCONFINED, "--manpath", d, "--timeout-ms", "10000"]) as s:
             identity = s.start("check_command", command="fetchit -v | hangcheck -x | listit -a")
             pids = wait_pids(d, "pids-check")
             s.send({"jsonrpc": "2.0", "method": "notifications/cancelled", "params": {"requestId": identity}})

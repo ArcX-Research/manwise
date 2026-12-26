@@ -34,6 +34,73 @@ void mw_schema_topic(cJSON *props, cJSON *required) {
 void mw_schema_section(cJSON *props) {
     mw_schema_string(props, "section", "Optional manual section, e.g. 1, 3, 3ssl or n.", 16, "^([0-9nl][A-Za-z0-9]*|[po]|tcl)$");
 }
+/* MCP expects an object schema even when the result has more than one shape.
+ * Keep common page metadata discoverable, and require each tool's payload
+ * only for successes. Error results never need a page. */
+static cJSON *output_schema(const mw_tool *tool) {
+    cJSON *schema = cJSON_CreateObject(), *shapes = cJSON_CreateArray();
+    cJSON *ok = cJSON_CreateObject(), *props = cJSON_CreateObject(), *required = cJSON_CreateArray();
+    mw_str(schema, "type", "object");
+    mw_add(schema, "oneOf", shapes);
+    mw_push(shapes, cJSON_Parse("{\"required\":[\"status\",\"code\",\"message\"],\"properties\":{"
+                              "\"status\":{\"const\":\"error\"},\"code\":{\"type\":\"string\"},\"message\":{\"type\":\"string\"}}}"));
+    mw_push(shapes, ok);
+    mw_add(ok, "properties", props); mw_add(ok, "required", required);
+    mw_add(props, "status", cJSON_Parse("{\"const\":\"ok\"}"));
+    mw_push(required, cJSON_CreateString("status"));
+    mw_add(props, "os", property("string", "Server operating system."));
+    mw_add(props, "os_release", property("string", "Server kernel release."));
+    if (tool != &mw_search_tool && tool != &mw_check_tool) {
+        mw_add(props, "topic", property("string", "Requested manual."));
+        mw_add(props, "section", property("string", "Resolved manual section, when known."));
+        mw_add(props, "source", property("string", "Path reported by the viewer."));
+        mw_add(props, "source_sha256", property("string", "Digest of the stored primary file."));
+        mw_add(props, "source_modified", property("integer", "Primary file modification time in Unix seconds."));
+        mw_add(props, "source_trust", cJSON_Parse("{\"enum\":[\"system\",\"user\",\"shared\"]}"));
+        mw_add(props, "text_sha256", property("string", "Digest of all formatted text."));
+        mw_add(props, "footer", property("string", "Last short nonblank line, which may contain version information."));
+        mw_add(props, "cache_hit", property("boolean", "Whether an existing formatted page was used."));
+        mw_add(props, "next_start_line", cJSON_Parse("{\"type\":[\"integer\",\"null\"]}"));
+        mw_push(required, cJSON_CreateString("topic"));
+        mw_push(required, cJSON_CreateString("source"));
+        mw_push(required, cJSON_CreateString("source_trust"));
+    }
+    const char *key;
+    cJSON *payload;
+    if (tool == &mw_read_tool) {
+        key = "text"; payload = property("string", "Requested excerpt.");
+        mw_add(props, "start_line", property("integer", "First line of the excerpt."));
+        mw_add(props, "end_line", property("integer", "Last line of the excerpt."));
+    } else if (tool == &mw_lookup_tool) {
+        mw_add(props, "results", cJSON_Parse("{\"type\":\"array\",\"items\":{\"type\":\"object\",\"required\":[\"name\",\"found\"]}}"));
+        mw_add(props, "terms", cJSON_Parse("{\"type\":\"array\",\"items\":{\"type\":\"object\"}}"));
+        mw_add(ok, "oneOf", cJSON_Parse("[{\"required\":[\"results\"]},{\"required\":[\"terms\"]}]"));
+        key = "index_truncated"; payload = property("boolean", "The page exceeded the index limits.");
+    } else {
+        const char *items;
+        if (tool == &mw_search_tool) {
+            key = "results"; items = "{\"type\":\"object\",\"required\":[\"topic\",\"section\"]}";
+            mw_add(props, "index", property("string", "Local index availability."));
+            mw_add(props, "next_start", cJSON_Parse("{\"type\":[\"integer\",\"null\"]}"));
+        } else if (tool == &mw_find_tool) {
+            key = "matches"; items = "{\"type\":\"object\",\"required\":[\"line\",\"text\"]}";
+        } else if (tool == &mw_outline_tool) {
+            key = "headings"; items = "{\"type\":\"object\",\"required\":[\"title\",\"line\",\"end_line\"]}";
+            mw_add(props, "synopsis", cJSON_Parse("{\"type\":\"array\",\"items\":{\"type\":\"string\"}}"));
+        } else {
+            key = "commands"; items = "{\"type\":\"object\",\"required\":[\"status\",\"options\"]}";
+            mw_add(props, "summary", cJSON_Parse("{\"type\":\"object\",\"additionalProperties\":{\"type\":\"integer\"}}"));
+            mw_add(props, "not_analysed", cJSON_Parse("{\"type\":\"array\",\"items\":{\"type\":\"object\"}}"));
+            mw_add(props, "truncated", property("boolean", "The input or reply reached a limit."));
+            mw_push(required, cJSON_CreateString("summary"));
+            mw_push(required, cJSON_CreateString("not_analysed"));
+        }
+        payload = cJSON_CreateObject(); mw_str(payload, "type", "array");
+        mw_add(payload, "items", cJSON_Parse(items));
+    }
+    mw_push(required, cJSON_CreateString(key)); mw_add(props, key, payload);
+    return schema;
+}
 cJSON *mw_tools(void) {
     cJSON *result = cJSON_CreateObject(), *tools = cJSON_CreateArray(); mw_add(result, "tools", tools);
     for (size_t i = 0; i < TOOLS; i++) {
@@ -45,6 +112,7 @@ cJSON *mw_tools(void) {
         mw_add(schema, "required", required); mw_add(schema, "additionalProperties", cJSON_CreateFalse());
         registry[i]->schema(props, required);
         mw_add(tool, "inputSchema", schema);
+        mw_add(tool, "outputSchema", output_schema(registry[i]));
         mw_add(hints, "readOnlyHint", cJSON_CreateTrue());
         mw_add(hints, "destructiveHint", cJSON_CreateFalse());
         mw_add(hints, "idempotentHint", cJSON_CreateTrue());
@@ -141,6 +209,9 @@ void mw_describe(cJSON *data, const mw_request *r, const mw_page *page, int cach
     if (*r->query) mw_str(data, "query", r->query);
     if (!page) return;
     mw_str(data, "source", page->source.path);
+    mw_num(data, "source_modified", (double)page->source.modified);
+    const char *footer = mw_document_footer(page->document);
+    if (*footer) mw_str(data, "footer", footer);
     /* Where links led, when that is another path than the viewer named. */
     if (strcmp(page->source.real, page->source.path)) mw_str(data, "source_real", page->source.real);
     mw_str(data, "source_sha256", page->source.sha256);
