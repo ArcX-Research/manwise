@@ -19,7 +19,7 @@ class ProtocolTests(unittest.TestCase):
         for modern in (False, True):
             with self.subTest(modern=modern), Session(modern=modern) as s:
                 tools = s.call("tools/list")["result"]["tools"]
-                self.assertEqual([t["name"] for t in tools], ["search_manuals", "read_manual", "find_in_manual", "outline_manual", "lookup_options"])
+                self.assertEqual([t["name"] for t in tools], ["search_manuals", "read_manual", "find_in_manual", "outline_manual", "lookup_options", "check_command"])
                 self.assertTrue(all(t["annotations"]["readOnlyHint"] for t in tools))
                 if modern:
                     discovery = s.call("server/discover")["result"]

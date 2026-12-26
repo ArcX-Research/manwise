@@ -291,7 +291,8 @@ void mw_audit_begin(mw_server *s, const cJSON *id, const char *tool, const cJSON
     char *text = cJSON_PrintUnformatted(copy); cJSON_Delete(copy);
     if (!text) mw_fatal("out of memory");
     e->bytes = strlen(text); digest_of(text, e->bytes, e->digest);
-    if (e->bytes <= MW_AUDIT_INLINE) e->arguments = text; else free(text);
+    /* A proposed command may contain credentials, even on rejected calls. */
+    if (e->bytes <= MW_AUDIT_INLINE && strcmp(tool, "check_command")) e->arguments = text; else free(text);
 }
 static const char *record_call(mw_audit *a, const audit_call *e, const char *status, const cJSON *served) {
     static const char *const copied[] = {"topic", "section", "source", "source_sha256", "source_trust", "text_sha256", NULL};

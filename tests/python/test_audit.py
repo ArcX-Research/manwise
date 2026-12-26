@@ -145,6 +145,20 @@ class AuditTests(unittest.TestCase):
             self.assertNotIn(words.strip(), text)
         self.assertEqual(verify(self.log), (0, {"status": "intact", "records": 9, "last_sha256": digest(self.log.read_bytes().splitlines()[-1])}))
 
+    def test_command_arguments_are_never_logged_in_full(self):
+        cases = [{"command": "fetchit --proxy-password secret"}, {"command": "secret", "extra": True}]
+        with self.serve() as s:
+            for args in cases:
+                s.tool("check_command", **args)
+        self.assertNotIn("secret", self.log.read_text())
+        records = chain(self.log)[1:-1]
+        self.assertEqual([r["status"] for r in records], ["ok", "invalid_arguments"])
+        for record, args in zip(records, cases):
+            encoded = json.dumps(args, separators=(",", ":")).encode()
+            self.assertEqual(record["arguments_sha256"], digest(encoded))
+            self.assertEqual(record["arguments_bytes"], len(encoded))
+            self.assertNotIn("arguments", record)
+
     def test_large_arguments_are_recorded_by_their_digest(self):
         with self.serve() as s:
             kept = {"topic": "test", "note": "n" * (2048 - len('{"topic":"test","note":""}'))}
