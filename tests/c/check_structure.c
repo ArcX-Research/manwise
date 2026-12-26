@@ -539,6 +539,31 @@ static void terms(void) {
         "t|6|6|7|-o file-or-directory|osb\nt|7|6|7|--out file-or-directory|osb\nn|-o|listed|required|space|file-or-directory\n"
         "n|--out|listed|required|space|file-or-directory\nn|-r|defined|none|-|\nc|1|3|1|0");
     check("a page without headings", I5 "-a    All.\n" I5 "-b    Both.\n", "t|1|1|1|-a|oi\nt|2|2|2|-b|oi\nc|0|2|2|0");
+    /* gcc(1) stacks eighty switches on one description, more than the lines
+     * held in view: they are taken on trust and share it. A list as long that
+     * nothing is said about ends up listed. */
+    char page[8192]; size_t n = 0;
+    n += (size_t)snprintf(page + n, sizeof(page) - n, HEAD "OPTIONS\n" I7 "-a\n" D7 "d\n");
+    for (int i = 0; i < 20; i++) n += (size_t)snprintf(page + n, sizeof(page) - n, D7 "Line %d of a long description.\n", i);
+    n += (size_t)snprintf(page + n, sizeof(page) - n, "\n");
+    for (int i = 0; i < 40; i++) n += (size_t)snprintf(page + n, sizeof(page) - n, I7 "-m%02d\n", i);
+    n += (size_t)snprintf(page + n, sizeof(page) - n, D7 "These switches share this.\n\n");
+    for (int i = 0; i < 40; i++) n += (size_t)snprintf(page + n, sizeof(page) - n, I7 "-z%02d\n", i);
+    n += (size_t)snprintf(page + n, sizeof(page) - n, "\n" I7 "Text at the indent of the terms ends the list.\n" FOOT);
+    assert(n < sizeof(page));
+    check("a stack longer than the lines in view", page,
+        "t|27|27|67|-m00|os\nt|45|27|67|-m18|os\nt|66|27|67|-m39|os\nn|-m00|defined|none|-|\nn|-m39|defined|none|-|\n"
+        "t|69|69|108|-z00|osb\nt|108|69|108|-z39|osb\nn|-z00|listed|none|-|\nn|-z39|listed|none|-|\nc|1|81|41|0");
+    {
+        mw_document *d = document_of(page);
+        mw_structure *st = mw_structure_build(d, INFINITY, NULL); assert(st);
+        mw_term first, last, bare;
+        /* Each term of the stack knows where the shared description starts. */
+        assert(mw_structure_term(st, 1, &first) && mw_structure_term(st, 40, &last) && mw_structure_term(st, 41, &bare));
+        assert(!strcmp(first.text, "-m00") && first.summary_line == 67 && first.summary_column == 14);
+        assert(!strcmp(last.text, "-m39") && last.summary_line == 67 && !strcmp(bare.text, "-z00") && !bare.summary_line);
+        mw_structure_free(st); mw_document_free(d);
+    }
     puts("term checks passed");
 }
 
@@ -597,6 +622,20 @@ static void names(void) {
         "n|-x|defined|required|direct|n,...\nn|--tabs|defined|required|equals|n,...\n"
         "n|-z|defined|required|direct|n\nn|--window|defined|required|equals|n\nn|-n|defined|none|-|\n"
         "w|-z5|option|nothing|1\np|-z5|0|-z|defined|required|direct|5|-\np|-7|0|-n|defined|none|-|7|-");
+    /* As groff prints them through man-db: "or" set apart by wide gaps joins
+     * two alternatives, a note in words is no argument, letters that a file
+     * mode could hold are still a name, and a full stop ends no name. */
+    check("man-db term lines",
+        HEAD B "OPTIONS" P "\n"
+        I7 "-b  or  --backup\n" "          Make backup files.\n\n"
+        I7 B "-B" P " " U "pref" P "  or  " B "--prefix" P "=" U "pref" P "\n" "          Use the simple method.\n\n"
+        I7 "-Wabi (C, Objective-C, C++ and Objective-C++ only)\n" "           Warn about code affected by changes.\n\n"
+        I7 "-Wformat=n (C and C++ only)\n" "           Check calls.\n\n"
+        T("--has-a=xxx") T("--color (yes|no)") T("-fno-anchors.") FOOT,
+        "t|4|4|5|-b  or  --backup|o\nn|-b|defined|none|-|\nn|--backup|defined|none|-|\n"
+        "n|-B|defined|required|space|pref\nn|--prefix|defined|required|equals|pref\n"
+        "n|-Wabi|defined|none|-|\nn|-Wformat|defined|required|equals|n\nn|--has-a|defined|required|equals|xxx\n"
+        "x|--color (yes\nn|-fno-anchors|defined|none|-|\nx|-fno-anchors.\nc|1|7|9|0");
     /* A part joined to the name and then one word: the word is the argument.
      * A note in parentheses is never one, and a sentence after the name is left alone. */
     check("name suffixes and notes",

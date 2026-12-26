@@ -6,6 +6,7 @@
 #define SHOWN 3U        /* Definitions, listings or mentions shown for a name; one for each letter of a cluster. */
 #define LINE_BYTES 240U /* Kept of a listing, a mention or a summary line. */
 #define ENTRY 160U      /* Counted for the keys and numbers of one entry. */
+#define STACK 8U        /* A longer stack of terms is left out of the text of each of them. */
 
 typedef struct { size_t count; char names[NAMES][MW_STRUCTURE_NAME + 1]; } lookup;
 typedef struct {
@@ -118,7 +119,7 @@ static void entry_text(reply *r, cJSON *entry, size_t first, size_t last, size_t
  * when even its frame does not fit. */
 static cJSON *definition(reply *r, const mw_word_part *part, size_t hit, size_t *share) {
     cJSON *entry = cJSON_CreateObject();
-    size_t cost = ENTRY, first, last, strip = 0;
+    size_t cost = ENTRY, first, last, strip = 0, stacked = 0;
     if (part->by_heading) {
         mw_heading h;
         mw_structure_heading(r->st, hit, &h);
@@ -135,11 +136,15 @@ static cJSON *definition(reply *r, const mw_word_part *part, size_t hit, size_t 
         cost += path(r->st, t.heading, entry);
         if (t.parent != MW_STRUCTURE_NONE && mw_structure_term(r->st, t.parent, &parent)) cost += put(entry, "within", parent.text);
         first = t.line; last = t.end_line; strip = t.indent;
+        /* Dozens of terms can share one description: the text is then the
+         * description, and the term above says which of them this is. */
+        if ((t.flags & MW_TERM_STACKED) && t.summary_line > first + STACK && t.summary_line <= last) stacked = t.summary_line - first;
     }
     if (cost > *share) { cJSON_Delete(entry); r->cut = 1; return NULL; }
     *share -= cost;
     mw_num(entry, "line", (double)first); mw_num(entry, "end_line", (double)last);
-    entry_text(r, entry, first, last, strip, share);
+    if (stacked) { mw_num(entry, "stacked_lines", (double)stacked); mw_num(entry, "text_line", (double)(first + stacked)); }
+    entry_text(r, entry, first + stacked, last, strip, share);
     return entry;
 }
 /* A place that lists the name without defining it: a synopsis line, or a term

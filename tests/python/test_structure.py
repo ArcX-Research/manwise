@@ -244,6 +244,23 @@ class LookupTests(unittest.TestCase):
             self.assertEqual((found["-q5"]["option"], found["-q5"]["value"], "next_word" in found["-q5"]), ("-q", "5", False))
             self.assertEqual((found["-ss"]["definitions"][0]["argument_text"], found["-ss"]["next_word"]), ("position", "argument"))
 
+    def test_a_long_stack_of_terms_shares_one_description(self):
+        with Session() as s:
+            # Eighteen switches stand on one description, more than the index sees at once.
+            found = by_name(lookup(s, "cutit", "-fblur", "-fgrain", "-ftrim", "-fnone"))
+            text = "       Each of these switches turns on the filter it names for every\n       stream. The filters run in the order given."
+            for name in ("-fblur", "-fgrain", "-ftrim"):
+                entry = found[name]["definitions"][0]
+                self.assertEqual((found[name]["found"], entry["term"], entry["line"], entry["end_line"]), ("defined", name, 38, 57))
+                # The text is the description; the other terms of the stack are left out and counted.
+                self.assertEqual((entry["stacked_lines"], entry["text_line"], entry["text"], entry["truncated"]), (18, 56, text, False))
+            self.assertEqual(found["-fnone"]["found"], "absent")
+            listed = lookup(s, "cutit", start_line=38)
+            self.assertEqual([(t["term"], t["line"], t["summary"]) for t in listed["terms"]][:2],
+                             [("-fblur", 38, "Each of these switches turns on the filter it names for every"),
+                              ("-fcrop", 39, "Each of these switches turns on the filter it names for every")])
+            self.assertEqual(len(listed["terms"]), 18)
+
     def test_the_index_is_listed_and_paged(self):
         with Session() as s:
             page = lookup(s, "fetchit")

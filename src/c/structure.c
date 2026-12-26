@@ -497,25 +497,34 @@ static int column_cut(const builder *b, const row *r, unsigned D) {
     return b->s->styled && r->style[r->start] ? lead_end(r) <= D : !b->mdoc;
 }
 /* The gap that ends an option term: the first run of two or more spaces that
- * is not inside a list of alternatives ("-V ,  --version"). */
+ * is not inside a list of alternatives ("-V ,  --version", "-b  or  --backup")
+ * and does not set a second name in a column of its own, with nothing or
+ * another gap after it ("-c  --format=FORMAT"). */
 static unsigned term_gap(const row *r, unsigned *resume) {
+    const char *t = r->text;
     unsigned from = r->start, at;
-    while ((at = gap(r->text, from, r->end, resume)) < r->end && in(",|", r->text[at - 1]) &&
-           option_start(r->text + *resume, r->end - *resume)) from = *resume;
+    while ((at = gap(t, from, r->end, resume)) < r->end) {
+        unsigned next = *resume, stop = next;
+        while (stop < r->end && t[stop] != ' ') stop++;
+        if (r->end - next > 3 && !memcmp(t + next, "or ", 3)) { next += 3; while (next < r->end && t[next] == ' ') next++; }
+        else if (!in(",|", t[at - 1]) && stop < r->end && t[stop + 1] != ' ') break;
+        if (!option_start(t + next, r->end - next)) break;
+        from = next;
+    }
     return at;
 }
 static int all_styled(const row *r, unsigned from, unsigned to) {
     for (unsigned i = from; i < to; i++) if (is_alnum((unsigned char)r->text[i]) && !r->style[i]) return 0;
     return 1;
 }
-/* Where an argument in [from, to) ends: a trailing note such as (global) or
- * (input/output) is not part of it. */
+/* Where an argument in [from, to) ends: a trailing note in words, such as
+ * (global), (input/output) or (C++ and Objective-C++ only), is not part of it. */
 static unsigned before_note(const char *t, unsigned from, unsigned to) {
     if (to <= from || t[to - 1] != ')') return to;
     unsigned open = to - 1;
     while (open > from && t[open] != '(') open--;
-    if (t[open] != '(' || (open > from && t[open - 1] != ' ')) return to;
-    for (unsigned k = open + 1; k + 1 < to; k++) if (!(t[k] >= 'a' && t[k] <= 'z') && !in("/,- ", t[k])) return to;
+    if (t[open] != '(' || (open > from && t[open - 1] != ' ') || !is_alpha((unsigned char)t[open + 1])) return to;
+    for (unsigned k = open + 1; k + 1 < to; k++) if (!is_alnum((unsigned char)t[k]) && !in("/,-+.' ", t[k])) return to;
     while (open > from && t[open - 1] == ' ') open--;
     return open;
 }
@@ -530,8 +539,10 @@ static unsigned piece_stop(const char *t, unsigned from, unsigned to) {
 }
 static int add_spec(spec *specs, size_t *count, const char *prefix, size_t prefix_length, const char *name, size_t length,
                     unsigned argument, unsigned argument_length, unsigned kind, unsigned attach, unsigned flags) {
-    /* Punctuation after a name is not part of it, but -, and -: are names. */
+    /* Punctuation after a name is not part of it, but -, and -: are names;
+     * nor is the end of a sentence or of a remark: "-x." and "(alias -i)". */
     while (length > 1 && in(":,;", name[length - 1]) && name[length - 2] != '-') length--;
+    while (length > 2 && (name[length - 1] == '.' || (name[length - 1] == ')' && !memchr(name, '(', length))) && is_alnum((unsigned char)name[length - 2])) length--;
     if (prefix_length + length > MW_STRUCTURE_NAME) return 0;
     if (*count == SPECS) return 1; /* Further names on one line are not kept. */
     spec *s = &specs[*count];
@@ -590,9 +601,10 @@ static int plain_spec(const builder *b, const row *r, const char *prefix, size_t
         if (p + 1 < e && t[p + 1] != ' ') { kind = MW_ARGUMENT_OPTIONAL; attach = t[p + 1] == '=' ? MW_ATTACH_EQUALS : MW_ATTACH_DIRECT; }
         else { kind = MW_ARGUMENT_REQUIRED; attach = MW_ATTACH_DIRECT; }
     } else if (t[p] == '=') {
-        argument = p + 1; argument_end = e; attach = MW_ATTACH_EQUALS;
+        argument = p + 1; argument_end = before_note(t, argument, e); attach = MW_ATTACH_EQUALS;
+        if (argument_end == argument) argument_end = e;
         /* --colour=[when] is optional, as --colour[=when] is. */
-        kind = argument < e && t[argument] == '[' && matching(t, argument, e) == e - 1 ? MW_ARGUMENT_OPTIONAL : MW_ARGUMENT_REQUIRED;
+        kind = argument < e && t[argument] == '[' && matching(t, argument, argument_end) == argument_end - 1 ? MW_ARGUMENT_OPTIONAL : MW_ARGUMENT_REQUIRED;
     } else if (t[p] == ' ') {
         unsigned q = p + 1;
         while (q < e && t[q] == ' ') q++;
@@ -717,10 +729,11 @@ static int option_names(const builder *b, const row *r, unsigned from, unsigned 
     }
     return 1;
 }
-/* A file mode as ls or zipinfo prints it is not an option: -rw-r--r--, -rw-a--. */
+/* A file mode as ls or zipinfo prints it is not an option: -rw-r--r--, -rw-a--.
+ * It begins with the owner's three permissions, which --has-a does not. */
 static int file_mode(const char *name, size_t n) {
     size_t dashes = 0;
-    if (n < 7 || n > 11 || name[0] != '-') return 0;
+    if (n < 7 || n > 11 || name[0] != '-' || !in("r-", name[1]) || !in("w-", name[2]) || !in("xsS-", name[3])) return 0;
     for (size_t i = 1; i < n; i++) {
         if (!in("rwxsStTah-", name[i])) return i >= 10;
         dashes += name[i] == '-';
@@ -1017,7 +1030,7 @@ static int option_shape(builder *b, const row *r, shape *out, spec *specs, size_
     const char *t = r->text;
     unsigned indent = r->record.indent, own = 0, resume, at;
     const row *next = ahead(b, 1), *after = next;
-    int chain = 0, flush = 0, styled = b->s->styled && r->style[r->start];
+    int chain = 0, flush = 0, trusted = 0, styled = b->s->styled && r->style[r->start];
     memset(out, 0, sizeof(*out));
     out->option = 1; out->listing = 2;
     /* A line that runs on after a backslash or opens a block is code. */
@@ -1042,6 +1055,11 @@ static int option_shape(builder *b, const row *r, shape *out, spec *specs, size_
     for (; after && after->option && after->record.indent == indent && !after->oversized; chain = 1) after = ahead(b, ++stack);
     if (next && next->record.indent > r->start) { own = next->record.indent; after = next; }
     else if (chain && after && after->record.indent > indent) own = after->record.indent;
+    /* A stack that runs past the lines in view, as the eighty -m switches
+     * that share one description in gcc(1): short terms that start a
+     * paragraph are taken on trust. Without a description they end up bare. */
+    else if (chain && !after && !b->ended && words(t, r->start, r->end) <= 2 && (!b->s->styled || styled) &&
+             (r->blanks || (b->last_kind == WAS_TERM && b->last_indent == indent))) trusted = 1;
     /* Lines of options with nothing said about them are a command line, not
      * terms, unless each stands alone as a short paragraph of its own. */
     else if (chain && !strstr(ahead(b, stack - 1)->text + ahead(b, stack - 1)->start, "  ") &&
@@ -1072,7 +1090,7 @@ static int option_shape(builder *b, const row *r, shape *out, spec *specs, size_
     /* A term needs a description: on its line, below it, or by standing in a
      * stack of terms that share one. Styles can also set a term apart from a
      * description that follows at its own indent. */
-    if (!out->description && !own && !chain && !(b->last_kind == WAS_TERM && b->last_indent == indent)) {
+    if (!out->description && !own && !chain && !trusted && !(b->last_kind == WAS_TERM && b->last_indent == indent)) {
         flush = styled && (r->blanks || b->last_kind == WAS_HEADING) && next && !next->blanks && next->record.indent == indent && !next->option &&
             !next->style[next->start] && all_styled(r, r->start, r->end);
         /* Or it stands alone in a list of options: --version, with nothing more to say. */
@@ -1183,6 +1201,14 @@ static void classify(builder *b, const row *r) {
         if (r->option) kind = term < 0 ? WAS_REFUSED : WAS_CANDIDATE;
     }
     close_blocks(b, indent, r->blanks > 0);
+    if (b->depth && r->number <= UINT32_MAX) {
+        /* The first text in a block is its description, for the terms of a
+         * stack that were taken before it came into view. */
+        const block *top = &b->open[b->depth - 1];
+        for (uint32_t t = top->first; t <= top->last && !b->s->terms[t].summary; t++) {
+            b->s->terms[t].summary = (uint32_t)r->number; b->s->terms[t].column = (uint16_t)indent;
+        }
+    }
     if (synopsis && !r->oversized) {
         if (r->blanks) b->groups = 0;
         usage(b, r->text + r->start, r->end - r->start, ABSENT, r->number, 0);
