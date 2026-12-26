@@ -418,6 +418,14 @@ static size_t analyse(check *x, mw_call *c, manual *m, const char **error) {
             if (x->wrapper && !known) {
                 span(x, i, "the wrapper's options could not be resolved"); break;
             }
+            /* env -S expands its value into fresh arguments before the
+             * next word, which may belong to a different command. */
+            if (!strcmp(x->program, "env") && found && found->count) {
+                const char *last = found->parts[found->count - 1].name;
+                if (!strcmp(last, "-S") || !strcmp(last, "--split-string")) {
+                    span(x, i, "env splits this string into new arguments"); break;
+                }
+            }
             if (!dynamic && opaque(x, w, 0)) { embedded(x, i); break; }
             if (found && found->next == MW_NEXT_ARGUMENT) i++;
             if (dynamic && !operand) { m->uncertain_operand = 1; operand = 1; }

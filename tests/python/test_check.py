@@ -82,6 +82,10 @@ class CheckTests(unittest.TestCase):
             self.assertEqual(options(rows[-1]), [("-l", "documented"), ("-a", "documented")])
             rows = check(s, "chroot /foo exec -- fetchit -v")["commands"]
             self.assertEqual([r["program"] for r in rows], ["chroot", "exec", "fetchit"])
+            for flags in ("-S 'git commit'", "-iSgit", "--split-string=git"):
+                result = check(s, f"env {flags} --amend")
+                self.assertEqual(result["summary"]["not_found"], 0)
+                self.assertIn("splits", result["not_analysed"][0]["reason"])
             result = check(s, "sudo --ambiguous other fetchit -v")
             self.assertEqual(len(result["commands"]), 1)
             self.assertIn("wrapper", result["not_analysed"][0]["reason"])
