@@ -669,6 +669,19 @@ static int negated(const char *name) {
     name += strspn(name, "-");
     return name[0] == 'n' && name[1] == 'o' && (name[2] == '-' || name[2] == '_') && name[3];
 }
+/* In "-n, --numeric-sort, --sort=numeric", the last spelling fixes
+ * a value. Neither preceding alias should swallow the next option. */
+static int fixed_value(const char *text, const spec *all, size_t count, const spec *given) {
+    if (given->attach != MW_ATTACH_EQUALS || !given->argument_length || strncmp(given->name, "--", 2)) return 0;
+    size_t n = given->argument_length;
+    for (size_t i = 0; i < count; i++) {
+        const char *name = all[i].name;
+        if (all[i].length == given->length + n + 1 && !strncmp(name, "--", 2) &&
+            !memcmp(name + 2, text + given->argument, n) && name[2 + n] == '-' &&
+            !strcmp(name + 3 + n, given->name + 2)) return 1;
+    }
+    return 0;
+}
 /* Split a term into its alternatives: "-o file, --output=file", "-a | -b",
  * "-o --output outfile". A piece that does not start with an option belongs
  * to the argument before it. Returns 0 when the line is not an option term. */
@@ -717,7 +730,8 @@ static int option_names(const builder *b, const row *r, unsigned from, unsigned 
      * different options, where each shows its own argument. */
     size_t donor = *count;
     while (donor > 1 && negated(specs[donor - 1].name)) donor--;
-    if (donor > 1 && donor <= 5 && specs[donor - 1].kind != MW_ARGUMENT_NONE) {
+    if (donor > 1 && donor <= 5 && specs[donor - 1].kind != MW_ARGUMENT_NONE &&
+        !fixed_value(t, specs, *count, &specs[donor - 1])) {
         const spec *given = &specs[--donor];
         for (size_t q = donor; q-- > 0 && specs[q].kind == MW_ARGUMENT_NONE;) {
             if (negated(specs[q].name)) continue;
@@ -730,7 +744,8 @@ static int option_names(const builder *b, const row *r, unsigned from, unsigned 
     }
     /* The other order, as rsync prints it: --rsh=COMMAND, -e. Only a one-letter
      * alias takes the argument: a long name there shows its own or takes none. */
-    if (*count > 1 && *count <= 5 && specs[0].length > 2 && specs[0].kind != MW_ARGUMENT_NONE) {
+    if (*count > 1 && *count <= 5 && specs[0].length > 2 && specs[0].kind != MW_ARGUMENT_NONE &&
+        !fixed_value(t, specs, *count, &specs[0])) {
         const spec *given = &specs[0];
         for (size_t q = 1; q < *count; q++) {
             if (specs[q].kind != MW_ARGUMENT_NONE || specs[q].length != 2 || specs[q].name[0] != '-') continue;
