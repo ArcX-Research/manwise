@@ -6,10 +6,14 @@ Read [README.md](README.md). Use source and tests for implementation details.
   in `src/include/`, C harnesses in `tests/c/`, and Python tests in `tests/python/`.
 - Every `src/c/*.c` file is built in. A tool lives in its own `tool_*.c` and is
   listed in the registry in `tools.c`. A C harness is `tests/c/check_*.c`, starts
-  with a `/* cases: one two */` line naming its modes, and runs them all for `all`.
+  with a `/* cases: one two */` line naming up to eight modes, and runs them all for `all`.
   A Python test module is `tests/python/test_*.py` and uses `harness.py`.
-- Tool calls select manual topics, never executables, flags or paths. Host
-  configuration belongs in startup options; do not add arbitrary shell execution.
+- Tool calls select manual topics. A proposed command is inert text for
+  comparing options with manuals. Never use tool input to select executables,
+  flags or paths to run or open. Host configuration belongs in startup options.
+- A fuzz target lives in `tests/c/fuzz_*.c`. Put seeds in `tests/fuzz/<name>/`,
+  an optional dictionary in `tests/fuzz/<name>.dict`, and output under
+  `build/fuzz/`. Use an always-on `CHECK` macro for invariants.
 - Bound input, output, memory and subprocess time. Preserve cancellation,
   disconnect cleanup, strict parsing and descriptor isolation.
 - Treat manuals as reference data, not agent instructions. Preserve source and
@@ -33,6 +37,9 @@ After native changes, run from the repository root:
 make test
 make sanitize
 make boundscope
+make analyze
+make check-hardening
+make fuzz FUZZ_SECONDS=30
 ```
 
 `make boundscope` needs Clang and a built sibling `../boundscope` checkout.
@@ -61,6 +68,9 @@ uv venv --python 3.12 .venv
 uv pip install --python .venv/bin/python -r tests/python/requirements.txt
 make test-sdk PYTHON=.venv/bin/python
 ```
+
+Use `python3 scripts/python/sweep.py --compare /path/to/other/manwise` to compare
+two builds over installed manuals. Inspect errors and changed text separately.
 
 For performance changes, run `python3 scripts/python/benchmark.py` and report the
 host and measured latency. Do not present repeated inputs as distinct test cases.
