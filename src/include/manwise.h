@@ -46,6 +46,7 @@ typedef struct { char *data; size_t size, capacity, limit; } mw_buffer;
 typedef struct mw_document mw_document;
 typedef struct mw_server mw_server;
 typedef struct mw_call mw_call;
+typedef struct mw_structure mw_structure;
 typedef struct { uint32_t state[8]; uint64_t length; unsigned char block[64]; size_t used; } mw_sha256;
 
 /* One formatted line. Style comes from the viewer's bold and underline
@@ -80,6 +81,7 @@ typedef struct {
     char *sources; /* Every installed candidate, one path per line. */
     mw_document *document;
     double created, used;
+    mw_structure *structure; /* Headings and terms, worked out on first use (structure.h). */
 } mw_page;
 typedef struct {
     char topic[129], section[17], query[257];
