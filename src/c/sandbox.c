@@ -374,7 +374,8 @@ static int links_leave(const char *directories, char *example, size_t size) {
     int leaves = 0;
     for (size_t i = 0; system_trees[i]; i++) if ((trees[count] = realpath(system_trees[i], NULL))) count++;
     manuals = count;
-    for (const char *p = directories ? directories : ""; *p && count < LINK_TREES; p += *p == ':') {
+    for (const char *p = directories ? directories : ""; *p; p += *p == ':') {
+        if (count == LINK_TREES || mw_now() >= until) { leaves = -1; break; }
         size_t n = strcspn(p, ":");
         if (n > 1 && n <= MW_PATH && *p == '/') {
             memcpy(path, p, n); path[n] = '\0';
@@ -386,6 +387,7 @@ static int links_leave(const char *directories, char *example, size_t size) {
         DIR *top = opendir(trees[t]);
         struct dirent *section, *page;
         while (top && !leaves && (section = readdir(top))) {
+            if (++seen > LINK_ENTRIES || mw_now() >= until) { leaves = -1; break; }
             int n = snprintf(path, sizeof(path), "%s/%s", trees[t], section->d_name);
             if (strncmp(section->d_name, "man", 3) || n < 0 || (size_t)n >= sizeof(path)) continue;
             DIR *pages = opendir(path);
@@ -805,16 +807,50 @@ static void choose(mw_server *s, int role, int best, const mw_source *page, cons
     box.level[role] = MW_SANDBOX_NONE; box.further[role] = 0;
 }
 #ifdef MW_LANDLOCK
+/* Even opening a directory can block. Run the discovery scan in a child
+ * before choosing the loader's permanent level. It must see link targets
+ * outside the roots, but has no reason to write files or start a program. */
+static int scan_links(void *state) {
+    const char *directories = *(const char **)state;
+    char example[120];
+    int result = links_leave(directories, example, sizeof(example));
+    if (result <= 0) return result == 0 ? 0 : 2;
+    size_t n = strlen(example);
+    return n && write(STDOUT_FILENO, example, n) == (ssize_t)n ? 1 : 2;
+}
+static int check_links(const char *directories, char *example, size_t size, double until) {
+    double now = mw_now();
+    if (interrupted || until <= now) return -1;
+    mw_child child = {.role = MW_ROLE_LOADER, .text = -1, .work = scan_links, .state = &directories};
+    mw_process process;
+    int previous = box.level[MW_ROLE_LOADER];
+    box.level[MW_ROLE_LOADER] = MW_SANDBOX_WRITES;
+    int started = mw_spawn(&process, NULL, "/", now + LINK_MS < until ? now + LINK_MS : until, &child);
+    box.level[MW_ROLE_LOADER] = previous;
+    if (!started) return -1;
+    wait_for(&process);
+    int result = -1;
+    if (!process.error && WIFEXITED(process.status)) {
+        int code = WEXITSTATUS(process.status);
+        if (!code) result = 0;
+        else if (code == 1 && process.out.size && process.out.size < size) {
+            first_line(process.out.data, example, size);
+            result = 1;
+        }
+    }
+    mw_process_free(&process);
+    return result;
+}
 /* Where manuals are links to files kept elsewhere, the resolver reads files
  * anywhere, as it does on macOS; the formatter still gets only stdin. */
 static void follow_links(mw_server *s, const mw_source *page, const char *canary, double until) {
     char link[120];
-    int leave = links_leave(s->manpath ? s->manpath : box.manual, link, sizeof(link));
+    int leave = check_links(s->manpath ? s->manpath : box.manual, link, sizeof(link), until);
     if (!leave) return;
     choose(s, MW_ROLE_RESOLVER, MW_SANDBOX_WRITES, page, canary, until);
     if (box.level[MW_ROLE_RESOLVER] != MW_SANDBOX_WRITES) return; /* choose() has said why. */
     if (leave > 0) explain(box.reason[MW_ROLE_RESOLVER], "manuals such as ", link, "are links to files outside the manual directories, so finding them takes reading files anywhere");
-    else explain(box.reason[MW_ROLE_RESOLVER], "", "", "the manual directories hold too many files to check for links that lead outside them");
+    else explain(box.reason[MW_ROLE_RESOLVER], "", "", "the startup check for links outside the manual directories could not finish within its limits");
 }
 #endif
 void mw_sandbox_select(mw_server *s, int mode) {
@@ -872,8 +908,8 @@ static const char *unmet(void) {
     for (int role = MW_ROLES - 1; role >= 0; role--) {
         int needed = role == MW_ROLE_RESOLVER ? MW_SANDBOX_WRITES : MW_SANDBOX_FULL;
         if (box.level[role] < needed) {
-            snprintf(why, sizeof(why), "manuals would be %s at level %s, not %s (%s)", role_does[role], level_name(box.level[role]),
-                level_name(needed), box.reason[role]);
+            snprintf(why, sizeof(why), "manuals would be %s at level %s, not %s (%.*s)", role_does[role], level_name(box.level[role]),
+                level_name(needed), TEXT - 1, box.reason[role]);
             return why;
         }
     }
