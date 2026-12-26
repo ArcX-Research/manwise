@@ -1,4 +1,5 @@
 """A manual's files are read once, checked as they are read, and results say which files they were."""
+import gzip
 import hashlib
 import json
 import os
@@ -89,6 +90,24 @@ class SourceTests(unittest.TestCase):
             self.refused(missing, "not_found")
         exact.chmod(0o666)
         self.refused(read(self.root, "--source-trust", "user", section="3G"), "untrusted_source")
+
+    @unittest.skipIf(DARWIN, "man-db resolves subsection links and includes before reporting the path")
+    def test_subsection_redirect_uses_the_installed_alias_and_its_own_section(self):
+        target = self.page("man7/types.7.gz", gzip.compress(b".TH TYPES 7\n.SH NAME\ntypes - alias target\n"))
+        stub = self.page("man3/wise.3type.gz", gzip.compress(b".so man7/types.7\n"))
+        link = stub.with_name("reference.3type.gz")
+        link.symlink_to("../man7/types.7.gz")
+        for entry, topic in ((stub, "wise"), (link, "reference")):
+            result = read(self.root, "--source-trust", "user", topic=topic, section="3type")
+            self.assertFalse(result["isError"], result)
+            page = result["structuredContent"]
+            self.assertIn("alias target", page["text"])
+            self.assertEqual((page["section"], page["source"]), ("3type", str(entry)))
+            self.assertEqual(page["source_sha256"], digest(entry.read_bytes()))
+            if entry == stub:
+                self.assertEqual(page["source_includes"], [{"source": str(target), "sha256": digest(target.read_bytes())}])
+            else:
+                self.assertEqual(page["source_real"], str(target))
 
     def page(self, relative, text=PAGE):
         path = self.root / relative
