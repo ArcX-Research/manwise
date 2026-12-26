@@ -2,6 +2,11 @@
 .SH NAME
 manwise \- check command options and read installed system manuals
 .SH SYNOPSIS
+.B manwise browse
+.RI [ options ]
+.RB [ \-\- ]
+.RI [ query ...]
+.br
 .B manwise
 .RB [ serve ]
 .RI [ options ]
@@ -26,8 +31,12 @@ manwise \- check command options and read installed system manuals
 .B manwise audit-verify
 .I file
 .SH DESCRIPTION
-Manwise gives an AI agent read access to the manuals installed on the
-server host. The default mode speaks MCP over standard input and output.
+Manwise searches installed manuals in a terminal and gives an AI agent
+read access to the same manuals over MCP.
+With no arguments and two terminal streams, it opens the browser.
+With redirected input or output, or with
+.BR serve ,
+it speaks MCP over standard input and output.
 .B call
 prints one tool reply as JSON.
 Use
@@ -41,6 +50,19 @@ or
 The last compares a proposed command line with manual entries without
 executing it. A missing entry cannot establish that the program rejects
 the option.
+.SH TERMINAL BROWSER
+.B browse
+accepts host options before the first query word.
+Type a name, a description, or a topic with its section such as printf(3).
+The index loads in the background. Ctrl-O requests an exact manual name.
+Down on an empty search browses the index. F2, F3 and F4 load examples.
+Ctrl-P opens commands and Ctrl-N starts a new search.
+Use the arrow keys to select and Enter to open. Tab switches between
+manuals and checking a proposed command. Quote commands as a single argument.
+.PP
+In a manual, / finds text, n and N follow matches, o lists sections,
+t lists terms and s displays the source. Esc returns to the previous view.
+F5 reloads, F1 shows help and Ctrl-Q quits. Set NO_COLOR to disable colors.
 .SH OPTIONS
 .TP
 .BI \-\-manpath " directory"
@@ -77,6 +99,8 @@ Print the version.
 Print command usage.
 .SH EXAMPLES
 .nf
+manwise browse 'copy files'
+manwise browse 'curl \-\-max\-tiem 10'
 manwise call lookup_options '{"topic":"curl","names":["\-\-max\-time"]}'
 manwise call check_command '{"command":"curl \-\-max\-time 10"}'
 manwise doctor \-\-sandbox require

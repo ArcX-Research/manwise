@@ -1,8 +1,9 @@
 # Manwise
 
-Give your AI agent access to the manuals on the computer where a command will
-run. Manwise can find a flag, show its definition and check a proposed pipeline
-against those manuals. It reads proposed commands as text and never runs them.
+Search installed manuals from your terminal or give an AI agent access to
+the same tools over MCP. Manwise can find a flag, show its definition and
+check a proposed pipeline against the manuals on this host. It reads
+proposed commands as text and never runs them.
 
 ```mermaid
 sequenceDiagram
@@ -18,7 +19,7 @@ sequenceDiagram
     Note over You,Agent: Review the command before running it.
 ```
 
-## Build and connect
+## Build and open
 
 On macOS, use `xcode-select --install` if the developer tools are missing.
 On Debian or Ubuntu, install the compiler, man-db and the manuals you need.
@@ -33,15 +34,75 @@ In the repository root, run
 ```sh
 make
 ./build/manwise --version
+./build/manwise
+```
+
+Expect `manwise 0.2.0` and then an interactive search box. With no arguments,
+Manwise opens the browser when standard input and output are both terminals.
+Redirecting either stream keeps the MCP interface. Use `browse` or `serve`
+to select a mode explicitly.
+
+## Search from the terminal
+
+Type **copy files** or press **F2**. Look for `cp(1)` on a host with the
+standard file utilities installed. Use **↑** and **↓** to preview a result
+and **Enter** to read it. On a narrow terminal, open a result to see the
+text. Press **Esc** to go back, **F1** for help and **Ctrl-Q** to quit.
+
+From the empty search box, press **↓** to browse or **Ctrl-P** for commands.
+Select an action with the arrows and **Enter**, or press its number.
+**F3** loads `printf(3)` and **F4** checks `curl --max-tiem 10`. The examples
+are editable. On keyboards with media keys, hold **Fn** with the function key.
+
+You can also start with a query. Put Manwise settings before the first
+query word. Quote a whole proposed command so your shell treats pipes and
+other shell syntax as text. Remove secrets before typing or pasting.
+
+```sh
+./build/manwise browse 'printf(3)'
+./build/manwise browse --source-trust user 'curl --max-tiem 10'
+./build/manwise browse 'man --versoin'
+```
+
+The first example selects the C library manual. You can also type
+`3 printf`. The second should suggest `--max-time` if documented by the
+installed curl manual. The third works on Linux hosts with the man-db
+manual and should suggest `--version`. Press **Enter** on a suggestion
+to inspect the supporting manual. Checking a flag does not validate its
+value, the whole command or its effects.
+
+| Action | Keys |
+| --- | --- |
+| Switch between manual search and command checking | **Tab** in the search box |
+| Ask the system viewer for the typed name directly | **Ctrl-O** in manual search |
+| Clear the input or start a new search from anywhere | **Ctrl-U** or **Ctrl-N** |
+| Scroll the reader | **↑ ↓**, **j k**, **Page Up**, **Page Down**, **g G** |
+| Find a phrase and follow matches | **/** then **Enter**, **n** or **N** |
+| Jump to a section or option | **o** or **t**, arrows, then **Enter** |
+| Inspect the manual path, host and digests | **s** in the reader |
+| Refresh the index or the open page | **F5** |
+
+The browser loads the system manual index once per session in the
+background. Exact lookups can start immediately. Searches rank names,
+prefixes, abbreviations, close spellings and words in descriptions. Try
+`git commit` for `git-commit(1)` or `crul` for `curl(1)`. Results depend on
+the installed index, which can be incomplete. Up to 100 hits are shown for
+up to eight words and 256 bytes. A space followed by a dash or a pipe
+switches to command checking automatically. Use **Tab** to override it.
+The browser keeps no on-disk search history. An optional audit log records
+tool requests, including automatic previews. Set `NO_COLOR=1` to turn off
+the color palette.
+
+## Connect an AI agent
+
+```sh
 ./build/manwise client-config
 ```
 
-Expect `manwise 0.2.0` followed by a JSON object. Copy the `manwise` entry
-under `mcpServers` to your AI app's MCP settings and reconnect. If the app
-asks for a transport, choose **stdio** and copy the printed command and
-arguments. The app starts `manwise serve` for you. Running `manwise` without
-arguments also waits for MCP requests on standard input. Use `--help` to list
-the commands and startup options.
+Copy the `manwise` entry under `mcpServers` from the JSON output to your AI
+app's MCP settings and reconnect. If the app asks for a transport, choose
+**stdio** and copy the printed command and arguments. The app starts
+`manwise serve` for you. Use `--help` to list the commands and startup options.
 
 Ask your AI agent to try this.
 

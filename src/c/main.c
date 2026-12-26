@@ -1,5 +1,6 @@
 #include "sandbox.h"
 #include "audit.h"
+#include "browser.h"
 #include <errno.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -13,15 +14,19 @@ static void cleanup(void) {
     mw_engine_free(&server); mw_buffer_free(&server.output); free(server.manpath);
 }
 static const char help[] =
-    "Manwise - System manuals for informed agents\n\n"
-    "Usage: manwise [serve] [OPTIONS]\n"
+    "Manwise - Search and read installed system manuals\n\n"
+    "Usage: manwise browse [OPTIONS] [--] [QUERY...]\n"
+    "       manwise [serve] [OPTIONS]\n"
     "       manwise call TOOL ['{JSON arguments}'] [OPTIONS]\n"
     "       manwise client-config [--ssh HOST] [OPTIONS]\n"
     "       manwise hook --client NAME [OPTIONS]\n"
     "       manwise doctor [OPTIONS]\n"
     "       manwise audit-verify FILE\n"
     "       manwise --help | --version\n\n"
-    "serve          Run the local MCP server over stdio (default).\n"
+    "browse         Interactive terminal search. Try manwise browse 'curl --max-time'\n"
+    "               or manwise browse 'printf(3)'. F1 opens help, Ctrl-Q quits.\n"
+    "serve          Run the MCP server over stdio. With no arguments, manwise\n"
+    "               opens browse if stdin and stdout are terminals, else serve.\n"
     "call           Run one tool and print its result as JSON, for scripts and\n"
     "               hooks. Exits 0, or 1 when the tool reports an error.\n"
     "client-config  Print connection JSON using this executable's absolute path.\n"
@@ -84,6 +89,11 @@ int main(int argc, char **argv) {
     if (atexit(cleanup)) return 2;
     int config = argc > 1 && !strcmp(argv[1], "client-config"), call = argc > 1 && !strcmp(argv[1], "call");
     int report = argc > 1 && !strcmp(argv[1], "doctor"), sandbox = MW_SANDBOX_AUTO;
+    int explicit_browse = argc > 1 && !strcmp(argv[1], "browse");
+    int browse = explicit_browse || (argc == 1 && isatty(0) && isatty(1));
+    char query[MW_UI_INPUT + 1] = "";
+    size_t used = 0;
+    int literal = 0;
     int hook = argc > 1 && !strcmp(argv[1], "hook");
     if (hook && (argc < 4 || strcmp(argv[2], "--client"))) { fputs(help, stderr); return 2; }
     int remote = config && argc >= 4 && !strcmp(argv[2], "--ssh");
@@ -95,7 +105,7 @@ int main(int argc, char **argv) {
             (login && (login == host || !login[1] || login[1] == '-' || strchr(login + 1, '@'))))
             mw_fatal("--ssh needs a host alias or user@host");
     }
-    int begin = hook || remote ? 4 : argc > 1 && (config || call || report || !strcmp(argv[1], "serve")) ? 2 : 1;
+    int begin = hook || remote ? 4 : argc > 1 && (config || call || report || explicit_browse || !strcmp(argv[1], "serve")) ? 2 : 1;
     const char *positional[2] = {NULL, "{}"}; size_t positionals = 0;
     const char *audit = NULL;
     if (argc == 2 && !strcmp(argv[1], "--help")) { fputs(help, stdout); return 0; }
@@ -106,7 +116,17 @@ int main(int argc, char **argv) {
     }
     mw_buffer path = {.limit = 8192};
     for (int i = begin; i < argc; i++) {
-        if (!strcmp(argv[i], "--manpath") && i + 1 < argc) {
+        if (browse && !literal && !used && !strcmp(argv[i], "--")) { literal = 1; continue; }
+        if (browse && (literal || (explicit_browse && argv[i][0] != '-'))) {
+            literal = 1; /* Everything after the first word is query text, even a host option. */
+            size_t n = strlen(argv[i]), space = used ? 1U : 0U;
+            if (n + space > MW_UI_INPUT - used || !mw_ui_plain(argv[i], n)) {
+                mw_buffer_free(&path);
+                mw_fatal("browse expects a single line of up to 4096 UTF-8 bytes");
+            }
+            if (space) query[used++] = ' ';
+            memcpy(query + used, argv[i], n + 1); used += n;
+        } else if (!strcmp(argv[i], "--manpath") && i + 1 < argc) {
             const char *dir = argv[++i]; struct stat st;
             char *resolved = *dir == '/' ? (host ? mw_copy(dir) : realpath(dir, NULL)) : NULL;
             if (!resolved || strchr(resolved, ':') || (!host && (stat(resolved, &st) || !S_ISDIR(st.st_mode)))) {
@@ -167,7 +187,7 @@ int main(int argc, char **argv) {
     if (report) return doctor();
     if (!mw_sandbox_accept()) return 2;
     if (audit) mw_audit_start(&server, audit);
-    int status = hook ? mw_hook(&server, argv[3]) :
+    int status = browse ? mw_browse(&server, query) : hook ? mw_hook(&server, argv[3]) :
                  call ? mw_call_once(&server, positional[0], positional[1], NULL) : mw_serve(&server);
     mw_audit_stop(&server);
     return status;
