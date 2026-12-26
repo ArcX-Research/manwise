@@ -108,7 +108,9 @@ int mw_fetch_start(mw_server *s, mw_fetch *f, int phase) {
     char escaped[513]; size_t at = 0;
     char base_section[2] = {f->want.section[0], '\0'};
     const char *directory = "/";
-    mw_load load = {f->sources, f->subsection_fallback ? f->want.section : NULL, f->text ? fileno(f->text) : -1, s->trust};
+    /* A viewer can return a base page even when the explicit subsection
+     * lookup succeeds. Apply the same exact check on both resolver paths. */
+    mw_load load = {f->sources, f->want.section[1] ? f->want.section : NULL, f->text ? fileno(f->text) : -1, s->trust};
     mw_roots roots = {.path = s->manpath ? s->manpath : mw_manual_path(), .trust = s->trust, .index = phase == 0};
     int restrict_roots = phase < 2 && s->trust < MW_TRUST_SHARED;
     if (phase == 3 && s->trust < MW_TRUST_SHARED && redirected(f->sources, f->want.topic)) {
