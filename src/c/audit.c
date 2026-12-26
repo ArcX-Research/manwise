@@ -201,8 +201,10 @@ static const char *append_locked(mw_audit *a, const char *members) {
     if (!problem) { a->seq = written; digest_of(line, (size_t)length - 1, a->digest); return NULL; }
     /* The lock is still held, so everything after the old end belongs to this record.
      * Taking it back leaves the file ending with the record it ended with before. */
-    while (ftruncate(a->fd, st.st_size) && errno == EINTR) {}
-    return problem;
+    int undone;
+    do undone = ftruncate(a->fd, st.st_size); while (undone && errno == EINTR);
+    /* A file that may only grow keeps what was written, and whoever repairs it needs to know why. */
+    return undone ? "a record that failed could not be removed from the file" : problem;
 }
 const char *mw_audit_append(mw_audit *a, const cJSON *record) {
     if (!cJSON_IsObject(record)) return "the record is not valid";

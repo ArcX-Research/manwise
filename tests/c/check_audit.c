@@ -816,6 +816,36 @@ static void failures(void) {
         assert(WIFEXITED(status) && !WEXITSTATUS(status));
     }
     assert(assert_chain() == 7);
+#ifdef UF_APPEND
+    /* A file that may only grow keeps what a failed append wrote. The server says that it could
+     * not take it back, and refuses until the file is repaired. Where the flag cannot be set,
+     * this is not checked. */
+    data = get_file(&size);
+    if (!chflags(path, UF_APPEND)) {
+        pid_t limited = fork(); assert(limited >= 0);
+        if (!limited) {
+            struct rlimit limit, low; struct stat st;
+            mw_audit *b = mw_audit_open(path, &reason);
+            /* It writes once before the limit is set: macOS measures the limit from where this descriptor last wrote. */
+            if (!b || try_note(b) || stat(path, &st) || getrlimit(RLIMIT_FSIZE, &limit)) _exit(1);
+            low.rlim_cur = (rlim_t)st.st_size + 40; low.rlim_max = limit.rlim_max;
+            if (setrlimit(RLIMIT_FSIZE, &low)) _exit(2);
+            if (!same(try_note(b), "a record that failed could not be removed from the file")) _exit(3);
+            if (setrlimit(RLIMIT_FSIZE, &limit) || !same(try_note(b), INCOMPLETE)) _exit(4);
+            _exit(0);
+        }
+        assert(waitpid(limited, &status, 0) == limited);
+        assert(!chflags(path, 0));
+        if (!WIFEXITED(status) || WEXITSTATUS(status)) fprintf(stderr, "append-only file: wait status %d\n", status);
+        assert(WIFEXITED(status) && !WEXITSTATUS(status));
+        size_t kept; char *left = get_file(&kept);
+        /* A whole record, and after it the 40 bytes of the one that failed. */
+        assert(kept > size + 40 && !memcmp(left, data, size) && left[kept - 41] == '\n' && !memchr(left + kept - 40, '\n', 40));
+        free(left); put_file(data, size); /* Repaired: both are cut off. */
+    }
+    free(data);
+    assert(assert_chain() == 7);
+#endif
 
     /* A file that lost its name would take its records with it. */
     assert(!unlink(path));
