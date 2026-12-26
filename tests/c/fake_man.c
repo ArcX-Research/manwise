@@ -87,6 +87,67 @@ static int marked(const char *text, const char *key, char *value, size_t capacit
     memcpy(value, at, (size_t)(end - at)); value[end - at] = '\0';
     return 1;
 }
+/* ---- search_manuals: a scripted index and resolver (begin) ----
+ * With -k KEY the viewer prints the lines of ROOT/whatis that contain KEY, or
+ * of tests/fixtures/whatis when no -M ROOT was given. Like mandoc it ignores
+ * -S, so the tests see the server's own section filter. A first line
+ * "!unavailable" makes every search fail, as where apropos cannot run, and a
+ * manual directory without a whatis file answers like a man-db index that was
+ * never built. A KEY that starts with "slow" is answered after 300 ms. A
+ * directory with a whatis file resolves only the pages it holds, as
+ * ROOT/man<section>/<topic>.<section>, and gets no stub pages. */
+#include <time.h>
+static const char *scripted(const char *root) {
+    static char path[8300];
+    int used = snprintf(path, sizeof(path), "%s/whatis", root ? root : MW_FIXTURES);
+    return used > 0 && (size_t)used < sizeof(path) && !access(path, R_OK) ? path : NULL;
+}
+static int folded(char c) { return c >= 'A' && c <= 'Z' ? c + 32 : c; }
+static int holds(const char *line, size_t size, const char *key) {
+    for (size_t n = strlen(key), at = 0; at + n <= size; at++) {
+        size_t i = 0;
+        while (i < n && folded(line[at + i]) == folded(key[i])) i++;
+        if (i == n) return 1;
+    }
+    return 0;
+}
+static int scripted_index(const char *root, const char *escaped) {
+    char key[300], *line = NULL; size_t n = 0, room = 0; ssize_t size; int listed = 0;
+    /* The server escapes what an index would read as a pattern character. */
+    for (const char *p = escaped; *p && n < sizeof(key) - 1; p++) {
+        if (*p == '\\' && (p[1] == '.' || p[1] == '+')) p++;
+        else if (*p == '.' || *p == '+') { fputs("man: unescaped pattern character\n", stderr); return 2; }
+        key[n++] = *p;
+    }
+    key[n] = '\0';
+    if (!strncmp(key, "slow", 4)) { struct timespec wait = {0, 300000000L}; nanosleep(&wait, NULL); }
+    FILE *f = scripted(root) ? fopen(scripted(root), "r") : NULL;
+    if (!f) { fprintf(stderr, "%s: nothing appropriate.\n", key); return 16; }
+    /* Lines are printed byte for byte, whatever they hold and however long they are. */
+    while ((size = getline(&line, &room, f)) > 0) {
+        if (!strncmp(line, "!unavailable", 12)) { free(line); fclose(f); fputs("man: cannot run apropos\n", stderr); return 2; }
+        if (holds(line, (size_t)size, key)) { fwrite(line, 1, (size_t)size, stdout); listed = 1; }
+    }
+    free(line); fclose(f);
+    if (!listed) { fprintf(stderr, "%s: nothing appropriate\n", key); return 1; }
+    return 0;
+}
+static int scripted_sources(const char *root, const char *topic) {
+    static const char sections[] = "186234579nl";
+    size_t length = strlen(topic), count = 0;
+    for (const char *s = sections; *s; s++) {
+        char directory[8300]; int used = snprintf(directory, sizeof(directory), "%s/man%c", root, *s);
+        DIR *d = used > 0 && (size_t)used < sizeof(directory) ? opendir(directory) : NULL;
+        for (struct dirent *e; d && (e = readdir(d)); ) {
+            if (strncmp(e->d_name, topic, length) || e->d_name[length] != '.' || strchr(e->d_name + length + 1, '.')) continue;
+            printf("%s/%s\n", directory, e->d_name); count++;
+        }
+        if (d) closedir(d);
+    }
+    if (!count) { fprintf(stderr, "No manual entry for %s\n", topic); return 16; }
+    return 0;
+}
+/* ---- search_manuals: a scripted index and resolver (end) ---- */
 static void wait_forever(void) { for (;;) pause(); }
 int main(int argc, char **argv) {
     const char *root = NULL, *sections = "", *topic = argc > 1 ? argv[argc - 1] : "";
@@ -111,11 +172,9 @@ int main(int argc, char **argv) {
     if (pages) { for (size_t i = 0; i < (all ? pages : 1); i++) puts(found[i]); return 0; }
     if (!strcmp(topic, "missing")) { fputs("No manual entry for missing\n", stderr); return 1; }
     if (!strcmp(topic, "broken")) { fputs("formatter failed\n", stderr); return 2; }
-    if (search) {
-        if (!strcmp(topic, "absent")) { fputs("absent: nothing appropriate\n", stderr); return 1; }
-        printf("topic(1) - literal query %s\n", topic); return 0;
-    }
+    if (search && strncmp(topic, "hang", 4)) return scripted_index(root, topic); /* search_manuals */
     if (!strcmp(topic, "placeholder")) { puts("This system has been minimized; install manuals."); return 0; }
+    if (where && root && scripted(root)) return scripted_sources(root, topic); /* search_manuals */
     if (where && !strcmp(topic, "multi") && root) {
         /* Two installed sections; the first is the one a viewer formats. */
         printf("%s/man1/multi.1\n%s/man3/multi.3\n", root, root); return 0;

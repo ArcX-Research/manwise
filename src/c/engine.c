@@ -1,4 +1,6 @@
 #include "manwise.h"
+#include "audit.h"
+#include "structure.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -12,6 +14,7 @@
  * cache may replace any page between steps. */
 
 static void page_free(mw_page *p) {
+    mw_structure_free(p->structure);
     mw_document_free(p->document); mw_source_free(&p->source); free(p->sources); memset(p, 0, sizeof(*p));
 }
 static int same_page(const mw_page *p, const mw_want *w) {
@@ -53,6 +56,10 @@ void mw_want_search(mw_call *c, const char *query, const char *section) {
     c->want.kind = MW_WANT_SEARCH;
     snprintf(c->want.query, sizeof(c->want.query), "%s", query);
     snprintf(c->want.section, sizeof(c->want.section), "%s", section ? section : "");
+}
+/* Which files a topic names, without formatting any of them. */
+void mw_want_sources(mw_call *c, const char *topic, const char *section) {
+    mw_want_page(c, topic, section, 0); c->want.kind = MW_WANT_SOURCES;
 }
 static mw_call *next_call(mw_server *s, uint64_t after, size_t waiting) {
     mw_call *best = NULL;
@@ -138,20 +145,23 @@ static void settle(mw_server *s) {
         while (c->id && !c->waiting && c->want.kind != MW_WANT_NONE) {
             mw_supply supply = {0};
             mw_fetch *shared = NULL, *unused = NULL;
+            /* A call's lookups share one deadline, which also covers its time in the queue. */
+            if (mw_now() >= c->deadline) { mw_call_error(s, c, "timeout", "The tool call exceeded its deadline before its lookups could finish."); break; }
             if (c->want.kind == MW_WANT_PAGE && !c->want.refresh && (supply.page = cache_find(s, &c->want))) {
                 supply.cached = 1; deliver(s, c, &supply); continue;
             }
             for (size_t i = 0; i < MW_FETCHES; i++) {
                 mw_fetch *f = &s->fetches[i];
                 if (!f->active) { if (!unused) unused = f; }
-                else if (!c->want.refresh && !shared && same_want(&f->want, &c->want)) shared = f;
+                /* A lookup that may run past this call's deadline is not shared with it. */
+                else if (!c->want.refresh && !shared && same_want(&f->want, &c->want) && f->deadline <= c->deadline) shared = f;
             }
             if (!shared && !unused) break; /* Wait for a viewer slot. */
             if (!shared) {
                 memset(unused, 0, sizeof(*unused));
                 unused->process.out_fd = unused->process.err_fd = -1;
-                unused->want = c->want; unused->deadline = mw_now() + s->timeout_ms;
-                if (!start_process(s, unused, c->want.kind == MW_WANT_PAGE ? 1 : 0)) {
+                unused->want = c->want; unused->deadline = c->deadline;
+                if (!start_process(s, unused, c->want.kind == MW_WANT_SEARCH ? 0 : 1)) {
                     fetch_free(unused);
                     supply.code = "backend_unavailable"; supply.message = "Cannot start the installed manual viewer.";
                     deliver(s, c, &supply); continue;
@@ -169,6 +179,7 @@ void mw_call_start(mw_server *s, const cJSON *id, int modern, const cJSON *param
     if (!name) { mw_error(s, id, -32602, "Invalid tool parameters", NULL); return; }
     const mw_tool *tool = mw_tool_named(name);
     if (!tool) { mw_error(s, id, -32602, "Unknown tool; call tools/list", NULL); return; }
+    mw_audit_begin(s, id, tool->name, mw_get(params, "arguments")); /* Before any answer, a refusal as busy included. */
     mw_call *c = NULL;
     for (size_t i = 0; i < MW_CALLS && !c; i++) if (!s->calls[i].id) c = &s->calls[i];
     if (!c) { mw_tool_error(s, id, modern, "busy", "Too many manual lookups are in progress. Retry after one completes."); return; }
@@ -176,6 +187,7 @@ void mw_call_start(mw_server *s, const cJSON *id, int modern, const cJSON *param
     c->id = cJSON_Duplicate(id, 1);
     if (!c->id) mw_fatal("out of memory");
     c->modern = modern; c->tool = tool; c->sequence = ++s->sequence;
+    c->deadline = mw_now() + s->timeout_ms;
     tool->begin(s, c, mw_get(params, "arguments"));
     if (c->id && c->want.kind == MW_WANT_NONE) mw_call_error(s, c, "internal_error", "The tool call did not start.");
     settle(s);
@@ -249,6 +261,11 @@ static void fetch_advance(mw_server *s, mw_fetch *f) {
             supply.code = "untrusted_source";
             supply.message = "The manual file for this topic was not formatted: this server only serves manuals from more trusted "
                 "locations (see --source-trust). Tell the user; do not work around it.";
+        } else if (f->want.kind == MW_WANT_SOURCES) {
+            /* Search needs the checked candidates, without formatting a page.
+             * Keep them until all calls waiting for this lookup have stepped. */
+            free(f->sources); f->sources = usable; usable = NULL;
+            supply.sources = f->sources;
         } else {
             /* From here the candidates are the usable ones, as results list them. */
             free(f->sources); f->sources = usable; usable = NULL;
@@ -291,6 +308,7 @@ int mw_engine_active(const mw_server *s, const cJSON *id) { return call_by_id(s,
 int mw_engine_cancel(mw_server *s, const cJSON *id) {
     mw_call *c = call_by_id(s, id);
     if (!c) return 0;
+    mw_audit_cancel(s, c->id);
     size_t waiting = c->waiting;
     call_free(c);
     /* A lookup nobody waits for is stopped, not left to finish. */

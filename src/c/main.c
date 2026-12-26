@@ -1,4 +1,5 @@
 #include "manwise.h"
+#include "audit.h"
 #include <errno.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -8,6 +9,7 @@
 
 static mw_server server;
 static void cleanup(void) {
+    mw_audit_close(&server);
     mw_engine_free(&server); mw_buffer_free(&server.output); free(server.manpath);
 }
 static const char help[] =
@@ -15,19 +17,26 @@ static const char help[] =
     "Usage: manwise [serve] [OPTIONS]\n"
     "       manwise call TOOL ['{JSON arguments}'] [OPTIONS]\n"
     "       manwise client-config [OPTIONS]\n"
+    "       manwise audit-verify FILE\n"
     "       manwise --help | --version\n\n"
     "serve          Run the local MCP server over stdio (default).\n"
     "call           Run one tool and print its result as JSON, for scripts and\n"
     "               hooks. Exits 0, or 1 when the tool reports an error.\n"
     "client-config  Print connection JSON using this executable's absolute path.\n"
+    "audit-verify   Check an audit log's chain of records and print the outcome as\n"
+    "               JSON. Exits 0 when it is intact, 1 when it is damaged.\n"
     "--manpath DIR  Search only these installed manual directories; repeat to add.\n"
-    "--timeout-ms N Set the whole lookup deadline (100-10000; default 5000).\n"
+    "--timeout-ms N Set the deadline of a whole tool call (100-10000; default 5000).\n"
     "--source-trust LEVEL\n"
-    "               Serve only manuals whose files nobody else could have changed:\n"
+    "               Serve only manual files that are at least this trusted:\n"
     "               system (only root), user (root, you, or a group that may\n"
     "               write there) or any (default).\n"
+    "--audit-log FILE\n"
+    "               Append a record of every tool call, and of the manual file it\n"
+    "               served, to this file (absolute path). A call that cannot be\n"
+    "               recorded is refused.\n"
     "Manuals are streamed to temporary storage without a whole-page byte limit.\n\n"
-    "Tools: search_manuals, read_manual, find_in_manual.\n"
+    "Tools: search_manuals, read_manual, find_in_manual, outline_manual, lookup_options.\n"
     "Requires macOS or Linux with /usr/bin/man. No documented command is executed.\n";
 
 static char *executable_path(const char *arg) {
@@ -45,13 +54,21 @@ static char *executable_path(const char *arg) {
     free(copy); return result;
 }
 int main(int argc, char **argv) {
+    /* The JSON library reports a failed allocation as an empty answer, which
+     * reads as bad input. Running out of memory ends the program instead. */
+    cJSON_InitHooks(&(cJSON_Hooks){mw_alloc, free});
     server.timeout_ms = 5000; server.trust = MW_TRUST_SHARED;
     if (atexit(cleanup)) return 2;
     int config = argc > 1 && !strcmp(argv[1], "client-config"), call = argc > 1 && !strcmp(argv[1], "call");
     int begin = argc > 1 && (config || call || !strcmp(argv[1], "serve")) ? 2 : 1;
     const char *positional[2] = {NULL, "{}"}; size_t positionals = 0;
+    const char *audit = NULL;
     if (argc == 2 && !strcmp(argv[1], "--help")) { fputs(help, stdout); return 0; }
     if (argc == 2 && !strcmp(argv[1], "--version")) { puts("manwise " MW_VERSION); return 0; }
+    if (argc > 1 && !strcmp(argv[1], "audit-verify")) {
+        if (argc == 3) return mw_audit_verify(argv[2]);
+        fputs(help, stderr); return 2;
+    }
     mw_buffer path = {.limit = 8192};
     for (int i = begin; i < argc; i++) {
         if (!strcmp(argv[i], "--manpath") && i + 1 < argc) {
@@ -75,6 +92,10 @@ int main(int argc, char **argv) {
             else if (!strcmp(level, "user")) server.trust = MW_TRUST_USER;
             else if (!strcmp(level, "any")) server.trust = MW_TRUST_SHARED;
             else { mw_buffer_free(&path); mw_fatal("--source-trust must be system, user or any"); }
+        } else if (!strcmp(argv[i], "--audit-log") && i + 1 < argc) {
+            /* A host starts the server from a directory of its choosing; the log must not move with it. */
+            audit = argv[++i];
+            if (*audit != '/') { mw_buffer_free(&path); mw_fatal("--audit-log needs an absolute file path"); }
         } else if (call && positionals < 2 && *argv[i] != '-') positional[positionals++] = argv[i];
         else { mw_buffer_free(&path); fputs(help, stderr); return 2; }
     }
@@ -91,5 +112,8 @@ int main(int argc, char **argv) {
         puts(text); free(text); cJSON_Delete(root); return 0;
     }
     if (access(MW_MAN, X_OK) || access(MW_FORMATTER, X_OK)) mw_fatal("install the system man command and its formatter before starting Manwise");
-    return call ? mw_call_once(&server, positional[0], positional[1]) : mw_serve(&server);
+    if (audit) mw_audit_start(&server, audit);
+    int status = call ? mw_call_once(&server, positional[0], positional[1]) : mw_serve(&server);
+    mw_audit_stop(&server);
+    return status;
 }

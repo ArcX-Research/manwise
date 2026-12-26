@@ -41,18 +41,25 @@ static int signals(void) {
 int mw_call_once(mw_server *s, const char *tool, const char *arguments) {
     if (!signals()) return 2;
     cJSON *parsed = mw_parse(arguments, strlen(arguments));
-    if (!cJSON_IsObject(parsed)) {
-        cJSON_Delete(parsed);
+    int object = cJSON_IsObject(parsed);
+    cJSON_Delete(parsed);
+    if (!object) {
         fprintf(stderr, "manwise: arguments must be one JSON object of at most %u bytes\n", MW_INPUT);
         return 2;
     }
-    cJSON *request = cJSON_CreateObject(), *params = cJSON_CreateObject();
-    mw_str(request, "jsonrpc", "2.0"); mw_str(request, "id", "call"); mw_str(request, "method", "tools/call");
-    mw_str(params, "name", tool); mw_add(params, "arguments", parsed); mw_add(request, "params", params);
-    char *text = cJSON_PrintUnformatted(request); cJSON_Delete(request);
-    if (!text) mw_fatal("out of memory");
+    /* The arguments go on as they were typed, as a client's would: printing
+     * them again would spell a number such as 1e0 another way. */
+    cJSON *name = cJSON_CreateString(tool);
+    char *quoted = cJSON_PrintUnformatted(name); cJSON_Delete(name);
+    if (!quoted) mw_fatal("out of memory");
+    static const char form[] = "{\"jsonrpc\":\"2.0\",\"id\":\"call\",\"method\":\"tools/call\",\"params\":{\"name\":%s,\"arguments\":%s}}";
+    size_t size = sizeof(form) + strlen(quoted) + strlen(arguments);
+    char *text = mw_alloc(size);
+    int length = snprintf(text, size, form, quoted, arguments);
+    free(quoted);
+    if (length < 0 || (size_t)length >= size) mw_fatal("out of memory");
     s->output.limit = MW_QUEUE; s->initialized = s->ready = 1;
-    mw_dispatch(s, text, strlen(text)); free(text);
+    mw_dispatch(s, text, (size_t)length); free(text);
     while (!s->output.size && !s->closing && !stopped) {
         struct pollfd fds[1 + 2 * MW_FETCHES] = {{wake[0], POLLIN, 0}};
         int descriptors[2 * MW_FETCHES];

@@ -109,7 +109,7 @@ class Session:
 
 def wait_pids(directory, name="pids"):
     path = Path(directory) / name
-    deadline = time.monotonic() + 3
+    deadline = time.monotonic() + 10  # Only how long to wait for a start on a busy host.
     while time.monotonic() < deadline:
         if path.exists() and len(path.read_text().split()) == 2:
             return [int(p) for p in path.read_text().split()]

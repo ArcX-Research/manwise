@@ -61,6 +61,7 @@ typedef struct { char *data; size_t size, capacity, limit; } mw_buffer;
 typedef struct mw_document mw_document;
 typedef struct mw_server mw_server;
 typedef struct mw_call mw_call;
+typedef struct mw_structure mw_structure;
 typedef struct { uint32_t state[8]; uint64_t length; unsigned char block[64]; size_t used; } mw_sha256;
 
 /* One formatted line. Style comes from the viewer's bold and underline
@@ -123,6 +124,7 @@ typedef struct {
     char *sources;    /* Every installed candidate, one path per line. */
     mw_document *document;
     double created, used;
+    mw_structure *structure; /* Headings and terms, worked out on first use (structure.h). */
 } mw_page;
 typedef struct {
     char topic[129], section[17], query[257];
@@ -132,7 +134,7 @@ typedef struct {
 
 /* A tool call asks the engine for one thing at a time and is stepped when it
  * arrives. Supplied pointers are valid only during that step. */
-typedef enum { MW_WANT_NONE, MW_WANT_PAGE, MW_WANT_SEARCH } mw_want_kind;
+typedef enum { MW_WANT_NONE, MW_WANT_PAGE, MW_WANT_SEARCH, MW_WANT_SOURCES } mw_want_kind;
 typedef struct {
     mw_want_kind kind;
     char topic[129], section[17], query[257];
@@ -141,6 +143,7 @@ typedef struct {
 typedef struct {
     mw_page *page;         /* MW_WANT_PAGE */
     mw_document *results;  /* MW_WANT_SEARCH */
+    const char *sources;   /* MW_WANT_SOURCES: the installed files of a topic, one path per line. */
     int cached;
     const char *code, *message; /* Set when the lookup failed. */
 } mw_supply;
@@ -160,6 +163,7 @@ struct mw_call {
     mw_want want;
     size_t waiting; /* Fetch slot + 1 while a lookup runs for this call. */
     unsigned steps;
+    double deadline; /* For the whole call: no lookup is started for it after this. */
     uint64_t sequence;
     void *state;
 };
@@ -176,6 +180,7 @@ struct mw_server {
     char *manpath;
     unsigned timeout_ms;
     int trust; /* The least trusted kind of source that is still served. */
+    struct mw_audit *audit; /* NULL without --audit-log; see audit.h. */
     int initialized, ready, closing;
     mw_call calls[MW_CALLS];
     mw_fetch fetches[MW_FETCHES];
@@ -289,11 +294,12 @@ int mw_engine_tick(const mw_server *server);
 void mw_engine_free(mw_server *server);
 void mw_want_page(mw_call *call, const char *topic, const char *section, int refresh);
 void mw_want_search(mw_call *call, const char *query, const char *section);
+void mw_want_sources(mw_call *call, const char *topic, const char *section);
 void mw_call_result(mw_server *server, mw_call *call, cJSON *data);
 void mw_call_error(mw_server *server, mw_call *call, const char *code, const char *message);
 
 /* tools.c */
-extern const mw_tool mw_search_tool, mw_read_tool, mw_find_tool;
+extern const mw_tool mw_search_tool, mw_read_tool, mw_find_tool, mw_outline_tool, mw_lookup_tool;
 cJSON *mw_tools(void);
 const mw_tool *mw_tool_named(const char *name);
 void mw_schema_string(cJSON *properties, const char *key, const char *description, int max, const char *pattern);
@@ -307,7 +313,13 @@ int mw_arg_topic(mw_server *server, mw_call *call, const cJSON *arguments, char 
 int mw_arg_section(mw_server *server, mw_call *call, const cJSON *arguments, char section[17]);
 int mw_arg_size(mw_server *server, mw_call *call, const cJSON *arguments, const char *key, size_t fallback, size_t min, size_t max, size_t *out);
 int mw_arg_flag(mw_server *server, mw_call *call, const cJSON *arguments, const char *key, int *out);
+int mw_arg_strings(mw_server *server, mw_call *call, const cJSON *arguments, const char *key, size_t max, size_t bytes, const char **out, size_t *count);
 void mw_describe(cJSON *data, const mw_request *request, const mw_page *page, int cached);
+
+/* tool_outline.c: what the tools that use a page's structure share. */
+const mw_structure *mw_call_structure(mw_server *server, mw_call *call, mw_page *page);
+size_t mw_json_cost(const char *text, size_t length);
+int mw_page_text(mw_document *document, size_t first, size_t last, size_t strip, size_t lines, size_t *budget, mw_buffer *out, size_t *taken);
 
 /* protocol.c */
 void mw_result(mw_server *server, const cJSON *id, int modern, cJSON *result);
