@@ -89,6 +89,8 @@ CASES = [
     ("tee -a log", "-a"),
     ("diff -ur first second", "-u -r"),
     ('git "commit" --amend -m x', "?--amend ?-m"),
+    ("git commit --help", "?--help"),
+    ("git reflog show --date=iso", "?--date"),
     ("git $sub --amend", "?$sub ?--amend"),
 ]
 STATUS = {"!": "not_found", "?": "not_checked", "~": "mentioned", "+": "listed"}

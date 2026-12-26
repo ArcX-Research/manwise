@@ -18,6 +18,7 @@ typedef struct {
     const char *program;
     size_t next, first, options, limit;
     int wrapper;
+    unsigned char inherited[MW_SHELL_WORDS];
     /* A subcommand needs evidence from two pages. Keep a copy of just the
      * answer up to the candidate, then finish the parent answer in this step.
      * Replace that answer only if the new page confirms the invocation. */
@@ -165,6 +166,7 @@ static void advance(mw_server *s, mw_call *c, size_t inner) {
         if (slash) note(x, "Only the last name of the path was used as a manual topic. The file was not examined.");
         if (!slash && member(x->program, both)) note(x, "The shell builtin may differ from this manual.");
         x->first = first + 1; x->depth = 0;
+        memset(x->inherited, 0, sizeof(x->inherited));
         x->wrapper = member(x->program, wrappers);
         memcpy(x->invocation, x->program, strlen(x->program) + 1);
         mw_want_page(c, x->program, NULL, 0);
@@ -295,7 +297,9 @@ static int option(check *x, const manual *m, const mw_shell_word *w, const mw_wo
     }
     for (size_t i = 0; i < word->count; i++) {
         cJSON *item = entry(x, w, m, word->parts[i].name);
-        evidence(item, m, &word->parts[i]);
+        if (word->parts[i].found == MW_FOUND_ABSENT && x->inherited[w - x->cmd->words])
+            status(item, "not_checked", "a parent manual mentions this option but its applicability here is uncertain");
+        else evidence(item, m, &word->parts[i]);
         if (w->flags & UNKNOWN) mw_add(item, "value_not_checked", cJSON_CreateTrue());
     }
     return !weak && word->next != MW_NEXT_OPTIONAL;
@@ -436,13 +440,21 @@ static size_t analyse(check *x, mw_call *c, manual *m, const char **error) {
         if (!operand) {
             /* A quoted or dynamic operand could name a subcommand. Parent
              * definitions still stand, but its silence is inconclusive. */
-            if (w->flags & MW_WORD_QUOTED) m->uncertain_operand = 1;
+            if (x->depth || (w->flags & MW_WORD_QUOTED)) m->uncertain_operand = 1;
             if (!strcmp(x->program, "tar") || !strcmp(x->program, "ps"))
                 note(x, "Words without a leading dash are treated as operands. Old-style options were not checked.");
             else if (m->st || i == start) candidate(x, c, m, i, error);
             if (*error) break;
         }
         operand = 1;
+    }
+    /* Keep one bit per word in a speculative child, never a pointer into
+     * the parent page. A child can inherit global options such as --help. */
+    if (x->pending) {
+        for (size_t i = x->first; i < count; i++) {
+            if (match[i] && match[i]->count == 1 && match[i]->parts[0].found >= MW_FOUND_MENTIONED)
+                x->inherited[i] = 1;
+        }
     }
     free(matches); return inner;
 }
@@ -453,7 +465,7 @@ static int command_section(const char *section) {
  * confirmed page is the command's manual. Options before its subcommand
  * identify the earlier page, whose provenance stays in parent_manuals. */
 static void use_page(check *x, const cJSON *description) {
-    static const char *const keys[] = {"topic", "section", "source", "source_trust", "source_sha256", "text_sha256", NULL};
+    static const char *const keys[] = {"topic", "section", "source", "source_trust", "source_sha256", "source_modified", "text_sha256", NULL};
     if (field(x->row, "topic")) {
         cJSON *parents = field(x->row, "parent_manuals"), *parent = cJSON_CreateObject();
         if (!parents) parents = array(x->row, "parent_manuals");

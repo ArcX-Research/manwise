@@ -103,6 +103,9 @@ class CheckTests(unittest.TestCase):
             self.assertEqual(options(row), [("-C", "documented"), ("-q", "documented"), ("--draft", "documented"), ("--yes", "not_found")])
             self.assertEqual([o["topic"] for o in row["options"]], ["branchit", "branchit-pr"] + ["branchit-pr-create"] * 2)
             self.assertEqual(row["options_after_operand"], [])
+            for suffix in ("pr --parent", "pr create --parent", "pr show --delegated"):
+                row, = check(s, f"branchit {suffix}")["commands"]
+                self.assertEqual(row["options"][0]["status"], "not_checked", row)
             for word in ("add", "log", "'pr'", "path/pr"):
                 row, = check(s, f"branchit {word} --parent")["commands"]
                 self.assertEqual(options(row), [("--parent", "documented")])
