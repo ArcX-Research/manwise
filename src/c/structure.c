@@ -153,8 +153,9 @@ static uint32_t add_name(mw_structure *s, const char *name, size_t length, const
 static unsigned negation(const char *p, size_t n) {
     return n > 5 && !strncmp(p, "[no-]", 5) ? 5U : n > 4 && !strncmp(p, "[no]", 4) ? 4U : 0U;
 }
-/* An option begins with one or two dashes and a name character, with + and a
- * letter or digit, or with a sign choice such as [-+]O or --[no-]verify. A
+/* An option begins with one or two dashes and a name character or a
+ * placeholder for a number, with + and a letter or digit, or with a sign
+ * choice such as [-+]O or --[no-]verify. A
  * lone - or -- counts here so that lists stay intact; it is never indexed. */
 static int option_start(const char *p, size_t n) {
     size_t dashes = 0;
@@ -169,6 +170,7 @@ static int option_start(const char *p, size_t n) {
     if (dashes == n) return 1;
     if (p[dashes] == ' ') return dashes + 1 < n && p[dashes + 1] == ' ';
     if (is_alnum((unsigned char)p[dashes]) || in("?#@%:,!^_.$", p[dashes])) return 1;
+    if (dashes == 1 && p[1] == '<' && n > 3 && is_alpha((unsigned char)p[2])) return 1; /* -<number> */
     return negation(p + dashes, n - dashes) != 0;
 }
 static int lone_dashes(const char *p, size_t n) {
@@ -237,7 +239,7 @@ static unsigned heading_level(const builder *b, const row *r) {
     const row *next = ahead(b, 1);
     if (r->oversized || indent > 4) return 0;
     if (b->s->styled) {
-        if (!(r->record.flags & MW_LINE_BOLD_ALL)) return 0;
+        if (!(r->record.flags & MW_LINE_BOLD_ALL) || (!b->seen && header_like(r))) return 0;
         return !indent ? 1U : r->blanks || b->last_kind == WAS_HEADING || !b->seen ? 2U : 0U;
     }
     if (!indent) {
@@ -523,7 +525,7 @@ static int plain_spec(const builder *b, const row *r, const char *prefix, size_t
             if (numeric_placeholder(t + p, close + 1 - p)) flags |= MW_NAME_NUMERIC;
             p = close + 1;
         }
-    } else if (p - a >= 3 && p - a <= 8 && t[a] == '-' && t[a + 1] != '-' && numeric_placeholder(t + a + 1, p - a - 1) &&
+    } else if (p - a >= 2 && p - a <= 8 && t[a] == '-' && t[a + 1] != '-' && numeric_placeholder(t + a + 1, p - a - 1) &&
                (p - a > 2 || b->s->styled)) {
         /* -NUM and -number, but a plain -n only when it is printed as a placeholder. */
         int placeholder = p - a > 2;
@@ -542,6 +544,10 @@ static int plain_spec(const builder *b, const row *r, const char *prefix, size_t
         if (q > signs && q < p && u == p && (r->style[q] == MW_STYLE_UNDER || (r->style[a] && !r->style[q] && is_alnum((unsigned char)t[q])))) {
             name_end = q; argument = q; argument_end = e; kind = MW_ARGUMENT_REQUIRED; attach = MW_ATTACH_DIRECT;
         }
+    }
+    if (!argument_end && p - a >= 3 && t[p - 1] == '#' && is_alnum((unsigned char)t[p - 2])) {
+        /* -T#: the sign stands for a number written straight after the name. */
+        name_end = p - 1; argument = p - 1; argument_end = e; kind = MW_ARGUMENT_REQUIRED; attach = MW_ATTACH_DIRECT;
     }
     if (argument_end) {
     } else if (p == e) {
@@ -647,7 +653,7 @@ static int option_names(const builder *b, const row *r, unsigned from, unsigned 
     for (size_t k = 0; k + 1 < *count; k++) {
         spec *lo = &specs[k], *hi = &specs[k + 1];
         if (lo->length != 2 || hi->length != 2 || !is_digit((unsigned char)lo->name[1]) || !is_digit((unsigned char)hi->name[1]) ||
-            lo->name[1] >= hi->name[1] || lo->argument_length < 2 || strspn(t + lo->argument, ". ") != lo->argument_length) continue;
+            lo->name[1] >= hi->name[1] || lo->argument_length < 2 || strspn(t + lo->argument, ". ") < lo->argument_length) continue;
         size_t extra = (size_t)(hi->name[1] - lo->name[1]) - 1;
         if (*count + extra > SPECS) break;
         memmove(hi + extra, hi, (*count - k - 1) * sizeof(spec));
@@ -667,36 +673,44 @@ static int option_names(const builder *b, const row *r, unsigned from, unsigned 
             specs[q].kind = given->kind; specs[q].argument = given->argument; specs[q].argument_length = given->argument_length;
             specs[q].flags |= MW_NAME_INHERITED;
             int word = specs[q].length > 2 || specs[q].name[0] != '-';
-            specs[q].attach = (uint8_t)(given->kind == MW_ARGUMENT_OPTIONAL && !word ? MW_ATTACH_DIRECT : word ? given->attach : MW_ATTACH_SPACE);
+            specs[q].attach = (uint8_t)(word || given->attach == MW_ATTACH_SPACE ? given->attach :
+                                        given->kind == MW_ARGUMENT_OPTIONAL ? MW_ATTACH_DIRECT : MW_ATTACH_SPACE);
         }
     }
     return 1;
 }
-/* A file mode as ls prints it is not an option. */
+/* A file mode as ls or zipinfo prints it is not an option: -rw-r--r--, -rw-a--. */
 static int file_mode(const char *name, size_t n) {
-    if (n < 10 || n > 11) return 0;
-    for (size_t i = 1; i < 10; i++) if (!in("rwxsStT-", name[i])) return 0;
-    return 1;
+    size_t dashes = 0;
+    if (n < 7 || n > 11 || name[0] != '-') return 0;
+    for (size_t i = 1; i < n; i++) {
+        if (!in("rwxsStTah-", name[i])) return i >= 10;
+        dashes += name[i] == '-';
+    }
+    return dashes >= 2;
 }
 
 /* A lone - or -- is a term only in a list of options laid out the same way,
  * as bash defines them; anywhere else it is the dash of a list. */
 static int lone_term(const builder *b, const row *r, const shape *out) {
-    unsigned indent = r->record.indent;
+    unsigned indent = r->record.indent, dashes = out->end - out->start;
     const sibling *nearest = NULL;
-    if (out->end - out->start > 2 || !out->column) return 0;
+    if (dashes > 2 || !out->column) return 0;
     for (size_t k = 0; k < SIBLINGS && !nearest; k++) {
         const sibling *held = &b->siblings[(b->sibling_next + SIBLINGS - 1 - k) % SIBLINGS];
-        if (held->line && held->indent == indent) nearest = held;
+        if (!held->line || held->indent != indent) continue;
+        const char *text = b->s->text + b->s->terms[held->term].text;
+        if (strspn(text, "-") != strlen(text)) nearest = held;
+        else if (strlen(text) == dashes) return 0;
     }
-    if (!nearest || r->number - nearest->line > 2 * NEAR || nearest->description != out->column) return 0;
-    const term_record *term = &b->s->terms[nearest->term];
-    const char *text = b->s->text + term->text;
-    if (!(term->flags & MW_TERM_OPTION) || strspn(text, "-") == strlen(text)) return 0;
+    if (!nearest || r->number - nearest->line > 2 * NEAR || nearest->description != out->column ||
+        !(b->s->terms[nearest->term].flags & MW_TERM_OPTION)) return 0;
     for (size_t k = 1; k < b->count; k++) {
         const row *c = ahead(b, k);
         if (c->record.indent < indent) break;
-        if (c->record.indent == indent) return !lone_dashes(c->text + c->start, c->end - c->start);
+        if (c->record.indent != indent) continue;
+        /* The same dashes again on the next line: a list of bullets. */
+        return !(lone_dashes(c->text + c->start, c->end - c->start) && strspn(c->text + c->start, "-") == dashes);
     }
     return 1;
 }
@@ -787,11 +801,12 @@ static int add_key(const char *t, unsigned from, unsigned to, unsigned tag_end, 
     return add_spec(specs, count, "", 0, t + from, e - from, argument, argument_end - argument, kind, attach, 0);
 }
 /* The end of one alternative of "exit, quit" or "b | break"; *next is where
- * the following one starts, or 0 when a space shows it is not such a list. */
+ * the following one starts. The last one may carry arguments: "remove, rm
+ * package". */
 static unsigned piece_end(const char *t, unsigned at, unsigned to, unsigned *next) {
     unsigned e = at;
     while (e < to && t[e] != ' ' && !(t[e] == ',' && e + 1 < to && t[e + 1] == ' ')) e++;
-    *next = e == to ? to : t[e] == ',' ? e + 2 : e + 2 < to && t[e + 1] == '|' && t[e + 2] == ' ' ? e + 3 : 0;
+    *next = e == to ? to : t[e] == ',' ? e + 2 : e + 2 < to && t[e + 1] == '|' && t[e + 2] == ' ' ? e + 3 : to;
     return e;
 }
 /* The names a tag gives when it does not start with an option: its first
@@ -813,13 +828,17 @@ static int other_names(const row *r, shape *out, spec *specs, size_t *count) {
         return add_spec(specs, count, "", 0, t + second, second_end - second, second_end + 1, to - second_end - 1,
                         MW_ARGUMENT_REQUIRED, MW_ATTACH_SPACE, 0) && *count;
     }
+    /* The option in brackets is the keyword's own: its negation, or its
+     * letter. Any other is the name it has in some other program. */
+    unsigned inner = second + 1 + (unsigned)strspn(t + second + 1, "-+");
     if (n == 2 && to - second > 3 && t[second] == '(' && t[to - 1] == ')' && t[second + 1] != '[' &&
-        option_start(t + second + 1, to - second - 2) && !lone_dashes(t + second + 1, to - second - 2))
+        option_start(t + second + 1, to - second - 2) && !lone_dashes(t + second + 1, to - second - 2) &&
+        (to - 1 - inner == 1 || (to - 1 - inner == first - from && !memcmp(t + inner, t + from, first - from))))
         return add_key(t, from, first, first, specs, count) &&
             add_spec(specs, count, "", 0, t + second + 1, to - second - 2, 0, 0, MW_ARGUMENT_NONE, MW_ATTACH_NONE, 0) && *count == 2;
     for (unsigned at = from; at < to; at = next) {
         unsigned e = piece_end(t, at, to, &next);
-        if (e == at || !next) { pieces = 0; break; }
+        if (e == at) { pieces = 0; break; }
         pieces++;
     }
     /* A first word that opens a bracket it does not close is usage, not a name: [file ...]. */
@@ -827,6 +846,7 @@ static int other_names(const row *r, shape *out, spec *specs, size_t *count) {
     if (pieces < 2) { if (!add_key(t, from, first, to, specs, count)) return 0; }
     else for (unsigned at = from; at < to; at = next) {
         unsigned e = piece_end(t, at, to, &next);
+        if (t[at] == '-' && e - at > 1 && strspn(t + at + 1, "0123456789") >= e - at - 1) continue; /* A value: quiet, -8. */
         if (!add_key(t, at, e, e, specs, count)) return 0;
     }
     out->listing = 1;
@@ -1013,7 +1033,7 @@ static int option_shape(builder *b, const row *r, shape *out, spec *specs, size_
      * stack of terms that share one. Styles can also set a term apart from a
      * description that follows at its own indent. */
     if (!out->description && !own && !chain && !(b->last_kind == WAS_TERM && b->last_indent == indent)) {
-        flush = styled && r->blanks && next && !next->blanks && next->record.indent == indent && !next->option &&
+        flush = styled && (r->blanks || b->last_kind == WAS_HEADING) && next && !next->blanks && next->record.indent == indent && !next->option &&
             !next->style[next->start] && all_styled(r, r->start, r->end);
         /* Or it stands alone in a list of options: --version, with nothing more to say. */
         int listed = r->blanks && sibling_column(b, r) && words(t, r->start, r->end) <= 3 && (!b->s->styled || styled);
