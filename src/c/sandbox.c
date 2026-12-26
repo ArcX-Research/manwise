@@ -162,13 +162,22 @@ void sandbox_free_error(char *errorbuf);
  * above is used without them. */
 #define SERVICES "(deny mach-lookup)(deny job-creation)(deny iokit-open)(deny signal)" \
     "(deny process-info-pidinfo)(deny sysctl-read (sysctl-name-regex #\"^kern\\.proc\"))"
-#define TOGETHER "(allow signal process-info-pidinfo (target same-sandbox))"
+/* The script's programs signal and inspect each other. One of them,
+ * xcode-select, says where Xcode keeps manuals, from a cache in this user's
+ * temporary directory, which it locates through one service when writes are
+ * denied. Without that service it works the answer out again on every run
+ * (0.4 s on macOS 26.5, by running xcodebuild) and turns to /tmp, which every
+ * user can write to, for its cache. The base profile of Apple's own
+ * sandboxed programs (system.sb) allows this lookup. */
+#define TOGETHER "(allow signal process-info-pidinfo (target same-sandbox))" \
+    "(allow mach-lookup (global-name \"com.apple.bsd.dirhelper\"))"
 #define ALONE "(allow signal process-info-pidinfo (target self))(deny process-fork)(deny process-exec*)(allow process-exec"
 static const char *const further_alone[] = {
     "system services", "signals to other processes", "other processes' arguments and environment", "starting any program", NULL
 };
 static const char *const further_together[] = {
-    "system services", "signals to processes outside the sandbox", "the arguments and environment of processes outside the sandbox", NULL
+    "system services, except the one that locates this user's cache directory", "signals to processes outside the sandbox",
+    "the arguments and environment of processes outside the sandbox", NULL
 };
 
 typedef struct { char *text; size_t used, size; int bad; } profile;
