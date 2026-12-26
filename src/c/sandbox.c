@@ -77,7 +77,8 @@
 #define OPEN_FILES ((rlim_t)64)
 
 static struct {
-    int chosen, mode;
+    int chosen, mode, timed_out;
+    double suspended_ms;
     int level[MW_ROLES], further[MW_ROLES]; /* further: what a system denies beyond the level (macOS). */
     char reason[MW_ROLES][TEXT];  /* Why a level is not full. */
     char detail[MW_ROLES][TEXT];  /* What the viewer said when the level above failed. */
@@ -674,6 +675,8 @@ static int prepare(const char *base, mw_source *page, char canary[MW_PATH + 1]) 
  * directory behind, so the selection notes the signal, cleans up, and only
  * then lets it take effect. */
 static volatile sig_atomic_t interrupted;
+static int (*idle_callback)(void *, double *);
+static void *idle_state;
 static void note_signal(int signum) { interrupted = signum; }
 static void watch(int signum, struct sigaction *before) {
     struct sigaction action;
@@ -685,6 +688,7 @@ static void watch(int signum, struct sigaction *before) {
 static void wait_for(mw_process *p) {
     while (!mw_process_poll(p)) {
         struct pollfd fds[2] = {{p->out_fd, POLLIN, 0}, {p->err_fd, POLLIN, 0}};
+        if (!interrupted && idle_callback && !idle_callback(idle_state, &box.suspended_ms)) interrupted = -1;
         if (interrupted) { mw_process_stop(p); p->error = "interrupted"; return; }
         poll(fds, 2, 10);
     }
@@ -703,7 +707,10 @@ static int has_line(const char *text, const char *line) {
 static int ended_well(const mw_process *p, char why[TEXT], char said[TEXT]) {
     const char *err = p->err.data ? p->err.data : "";
     *said = '\0';
-    if (p->error) snprintf(why, TEXT, "the viewer stopped with %s", p->error);
+    if (p->error) {
+        box.timed_out = !strcmp(p->error, "timeout");
+        snprintf(why, TEXT, "the viewer stopped with %s", p->error);
+    }
     else if (WIFEXITED(p->status) && WEXITSTATUS(p->status) == MW_SANDBOX_EXIT) {
         char line[160]; first_line(err, line, sizeof(line));
         snprintf(why, TEXT, "the sandbox could not be applied (%s)", line);
@@ -720,6 +727,7 @@ static int ended_well(const mw_process *p, char why[TEXT], char said[TEXT]) {
  * full must be able to read: man-db prints them for `man -w`. One bounded
  * run, at the level under trial for the viewer that resolves topics. */
 static int manual_path(double until, char why[TEXT], char said[TEXT]) {
+    until += box.suspended_ms;
 #ifdef __APPLE__
     char *argv[] = {"/usr/bin/manpath", NULL};
 #else
@@ -742,9 +750,12 @@ static int manual_path(double until, char why[TEXT], char said[TEXT]) {
 const char *mw_manual_path(void) { return box.manual; }
 /* Runs the viewer once with what is under trial, the way the engine will:
  * resolving the self-test topic with -M, or formatting the self-test page. */
-static int attempt(mw_server *s, int role, const mw_source *page, const char *canary, double until, char why[TEXT], char said[TEXT]) {
+static int attempt(mw_server *s, int role, const mw_source *page, const char *canary, double budget_end, char why[TEXT], char said[TEXT]) {
     char probe[MW_PATH + 8], *manpath = s->manpath;
     int ok = 0;
+    /* Ctrl-Z pauses the session's selection budget. A viewer already
+     * running keeps its original deadline, even across a suspension. */
+    double until = budget_end + box.suspended_ms;
     double now = mw_now();
     mw_fetch f;
     memset(&f, 0, sizeof(f)); f.process.out_fd = f.process.err_fd = -1;
@@ -792,7 +803,7 @@ static int attempt(mw_server *s, int role, const mw_source *page, const char *ca
     if (f.text) fclose(f.text);
     mw_process_free(&f.process);
     /* Without --manpath, a viewer at level full reads the host's manual directories, so they must be known. */
-    if (ok && role == MW_ROLE_RESOLVER && !s->manpath) ok = manual_path(until, why, said);
+    if (ok && role == MW_ROLE_RESOLVER && !s->manpath) ok = manual_path(budget_end, why, said);
     return ok;
 }
 /* Joins the parts of a message for an operator, cut to what fits. */
@@ -811,7 +822,14 @@ static void choose(mw_server *s, int role, int best, const mw_source *page, cons
     for (int level = best; level > MW_SANDBOX_NONE; level--)
         for (int further = FURTHER; further >= 0; further--) {
             box.level[role] = level; box.further[role] = further;
-            if (attempt(s, role, page, canary, until, why, said)) {
+            box.timed_out = 0;
+            int passed = attempt(s, role, page, canary, until, why, said);
+            /* One transient startup timeout should not demote a working
+             * profile. Retry the strongest trial within the original budget. */
+            if (!passed && idle_callback && box.timed_out && level == best && further == FURTHER &&
+                until + box.suspended_ms - mw_now() > MW_SANDBOX_ATTEMPT_MS + 200)
+                passed = attempt(s, role, page, canary, until, why, said);
+            if (passed) {
                 if (further) *box.without[role] = '\0';
                 return;
             }
@@ -834,6 +852,7 @@ static int scan_links(void *state) {
     return n && write(STDOUT_FILENO, example, n) == (ssize_t)n ? 1 : 2;
 }
 static int check_links(const char *directories, char *example, size_t size, double until) {
+    until += box.suspended_ms;
     double now = mw_now();
     if (interrupted || until <= now) return -1;
     mw_child child = {.role = MW_ROLE_LOADER, .text = -1, .work = scan_links, .state = &directories};
@@ -911,7 +930,17 @@ void mw_sandbox_select(mw_server *s, int mode) {
     mw_source_free(&page);
     cleanup();
     sigaction(SIGTERM, &terminate, NULL); sigaction(SIGINT, &interrupt, NULL); sigaction(SIGCHLD, &child, NULL);
-    if (interrupted) { raise(interrupted); mw_fatal("interrupted"); }
+    if (interrupted > 0 && !idle_callback) { raise(interrupted); mw_fatal("interrupted"); }
+}
+int mw_sandbox_interactive(mw_server *s, int (*idle)(void *, double *), void *state) {
+    idle_callback = idle;
+    idle_state = state;
+    mw_sandbox_select(s, MW_SANDBOX_AUTO);
+    idle_callback = NULL;
+    idle_state = NULL;
+    int cancelled = interrupted != 0;
+    interrupted = 0;
+    return !cancelled;
 }
 static const char *const role_names[MW_ROLES] = {[MW_ROLE_RESOLVER] = "resolver", [MW_ROLE_FORMATTER] = "formatter", [MW_ROLE_LOADER] = "loader"};
 static const char *const role_does[MW_ROLES] = {[MW_ROLE_RESOLVER] = "found", [MW_ROLE_FORMATTER] = "formatted", [MW_ROLE_LOADER] = "loaded"};
@@ -966,6 +995,10 @@ static size_t notices(const char *lines[MW_ROLES]) {
         lines[count] = text[count]; count++;
     }
     return count;
+}
+int mw_sandbox_limited(void) {
+    const char *lines[MW_ROLES];
+    return notices(lines) != 0;
 }
 int mw_sandbox_accept(void) {
     const char *why = unmet(), *lines[MW_ROLES];

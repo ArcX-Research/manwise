@@ -1,7 +1,12 @@
-.TH MANWISE 1 "December 2026" "Manwise 0.2.0" "User Commands"
+.TH MANWISE 1 "December 26, 2026" "Manwise 0.2.0" "User Commands"
 .SH NAME
 manwise \- check command options and read installed system manuals
 .SH SYNOPSIS
+.B manwise browse
+.RI [ options ]
+.RB [ \-\- ]
+.RI [ query ...]
+.br
 .B manwise
 .RB [ serve ]
 .RI [ options ]
@@ -26,8 +31,12 @@ manwise \- check command options and read installed system manuals
 .B manwise audit-verify
 .I file
 .SH DESCRIPTION
-Manwise gives an AI agent read access to the manuals installed on the
-server host. The default mode speaks MCP over standard input and output.
+Manwise searches installed manuals in a terminal and gives an AI agent
+read access to the same manuals over MCP.
+With no arguments and two terminal streams, it opens the browser.
+With redirected input or output, or with
+.BR serve ,
+it speaks MCP over standard input and output.
 .B call
 prints one tool reply as JSON.
 Use
@@ -41,6 +50,61 @@ or
 The last compares a proposed command line with manual entries without
 executing it. A missing entry cannot establish that the program rejects
 the option.
+.SH TERMINAL BROWSER
+.B browse
+accepts host options before the first query word.
+Describe a task such as "show hidden files by size".
+For supported read-only actions, Ctrl-R displays the program and working
+directory. Enter on the review runs the fixed command without a shell.
+Esc cancels. Local actions are unavailable to MCP clients.
+.PP
+Type @ and click a provider or press Enter to expand it.
+Type a name to filter models across providers.
+On models that offer effort levels, Tab or a click on Effort changes the level.
+Choose a model with Enter or a click. The choice lasts for this session.
+Models come from local Codex and Claude Code catalogs and may be stale.
+The CLI default works without a catalog.
+.PP
+Enter sends a question through the selected CLI.
+If no AI agent is selected, Enter on a model sends the pending draft.
+Clicking a model keeps the draft editable.
+The provider may receive the prompt and charge for use.
+Keep secrets out of prompts. Before typing, press Ctrl-V to preview the
+AI agent, manual setting and history. Press it again for the CLI path and
+instructions. With a draft, Ctrl-V previews the matching manual reference
+and a second press shows the exact prompt. Esc returns to editing.
+Esc cancels a pending request and restores the draft.
+.PP
+Type a follow-up or press Up to edit the previous question.
+Long drafts wrap onto up to six visible lines.
+Click to place the cursor or use Up and Down to move between lines.
+Drag or press Shift-Left or Shift-Right to select text.
+Type to replace it, Ctrl-Y to copy it or Esc to deselect it.
+Tab toggles manual excerpts. Follow-ups include excerpts from up to
+three prior exchanges. Ctrl-P in the question box changes the AI agent.
+Changing models or pressing Ctrl-N clears the conversation.
+Ctrl-T checks a suggested command. Esc from the results returns to
+the reply and restores your draft.
+Click a command or press Ctrl-Y to copy it. Drag across a reply to
+copy selected text on release. This requires OSC 52 clipboard support.
+.PP
+Type / to search manuals by name, description or section such as /printf(3).
+The index loads in the background. Ctrl-O requests an exact manual name.
+Down on an empty search browses the index. F2, F3 and F4 load examples.
+Ctrl-P opens commands and Ctrl-N starts a new search.
+Use the arrow keys to select and Enter to open. Page Up and Page Down
+scroll the preview. In terminals with mouse reporting, scroll over the
+list or preview, drag a scroll indicator or click a passage to read it.
+Tab switches between manuals and checking a proposed command.
+Quote commands as a single argument.
+.PP
+In a manual, / finds text, n and N follow matches, o lists sections,
+t lists terms and s displays the source.
+Press r to see references from the excerpt and SEE ALSO, then Enter
+to follow one. Esc returns to the previous view.
+Press m to pin or unpin the top line. Ctrl-G lists pinned lines for
+this session. Enter reopens a pin and d removes it.
+F5 reloads, F1 shows help and Ctrl-Q quits. Set NO_COLOR to disable colors.
 .SH OPTIONS
 .TP
 .BI \-\-manpath " directory"
@@ -77,6 +141,8 @@ Print the version.
 Print command usage.
 .SH EXAMPLES
 .nf
+manwise browse 'copy files'
+manwise browse 'curl \-\-max\-tiem 10'
 manwise call lookup_options '{"topic":"curl","names":["\-\-max\-time"]}'
 manwise call check_command '{"command":"curl \-\-max\-time 10"}'
 manwise doctor \-\-sandbox require
