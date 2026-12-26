@@ -26,7 +26,7 @@ static const char help[] =
     "audit-verify   Check an audit log's chain of records and print the outcome as\n"
     "               JSON. Exits 0 when it is intact, 1 when it is damaged.\n"
     "--manpath DIR  Search only these installed manual directories; repeat to add.\n"
-    "--timeout-ms N Set the whole lookup deadline (100-10000; default 5000).\n"
+    "--timeout-ms N Set the deadline of a whole tool call (100-10000; default 5000).\n"
     "--source-trust LEVEL\n"
     "               Serve only manual files that are at least this trusted:\n"
     "               system (owned by root), user (root or you) or any (default).\n"

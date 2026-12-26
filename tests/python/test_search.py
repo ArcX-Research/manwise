@@ -87,17 +87,21 @@ class Scripted(unittest.TestCase):
 
 
 class RankingTests(Scripted):
-    def test_one_word_ranks_names_before_descriptions(self):
+    def test_one_word_ranks_commands_first(self):
         data = self.search(self.root(), query="copy")
-        # A name that starts with the word, a name that holds it as a word, descriptions
-        # (commands first, shorter names first), then the word inside a longer one.
-        self.assertEqual(names(data), ["copyfile(3)", "File::Copy(3pm)", "cp(1)", "scp(1)", "cpio(1)", "ditto(1)",
-                                       "memcpy(3)", "fcopyfile(3)", "pbcopy(1)"])
+        # Commands (shorter names first, the whole word before the start of "copying"), then
+        # the library: a name that starts with the word, descriptions, and another language last.
+        self.assertEqual(names(data), ["cp(1)", "scp(1)", "cpio(1)", "ditto(1)", "pbcopy(1)",
+                                       "copyfile(3)", "memcpy(3)", "fcopyfile(3)", "File::Copy(3pm)"])
         by_name = {r["topic"]: r for r in data["results"]}
         self.assertEqual(by_name["copyfile"]["matched"], [{"word": "copy", "in": "name"}])
         self.assertEqual(by_name["cp"]["matched"], [{"word": "copy", "in": "description"}])
         self.assertEqual(by_name["cp"]["description"], "copy files")
-        self.assertEqual(by_name["pbcopy"]["matched"], [{"word": "copy", "in": "name"}])
+        self.assertEqual(by_name["pbcopy"]["matched"], [{"word": "copy", "in": "description"}])
+        # A manual of that name comes first whatever its section, and a section brings the library.
+        root = self.root(index=INDEX + "copy(9)                  - kernel copy functions\n")
+        self.assertEqual(names(self.search(root, query="copy"))[:2], ["copy(9)", "cp(1)"])
+        self.assertEqual(names(self.search(root, query="copy", section="3")), ["copyfile(3)", "memcpy(3)", "fcopyfile(3)"])
         self.assertEqual((data["total_results"], data["start"], data["next_start"]), (9, 1, None))
         self.assertEqual((data["words"], data["index"], data["status"], data["query"]), (["copy"], "ok", "ok", "copy"))
         self.assertEqual((data["dropped_entries"], data["truncated_entries"]), (0, 0))
@@ -105,10 +109,10 @@ class RankingTests(Scripted):
 
     def test_more_matching_words_rank_first(self):
         data = self.search(self.root(), query="copy files")
-        self.assertEqual(names(data), ["File::Copy(3pm)", "cp(1)", "cpio(1)", "copyfile(3)", "scp(1)", "ditto(1)",
-                                       "openrsync(1)", "GetFileInfo(1)", "memcpy(3)", "fcopyfile(3)", "pbcopy(1)"])
-        self.assertEqual(data["results"][0]["matched"], [{"word": "copy", "in": "name"}, {"word": "files", "in": "description"}])
-        self.assertEqual(data["results"][1]["matched"], [{"word": "copy", "in": "description"}, {"word": "files", "in": "description"}])
+        self.assertEqual(names(data), ["cp(1)", "cpio(1)", "File::Copy(3pm)", "scp(1)", "ditto(1)", "openrsync(1)",
+                                       "GetFileInfo(1)", "pbcopy(1)", "copyfile(3)", "memcpy(3)", "fcopyfile(3)"])
+        self.assertEqual(data["results"][0]["matched"], [{"word": "copy", "in": "description"}, {"word": "files", "in": "description"}])
+        self.assertEqual(data["results"][2]["matched"], [{"word": "copy", "in": "name"}, {"word": "files", "in": "description"}])
         self.assertEqual([len(r["matched"]) for r in data["results"]], [2, 2, 2, 1, 1, 1, 1, 1, 1, 1, 1])
         self.assertEqual(data["words"], ["copy", "files"])
 
@@ -165,7 +169,7 @@ class RankingTests(Scripted):
             self.assertEqual((past["results"], past["total_results"], past["next_start"]), ([], 9, None))
             self.assertNotIn("hint", past)
             one = s.tool("search_manuals", query="copy", start=9, limit=50)["structuredContent"]
-            self.assertEqual((names(one), one["next_start"]), (["pbcopy(1)"], None))
+            self.assertEqual((names(one), one["next_start"]), (["File::Copy(3pm)"], None))
 
     def test_entries_read_manual_could_not_be_asked_for_are_dropped_and_counted(self):
         root = self.root()
@@ -351,15 +355,19 @@ LAST = ("pm", "perl", "tcl", "tk")
 
 
 def occurs(text, word):
-    """2 when the word is in the text as a whole word, 1 inside a longer word, 0 nowhere (as search.c)."""
+    """3 when the word is a whole word of the text, 2 when it begins a longer word, 1 further inside one, 0 nowhere (as search.c)."""
     def letter(b):
         return b >= 0x80 or chr(b).isalnum()
     text, found, at = text.lower(), 0, 0
     while (at := text.find(word, at)) >= 0:
         end = at + len(word)
-        if (at == 0 or not letter(text[at - 1])) and (end == len(text) or not letter(text[end])):
-            return 2
-        found, at = 1, at + 1
+        if at and letter(text[at - 1]):
+            found = max(found, 1)
+        elif end == len(text) or not letter(text[end]):
+            return 3
+        else:
+            found = 2
+        at += 1
     return found
 
 
@@ -374,12 +382,12 @@ def rank(result, words):
             tiers.append(0)
         elif topic.lower().startswith(word):
             tiers.append(1)
-        elif in_name == 2:
-            tiers.append(2)
-        elif in_text == 2:
-            tiers.append(3)
+        elif in_name >= 2:
+            tiers.append(2 if in_name == 3 else 3)  # A word of the name, or the start of one.
+        elif in_text >= 2:
+            tiers.append(4 if in_text == 3 else 5)  # The same in the description.
         elif in_name or in_text:
-            tiers.append(4)
+            tiers.append(6)
     best, total = min(tiers), sum(tiers)
     between = b"[^0-9a-z\x80-\xff]+".join(re.escape(word.lower().encode()) for word in words)
     if len(words) > 1 and len(tiers) == len(words) and re.fullmatch(between, topic.lower()):
@@ -388,7 +396,9 @@ def rank(result, words):
     order = "186572349".find(section[0])
     last = order < 0 or section[1:] in LAST
     place = (32 if last else 0) + (order if order >= 0 else 9) * 2 + (1 if section[1:] else 0)
-    return (-len(tiers), best, total, place, len(topic), topic.lower(), topic, section)
+    # An exact name; then where a word is or begins a word, commands first; then inside a word.
+    level = 0 if best == 0 else 1 if best < 6 else 2
+    return (-len(tiers), level, place if level == 1 else 0, best, total, place, len(topic), topic.lower(), topic, section)
 
 
 class RealIndexTests(unittest.TestCase):
