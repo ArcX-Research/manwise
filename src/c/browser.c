@@ -1002,7 +1002,7 @@ static void paste_key(mw_browser *b, int key) {
             if (key == MW_KEY_PASTE_CANCEL || b->paste == 2 ||
                 !insert(e, p->text, p->cursor, b->view == FIND || b->chat.stage == PICK ? 256 : MW_UI_INPUT)) {
                 if (b->chat.stage) snprintf(b->chat.note, sizeof(b->chat.note), "Paste one line of plain text.");
-                else snprintf(b->message, sizeof(b->message), "Paste one line of plain text within the input limit.");
+                else b->paste_error = "Paste one line of plain text within the input limit.";
             } else if (b->chat.stage) {
                 *b->chat.note = 0;
                 if (b->chat.stage == PICK) mw_filter_models(&b->chat);
@@ -1147,6 +1147,9 @@ static void handle(mw_browser *b, mw_input event) {
         if (b->paste) b->paste = 3;
         return;
     }
+    /* Only another input dismisses a rejected paste. An index update can
+     * reset the selected result and its message before the first redraw. */
+    b->paste_error = NULL;
     /* Do not accept edits or approvals when their review cannot be seen.
      * A paste spanning a resize stays inert through its end delimiter. */
     if (b->cols < 40 || b->rows < 10) {

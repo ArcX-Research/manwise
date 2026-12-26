@@ -74,7 +74,7 @@ typedef struct {
     mw_server *server;
     mw_catalog *catalog;
     mw_fetch index;
-    const char *index_error;
+    const char *index_error, *paste_error;
     int cols, rows, color, help, dirty, paste, rerank;
     int starting, limited;
     /* Allow a full line of typeahead plus paste delimiters and navigation. */

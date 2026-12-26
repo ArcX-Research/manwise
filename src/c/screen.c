@@ -258,7 +258,8 @@ static void home_screen(screen *s) {
     int top = s->box;
     prompt(s, top, 1);
     int row = top + 4;
-    if (*b->message) field(s, row, 2, w, WARN, b->message);
+    if (b->paste_error) field(s, row, 4, w - 6, WARN, b->paste_error);
+    else if (*b->message) field(s, row, 2, w, WARN, b->message);
     else if (b->starting && *b->query.text) return;
     else if (b->checking && !*b->query.text) shortcuts(s, row, 4, w - 6, "Esc Back");
     else if (b->chatting) {
@@ -1168,9 +1169,9 @@ int mw_browser_draw(mw_browser *b) {
             page_body(&s, 5, 2, 0);
             reader_footer(&s);
         }
-        if (!b->help && *b->message) {
+        if (!b->help && (b->paste_error || *b->message)) {
             position(&s, b->rows - 1, 1); control(&s, "\033[0m\033[K");
-            field(&s, b->rows - 1, 2, b->cols, WARN, b->message);
+            field(&s, b->rows - 1, 2, b->cols, WARN, b->paste_error ? b->paste_error : b->message);
         }
         else if (!b->help && b->view != BROWSE && b->job)
             field(&s, b->rows - 1, 2, b->cols, MUTED, "Loading…");

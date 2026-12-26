@@ -253,6 +253,19 @@ class TerminalTests(unittest.TestCase):
         os.write(self.master, b"\x11")
         self.expect_exit()
 
+    def test_rejected_paste_survives_background_index_and_resize(self):
+        self.start()
+        self.expect(b"Starting")
+        os.write(self.master, b"\x1b[200~foo\nbar\x1b[201~")
+        self.expect(b"indexed")
+        self.expect(b"Paste one line")
+        self.resize(28, 90)
+        self.process.send_signal(signal.SIGWINCH)
+        self.expect(b"Paste one line")
+        self.press(b"demo\x0f", b"DEMO(1)")
+        os.write(self.master, b"\x11")
+        self.expect_exit()
+
     def test_paste_rejection_keeps_the_original_input(self):
         self.start("browse", *UNCONFINED)
         self.expect(b"indexed")
