@@ -109,13 +109,17 @@ static void rate(const mw_search *s, entry *e) {
 }
 /* Negative when a ranks before b: more query words matched, then the best
  * match of any word, then how well all the words matched together, then the
- * section, then the name. Two entries never share a topic and a section, so
- * no two rank alike and the order never depends on how the index was sorted. */
+ * section, then the name. A shorter name comes first: cp before cpio, and git
+ * before git-commit-tree, the plain tool before its relatives. Two entries
+ * never share a topic and a section, so no two rank alike and the order never
+ * depends on how the index was sorted. */
 static int compare(const entry *a, const entry *b) {
     if (a->matched != b->matched) return a->matched > b->matched ? -1 : 1;
     if (a->best != b->best) return a->best < b->best ? -1 : 1;
     if (a->sum != b->sum) return a->sum < b->sum ? -1 : 1;
     if (a->order != b->order) return a->order < b->order ? -1 : 1;
+    size_t x = strlen(a->topic), y = strlen(b->topic);
+    if (x != y) return x < y ? -1 : 1;
     int names = fold_compare(a->topic, b->topic);
     if (!names) names = strcmp(a->topic, b->topic);
     return names ? names : strcmp(a->section, b->section);

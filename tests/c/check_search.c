@@ -68,9 +68,10 @@ static void formats(void) {
         "printf(1)                - formatted output", /* Listed again from a second manual directory. */
         NULL};
     mw_search *s = fed("printf", NULL, macos);
+    /* How the word matched, then the section, then shorter names first. */
     expect(s, "printf(1) printf(3) printf_l(3) ber_printf(3) xprintf(5) fmtcheck(3) "
-        "asprintf(3) asprintf_l(3) dprintf(3) dprintf_l(3) fprintf(3) fprintf_l(3) snprintf(3) snprintf_l(3) sprintf(3) sprintf_l(3) "
-        "vasprintf(3) vdprintf(3) vfprintf(3) vprintf(3) vsnprintf(3) vsprintf(3) format(ntcl)");
+        "dprintf(3) fprintf(3) sprintf(3) vprintf(3) asprintf(3) snprintf(3) vdprintf(3) vfprintf(3) vsprintf(3) "
+        "dprintf_l(3) fprintf_l(3) sprintf_l(3) vasprintf(3) vsnprintf(3) asprintf_l(3) snprintf_l(3) format(ntcl)");
     expect_detail(s, 1, "printf(1) formatted output [printf:name]");
     expect_detail(s, 5, "xprintf(5) extensible printf [printf:description]");
     expect_detail(s, 23, "format(ntcl) Format a string in the style of sprintf [printf:description]");
@@ -91,8 +92,8 @@ static void formats(void) {
         NULL};
     s = fed("printf", NULL, man_db);
     expect(s, "printf(3) printf.h(3head) printf_arginfo_size_function(3type) register_printf_modifier(3) "
-        "aarch64-linux-gnu-objcopy(1) PA_FLAG_LONG_DOUBLE(3const) asprintf(3) sprintf(3)");
-    expect_detail(s, 8, "sprintf(3) formatted output conversion [printf:name]");
+        "aarch64-linux-gnu-objcopy(1) PA_FLAG_LONG_DOUBLE(3const) sprintf(3) asprintf(3)");
+    expect_detail(s, 7, "sprintf(3) formatted output conversion [printf:name]");
     assert(number(s, "dropped_entries") == 1); /* The name man-db shortened cannot be read. */
     mw_search_free(s);
 
@@ -103,7 +104,7 @@ static void formats(void) {
         "apm(4/amd64) - advanced power management for printf",
         NULL};
     s = fed("printf", NULL, mandoc);
-    expect(s, "printf(1) printf(3) apm(4) fprintf(3) fwprintf(3) snprintf(3) sprintf(3) wprintf(3) fwprintf(3p) wprintf(3p)");
+    expect(s, "printf(1) printf(3) apm(4) fprintf(3) sprintf(3) wprintf(3) fwprintf(3) snprintf(3) wprintf(3p) fwprintf(3p)");
     mw_search_free(s);
 
     /* A description may hold the separator, parentheses and nothing at all. */
@@ -114,10 +115,10 @@ static void formats(void) {
         "gsbare(1)",
         NULL};
     s = fed("gs zip", NULL, descriptions);
-    expect(s, "gsbare(1) gsempty(1) gslp(1) Archive::Zip::Tree(3pm)");
-    expect_detail(s, 1, "gsbare(1) - [gs:name]");
-    expect_detail(s, 2, "gsempty(1) - [gs:name]");
-    expect_detail(s, 3, "gslp(1) Format and print text using ghostscript gsbj - Format and print text for BubbleJet printer [gs:name]");
+    expect(s, "gslp(1) gsbare(1) gsempty(1) Archive::Zip::Tree(3pm)");
+    expect_detail(s, 1, "gslp(1) Format and print text using ghostscript gsbj - Format and print text for BubbleJet printer [gs:name]");
+    expect_detail(s, 2, "gsbare(1) - [gs:name]");
+    expect_detail(s, 3, "gsempty(1) - [gs:name]");
     expect_detail(s, 4, "Archive::Zip::Tree(3pm) (DEPRECATED) methods for adding/extracting trees using Archive::Zip [zip:name]");
     mw_search_free(s);
     puts("macOS, man-db and mandoc index line checks passed");
@@ -129,7 +130,7 @@ static void lists(void) {
         "printenv(1), printf(1), pushd(1), pwd(1), read(1), ls-F(1), which(1), while(1) - shell built-in commands",
         NULL};
     mw_search *s = fed("shell", NULL, builtins);
-    expect(s, "[(1) alias(1) alloc(1) bg(1) bind(1) bindkey(1) break(1) builtin(1) ls-F(1) printenv(1) printf(1) pushd(1) pwd(1) read(1) which(1) while(1)");
+    expect(s, "[(1) bg(1) pwd(1) bind(1) ls-F(1) read(1) alias(1) alloc(1) break(1) pushd(1) which(1) while(1) printf(1) bindkey(1) builtin(1) printenv(1)");
     assert(number(s, "dropped_entries") == 7); /* ! % . : @ { } are not names read_manual takes. */
     mw_search_free(s);
     s = fed("printf", NULL, builtins);
@@ -151,7 +152,7 @@ static void lists(void) {
     s = fed("read", NULL, suffixes);
     /* Exact names by section, then names that start with the word, hold it as a word or describe it. */
     expect(s, "read(1p) read(2) read(3p) read(l) read(ntcl) readv(2) SSL_read(3ssl) SSL_read_ex(3ssl) Tcl_Read(3tcl) creatbyproc.d(1m) pread(2) "
-        "addch(3x) echochar(3x) glReadPixels(3G) SSL_peek(3ssl) waddch(3x) IO::Handle(3pm) Tcl_ReadChars(3tcl)");
+        "addch(3x) waddch(3x) echochar(3x) SSL_peek(3ssl) glReadPixels(3G) IO::Handle(3pm) Tcl_ReadChars(3tcl)");
     assert(number(s, "dropped_entries") == 3); /* Sections 0p, p and o are not ones read_manual takes. */
     mw_search_free(s);
     s = fed("read", "3ssl", suffixes);
@@ -271,7 +272,7 @@ static void hostile(void) {
     s = fed("x", NULL, NULL);
     feed(s, text_lines);
     assert(number(s, "total_results") == 404 && number(s, "dropped_entries") == 1);
-    assert(!strncmp(page(s, 1, 4), "between(1) first(1) last(8) name0(3)", 36));
+    assert(!strcmp(page(s, 1, 4), "first(1) between(1) last(8) tail(3)"));
     feed(s, ""); feed(s, "\n\n"); /* An index that printed nothing. */
     assert(number(s, "total_results") == 404 && number(s, "dropped_entries") == 1);
     /* Reading stops at the deadline: at once when it has passed, and for a
@@ -316,7 +317,7 @@ static void ranking(void) {
     mw_search_free(s);
     const char *const names[] = {"b(1), B(1), a(1), A(1), a-b(1), a.b(1), a_b(1), ab(1), a1(1), [(1), _a(1), Z(1) - x", NULL};
     s = fed("x", NULL, names);
-    expect(s, "[(1) _a(1) A(1) a(1) a-b(1) a.b(1) a1(1) a_b(1) ab(1) B(1) b(1) Z(1)");
+    expect(s, "[(1) A(1) a(1) B(1) b(1) Z(1) _a(1) a1(1) ab(1) a-b(1) a.b(1) a_b(1)"); /* Shorter first, then by letter. */
     mw_search_free(s);
 
     /* Several words: a manual that matches more of them comes first, however
@@ -326,7 +327,7 @@ static void ranking(void) {
         "commit(8)                - a manual named like the second word",
         "git-commit(1)            - Record changes to the repository",
         "git-commit-tree(1)       - Create a new commit object",
-        "git-amend-commit(1)      - a name that sorts before the others",
+        "commit-git(1)            - the same words the other way round",
         "git-bisect(1)            - Use binary search to find the commit that introduced a bug",
         "git-cherry(1)            - Find commits yet to be applied to upstream",
         "gitk(1)                  - The Git repository browser",
@@ -334,13 +335,13 @@ static void ranking(void) {
         "svn(1)                   - records a commit, like git",
         NULL};
     s = fed("git commit", NULL, words);
-    expect(s, "git-commit(1) git-amend-commit(1) git-commit-tree(1) git-bisect(1) git-cherry(1) svn(1) legit(1) git(1) commit(8) gitk(1)");
+    expect(s, "git-commit(1) commit-git(1) git-commit-tree(1) git-bisect(1) git-cherry(1) svn(1) legit(1) git(1) commit(8) gitk(1)");
     expect_detail(s, 1, "git-commit(1) Record changes to the repository [git:name commit:name]");
     expect_detail(s, 4, "git-bisect(1) Use binary search to find the commit that introduced a bug [git:name commit:description]");
     expect_detail(s, 8, "git(1) the stupid content tracker [git:name]");
     mw_search_free(s);
-    s = fed("commit git", NULL, words); /* In another order the words are no longer the name. */
-    expect(s, "git-amend-commit(1) git-commit(1) git-commit-tree(1) git-bisect(1) git-cherry(1) svn(1) legit(1) git(1) commit(8) gitk(1)");
+    s = fed("commit git", NULL, words); /* In the other order the words name the other manual. */
+    expect(s, "commit-git(1) git-commit(1) git-commit-tree(1) git-bisect(1) git-cherry(1) svn(1) legit(1) git(1) commit(8) gitk(1)");
     mw_search_free(s);
     const char *const joined[] = {"pthread_create(3) - create a new thread", "pthread(3) - POSIX threads, with create",
         "rsyncd.conf(5) - configuration", "Net::DNS(3pm) - Perl interface", "net-dns-tool(1) - a tool", NULL};

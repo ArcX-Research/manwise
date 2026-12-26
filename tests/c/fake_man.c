@@ -90,17 +90,16 @@ static const char *scripted(const char *root) {
     return used > 0 && (size_t)used < sizeof(path) && !access(path, R_OK) ? path : NULL;
 }
 static int folded(char c) { return c >= 'A' && c <= 'Z' ? c + 32 : c; }
-static int holds(const char *line, const char *key) {
-    for (size_t n = strlen(key); *line; line++) {
+static int holds(const char *line, size_t size, const char *key) {
+    for (size_t n = strlen(key), at = 0; at + n <= size; at++) {
         size_t i = 0;
-        while (i < n && line[i] && folded(line[i]) == folded(key[i])) i++;
+        while (i < n && folded(line[at + i]) == folded(key[i])) i++;
         if (i == n) return 1;
     }
     return 0;
 }
 static int scripted_index(const char *root, const char *escaped) {
-    static char line[70000];
-    char key[300]; size_t n = 0; int listed = 0;
+    char key[300], *line = NULL; size_t n = 0, room = 0; ssize_t size; int listed = 0;
     /* The server escapes what an index would read as a pattern character. */
     for (const char *p = escaped; *p && n < sizeof(key) - 1; p++) {
         if (*p == '\\' && (p[1] == '.' || p[1] == '+')) p++;
@@ -111,11 +110,12 @@ static int scripted_index(const char *root, const char *escaped) {
     if (!strncmp(key, "slow", 4)) { struct timespec wait = {0, 300000000L}; nanosleep(&wait, NULL); }
     FILE *f = scripted(root) ? fopen(scripted(root), "r") : NULL;
     if (!f) { fprintf(stderr, "%s: nothing appropriate.\n", key); return 16; }
-    while (fgets(line, sizeof(line), f)) {
-        if (!strncmp(line, "!unavailable", 12)) { fclose(f); fputs("man: cannot run apropos\n", stderr); return 2; }
-        if (holds(line, key)) { fputs(line, stdout); listed = 1; }
+    /* Lines are printed byte for byte, whatever they hold and however long they are. */
+    while ((size = getline(&line, &room, f)) > 0) {
+        if (!strncmp(line, "!unavailable", 12)) { free(line); fclose(f); fputs("man: cannot run apropos\n", stderr); return 2; }
+        if (holds(line, (size_t)size, key)) { fwrite(line, 1, (size_t)size, stdout); listed = 1; }
     }
-    fclose(f);
+    free(line); fclose(f);
     if (!listed) { fprintf(stderr, "%s: nothing appropriate\n", key); return 1; }
     return 0;
 }

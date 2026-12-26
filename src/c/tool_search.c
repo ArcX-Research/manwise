@@ -9,9 +9,12 @@
  * still be found. Lookups run one at a time within the call's deadline. */
 typedef struct {
     mw_search *search;
-    size_t asked;       /* Lookups asked for: one index search per word, then one name per word. */
+    size_t asked;       /* Lookups asked for: an index search per word, the index check, then a name per word. */
     int listed, failed; /* An index search returned lines; an index search could not run. */
 } lookups;
+/* An index that was never built answers every word like one that has no
+ * match. A working index lists something for this word, so it tells them apart. */
+static const char check[] = "man";
 
 static void schema(cJSON *props, cJSON *required) {
     mw_schema_section(props);
@@ -33,21 +36,16 @@ static void finish(mw_server *s, mw_call *c) {
     const mw_request *r = &c->request;
     cJSON *data = mw_search_result(state->search, r->start, r->count);
     int found = mw_get(data, "total_results")->valuedouble > 0;
-    /* A missing man-db index answers like an index without a match, so "empty" covers both. */
-    mw_str(data, "index", state->listed ? "ok" : state->failed ? "unavailable" : "empty");
-    if (!found && state->listed)
-        mw_str(data, "hint", "No manual name or description matched. Try a different or more general word, search without a section, "
-            "or call read_manual with the exact manual name.");
-    else if (!found)
-        mw_str(data, "hint", state->failed
-            ? "The manual index could not be searched on this host, so only exact manual names can be found. Search for the exact "
-              "command name, or call read_manual with it."
-            : "The manual index has nothing for these words. Try a different or more general word, or call read_manual with the "
-              "exact manual name. If every search comes back empty, this host has no index (common in containers) and only exact "
-              "names can be found.");
-    else if (!state->listed)
-        mw_str(data, "hint", "The manual index has nothing for these words, or is missing on this host, so only manuals named "
-            "exactly like a query word are listed.");
+    const char *index = state->listed ? "ok" : state->failed ? "unavailable" : "empty";
+    char hint[384] = "";
+    mw_str(data, "index", index);
+    if (state->listed) {
+        if (!found) snprintf(hint, sizeof(hint), "No manual name or description matched. Try a different or more general word%s, or "
+            "call read_manual with the exact manual name.", *r->section ? ", search without a section" : "");
+    } else snprintf(hint, sizeof(hint), "The manual index %s on this host, so only manuals named exactly like a query word can be "
+        "found%s. Search for the exact command name, or call read_manual with it.",
+        state->failed ? "could not be searched" : "is empty or was never built (common in containers)", found ? " and are listed" : "");
+    if (*hint) mw_str(data, "hint", hint);
     mw_str(data, "status", "ok"); mw_describe(data, r, NULL, 0);
     mw_call_result(s, c, data);
 }
@@ -55,10 +53,14 @@ static void finish(mw_server *s, mw_call *c) {
 static void advance(mw_server *s, mw_call *c) {
     lookups *state = c->state;
     size_t words = mw_search_words(state->search);
-    while (state->asked < 2 * words) {
+    while (words && state->asked <= 2 * words) {
         size_t lookup = state->asked++;
-        const char *word = mw_search_word(state->search, lookup % words);
-        if (lookup < words) { mw_want_search(c, word, c->request.section); return; }
+        if (lookup < words) { mw_want_search(c, mw_search_word(state->search, lookup), c->request.section); return; }
+        if (lookup == words) {
+            if (state->listed || state->failed) continue; /* The index answered, or cannot. */
+            mw_want_search(c, check, NULL); return;
+        }
+        const char *word = mw_search_word(state->search, lookup - words - 1);
         if (mw_topic(word)) { mw_want_sources(c, word, c->request.section); return; }
     }
     finish(s, c);
@@ -92,14 +94,15 @@ static void step(mw_server *s, mw_call *c, const mw_supply *supply) {
     if (code && strcmp(code, "no_matches") && strcmp(code, "not_found") && strcmp(code, "backend_error")) {
         mw_call_error(s, c, code, supply->message); return;
     }
-    if (code) { if (lookup < words && !strcmp(code, "backend_error")) state->failed = 1; }
-    else if (lookup < words) {
+    if (code) { if (lookup <= words && !strcmp(code, "backend_error")) state->failed = 1; }
+    else if (lookup <= words) {
         if (mw_document_lines(supply->results)) state->listed = 1;
-        if ((code = mw_search_document(state->search, supply->results, c->deadline))) {
+        /* What the index check lists is not what was asked for. */
+        if (lookup < words && (code = mw_search_document(state->search, supply->results, c->deadline))) {
             mw_call_error(s, c, code, strcmp(code, "timeout") ? "Cannot read the temporary search results." : "The index output was not read within the lookup deadline.");
             return;
         }
-    } else mw_search_installed(state->search, mw_search_word(state->search, lookup - words), supply->sources);
+    } else mw_search_installed(state->search, mw_search_word(state->search, lookup - words - 1), supply->sources);
     advance(s, c);
 }
 const mw_tool mw_search_tool = {
