@@ -92,7 +92,30 @@ HARDENING_FLAGS = $(eval HARDENING_FLAGS := $(shell $(HARDENING_PROBE)))$(HARDEN
 HARDEN = $(HARDENING_FLAGS) $(HARDENING_EXTRA)
 endif
 
-.PHONY: all test sanitize install clean boundscope test-sdk hardening-flags check-hardening
+# Fuzzing. Every tests/c/fuzz_*.c is a libFuzzer target. Its seeds are the files
+# in tests/fuzz/<name>/ and its dictionary is tests/fuzz/<name>.dict. Corpora,
+# logs and crash files stay in $(BUILD)/fuzz/<name>/. Apple's clang ships no
+# libFuzzer, so a compiler that has it is looked for once: $(CC), clang, then
+# Homebrew's LLVM. FUZZ_CC names one directly. Each target runs for FUZZ_SECONDS;
+# FUZZ_TARGETS selects targets and FUZZ_OPTIONS adds libFuzzer options.
+FUZZ_SECONDS ?= 60
+FUZZ_OPTIONS ?=
+FUZZ_TARGETS ?= $(patsubst tests/c/fuzz_%.c,%,$(sort $(wildcard tests/c/fuzz_*.c)))
+FUZZ_FLAGS = -O1 -g -fno-omit-frame-pointer -U_FORTIFY_SOURCE -fsanitize=fuzzer,address,undefined -fno-sanitize-recover=undefined
+define FUZZ_PROBE
+dir="$(BUILD)/fuzz"; mkdir -p "$$dir" && : > "$$dir/probe.log" || exit 0;
+printf '%s\n'
+    '#include <stddef.h>'
+    '#include <stdint.h>'
+    'int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size);'
+    'int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size) { return data && size > 4096; }' > "$$dir/probe.c";
+for cc in "$(CC)" clang /opt/homebrew/opt/llvm/bin/clang /usr/local/opt/llvm/bin/clang; do
+    if $$cc $(FUZZ_FLAGS) "$$dir/probe.c" -o "$$dir/probe" >> "$$dir/probe.log" 2>&1; then printf '%s' "$$cc"; exit 0; fi;
+done
+endef
+FUZZ_CC ?= $(eval FUZZ_CC := $(shell $(FUZZ_PROBE)))$(FUZZ_CC)
+
+.PHONY: all test sanitize install clean boundscope test-sdk hardening-flags check-hardening fuzz
 all: $(BUILD)/manwise
 
 $(BUILD):
@@ -118,6 +141,28 @@ hardening-flags:
 # Reads the built program and fails when a protection this host can provide is missing.
 check-hardening: $(BUILD)/manwise
 	$(PYTHON) scripts/python/check_hardening.py --cc "$(CC)" "$(BUILD)/manwise"
+
+$(BUILD)/fuzz/fuzz-%: tests/c/fuzz_%.c $(LIBRARY) $(HEADERS)
+	@mkdir -p "$(BUILD)/fuzz"
+	@if [ -z "$(FUZZ_CC)" ]; then echo "manwise: no compiler here can build a libFuzzer target. Tried $(CC), clang and Homebrew's LLVM; see $(BUILD)/fuzz/probe.log. Apple's clang ships no libFuzzer: install LLVM, set FUZZ_CC, or run make fuzz in the Linux image built from tests/Dockerfile." >&2; exit 1; fi
+	$(FUZZ_CC) $(CPPFLAGS) $(FUZZ_FLAGS) $(WARN) $< $(LIBRARY) $(LDFLAGS) -o "$@"
+
+# Runs each target on its seeds and then on new inputs until the time is up.
+# Any crash, sanitizer report, failed invariant, leak or 10-second input fails.
+fuzz: $(patsubst %,$(BUILD)/fuzz/fuzz-%,$(FUZZ_TARGETS))
+	@set -e; for target in $(FUZZ_TARGETS); do \
+	    dir="$(BUILD)/fuzz/$$target"; mkdir -p "$$dir/corpus" "$$dir/artifacts"; \
+	    set -- "$$dir/corpus"; \
+	    if [ -d "tests/fuzz/$$target" ]; then set -- "$$@" "tests/fuzz/$$target"; fi; \
+	    if [ -f "tests/fuzz/$$target.dict" ]; then set -- "-dict=tests/fuzz/$$target.dict" "$$@"; fi; \
+	    echo "fuzz $$target: $(FUZZ_SECONDS) seconds, log in $$dir/fuzz.log"; \
+	    if "$(BUILD)/fuzz/fuzz-$$target" -max_total_time=$(FUZZ_SECONDS) -max_len=8192 -timeout=10 -rss_limit_mb=2048 \
+	        -print_final_stats=1 "-artifact_prefix=$$dir/artifacts/" $(FUZZ_OPTIONS) "$$@" > "$$dir/fuzz.log" 2>&1; then \
+	        grep -E '^#[0-9]+[[:space:]]+DONE|^stat::number_of_executed_units' "$$dir/fuzz.log"; \
+	    else \
+	        tail -n 60 "$$dir/fuzz.log"; echo "fuzz $$target: FAILED; the input that did it is in $$dir/artifacts/" >&2; exit 1; \
+	    fi; \
+	done
 
 test: $(BUILD)/manwise $(CHECKS) $(BUILD)/test-server
 	set -e; for check in $(CHECKS); do "$$check" all; done
