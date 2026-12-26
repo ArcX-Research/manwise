@@ -43,7 +43,7 @@ static void send_message(mw_server *s, cJSON *message) {
 static cJSON *envelope(const cJSON *id) {
     cJSON *r = cJSON_CreateObject(); mw_str(r, "jsonrpc", "2.0");
     cJSON *copy = NULL;
-    if (mw_valid_id(id) && cJSON_IsNumber(id)) {
+    if (id && mw_valid_id(id) && cJSON_IsNumber(id)) {
         /* cJSON's compact number printer may round a large exact integer. */
         copy = cJSON_CreateRaw(id->valuestring);
     } else copy = mw_valid_id(id) ? cJSON_Duplicate(id, 1) : cJSON_CreateNull();

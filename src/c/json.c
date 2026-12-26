@@ -31,6 +31,7 @@ int mw_append(mw_buffer *b, const char *data, size_t n) {
         while (capacity < needed && capacity < b->limit + 1) {
             capacity = capacity > (b->limit + 1) / 2 ? b->limit + 1 : capacity * 2;
         }
+        if (capacity < needed) return 0; /* Only a buffer whose size or limit is not valid. */
         char *p = realloc(b->data, capacity);
         if (!p) mw_fatal("out of memory");
         b->data = p; b->capacity = capacity;
