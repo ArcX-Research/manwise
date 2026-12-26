@@ -153,9 +153,9 @@ static void lists(void) {
     s = fed("read", NULL, suffixes);
     /* Exact names by section. Then section by section: names that start with the word,
      * hold it as a word or begin a word with it, and descriptions. */
-    expect(s, "read(1p) read(2) read(3p) read(l) read(ntcl) creatbyproc.d(1m) readv(2) pread(2) SSL_read(3ssl) SSL_read_ex(3ssl) "
+    expect(s, "read(1p) read(2) read(3p) read(l) read(o) read(p) read(0p) read(ntcl) creatbyproc.d(1m) readv(2) pread(2) SSL_read(3ssl) SSL_read_ex(3ssl) "
         "addch(3x) waddch(3x) echochar(3x) SSL_peek(3ssl) glReadPixels(3G) Tcl_Read(3tcl) Tcl_ReadChars(3tcl) IO::Handle(3pm)");
-    assert(number(s, "dropped_entries") == 3); /* Sections 0p, p and o are not ones read_manual takes. */
+    assert(number(s, "dropped_entries") == 0);
     mw_search_free(s);
     s = fed("read", "3ssl", suffixes);
     expect(s, "SSL_read(3ssl) SSL_read_ex(3ssl) SSL_peek(3ssl)");
@@ -581,12 +581,12 @@ static void installed(void) {
     /* Paths without a section, names read_manual would refuse and empty output add nothing. */
     s = fed("printf ../x", NULL, NULL);
     mw_search_installed(s, "printf", "");
-    mw_search_installed(s, "printf", "\n\n/tmp/printf\n/usr/share/man/cat1/printf.0\n/usr/share/man/man0p/printf.0p\n");
+    mw_search_installed(s, "printf", "\n\n/tmp/printf\n/usr/share/man/cat1/printf.0\n");
     mw_search_installed(s, "../x", "/usr/share/man/man1/x.1\n");
     mw_search_installed(s, "", "/usr/share/man/man1/x.1\n");
     assert(number(s, "total_results") == 0 && number(s, "dropped_entries") == 0);
-    mw_search_installed(s, "printf", "/opt/man/mann/printf.n\n/opt/man/man1/printf.1\n");
-    expect(s, "printf(1) printf(n)");
+    mw_search_installed(s, "printf", "/opt/man/mann/printf.n\n/opt/man/man1/printf.1\n/usr/share/man/man0p/printf.0p\n");
+    expect(s, "printf(1) printf(n) printf(0p)");
     mw_search_free(s);
     /* A resolved name counts for the other query words it matches as well. */
     s = fed("git gi", NULL, NULL);

@@ -17,6 +17,7 @@
 #include "cJSON.h"
 #include <stddef.h>
 #include <stdint.h>
+#include <stdio.h>
 #include <sys/types.h>
 
 #define MW_VERSION "0.1.0"
@@ -40,7 +41,11 @@
 #define MW_HIGH_WATER 1048576U /* Requests wait while more than this is queued. */
 #define MW_RESULT 65536U       /* Largest serialized tool result. */
 #define MW_SOURCE 32768U
-#define MW_SOURCE_FILE 8388608U /* Largest manual source file whose digest is taken. */
+#define MW_SOURCE_FILE 8388608U /* Largest manual source file that is read. */
+#define MW_SOURCE_TEXT 33554432U /* Most bytes one manual may take, stored or as text, with what it includes. */
+#define MW_INCLUDES 64U         /* Files one manual may include, */
+#define MW_INCLUDE_DEPTH 8U     /* and how deep they may include each other. */
+#define MW_INCLUDE_PATHS 16384U /* Most bytes their paths may come to: every result lists them. */
 #define MW_PATH 4096U           /* Longest manual file path. */
 #define MW_WIDTH "100"          /* Columns of formatted text. */
 #define MW_MAX_LINE 9007199254740991ULL /* Largest exact JSON integer. */
@@ -85,19 +90,43 @@ typedef struct {
     double deadline;
     const char *error;
 } mw_process;
-/* Who could have put a manual file where it is. */
-#define MW_TRUST_SYSTEM 0 /* The file and every directory above it belong to root. */
-#define MW_TRUST_USER 1   /* Some belong to the user running the server. */
-#define MW_TRUST_SHARED 2 /* Another user owns part of the path, or anyone can write to it. */
+/* Who could have changed what was read as a manual: its file, the files it
+ * includes, and every directory and link on the way to each. */
+#define MW_TRUST_SYSTEM 0 /* Only root. */
+#define MW_TRUST_USER 1   /* Root, the user running the server, or a group that may write there. */
+#define MW_TRUST_SHARED 2 /* Another user owns part of a path, or anyone can write to it. */
+typedef struct { char *path; char sha256[65]; } mw_include;
 typedef struct {
     char *path;       /* As the viewer resolved it. */
-    char *root;       /* The manual directory that holds its section directory. */
+    char *root;       /* The manual directory that holds its section directory; empty when it is in none. */
     char *real;       /* After following symbolic links; not always in a manual directory. */
-    char sha256[65];  /* Of the file's bytes; empty above MW_SOURCE_FILE. */
+    char sha256[65];  /* Of the file's bytes as stored. */
     uint64_t bytes;
     int64_t modified; /* Seconds since the epoch. */
     int trust;
+    mw_include *includes; /* The files whose text replaced include requests, in the order read. */
+    size_t include_count;
 } mw_source;
+/* What a child process is started for. */
+#define MW_ROLE_RESOLVER 0  /* Searches the manuals (man -k) or resolves a topic (man -a -w). */
+#define MW_ROLE_FORMATTER 1 /* Formats the text of one loaded manual, which is its standard input. */
+#define MW_ROLE_LOADER 2    /* Reads a manual's files. It is this program, forked without a new program image. */
+#define MW_ROLES 3
+#define MW_ROOTS_EXIT 124 /* A resolver with no eligible roots must not run. */
+typedef struct {
+    const char *path;
+    int trust, index;
+    const char *alias; /* Requested name if the viewer followed a redirect. */
+    char filtered[MW_SOURCE + 1]; /* -M argument filled in the child. */
+} mw_roots;
+typedef struct {
+    int role;
+    int text;                 /* The manual's text: a formatter reads it, a loader writes it. */
+    int (*work)(void *state); /* What a loader runs; its result is the exit status. */
+    void *state;
+    const char *manpath, *candidates; /* Loader read rules, restricted to these roots and resolved files. */
+    mw_roots *roots; /* Root and redirect checks for a restricted request, or NULL. */
+} mw_child;
 typedef struct {
     char topic[129], section[17];
     mw_source source; /* The verified file that was formatted. */
@@ -153,6 +182,7 @@ typedef struct {
     mw_process process;
     mw_source source;
     char *sources;
+    FILE *text; /* The manual's text with its includes in place, on its way from the loader to the formatter. */
     double deadline;
 } mw_fetch;
 struct mw_server {
@@ -173,6 +203,7 @@ struct mw_server {
 void *mw_alloc(size_t size);
 char *mw_copy(const char *text);
 _Noreturn void mw_fatal(const char *message);
+void mw_forked(void);
 double mw_now(void);
 int mw_append(mw_buffer *buffer, const char *data, size_t size);
 void mw_buffer_free(mw_buffer *buffer);
@@ -206,12 +237,28 @@ int mw_hidden(uint32_t codepoint);
 int mw_char_class(uint32_t codepoint);
 int mw_topic(const char *topic);
 int mw_section(const char *section);
+int mw_section_directory(const char *name, size_t length);
 int mw_source_section(const char *path, size_t length, char section[17]);
 
 /* source.c */
 size_t mw_source_root(const char *path, size_t length); /* Of ROOT in ROOT/man<section>/<file>, else 0. */
 int mw_source_plain(const char *path, size_t length);
-const char *mw_source_inspect(const char *path, mw_source *source); /* NULL, or an error code. */
+int mw_trusted_roots(mw_roots *roots);
+int mw_trust_of(mode_t mode, uid_t owner, gid_t group, uid_t self);
+/* Loading reads the manual that a viewer's list of candidate files names and
+ * writes its text, includes in place, to a descriptor. It returns a report
+ * that mw_source_report checks, and runs in a child the server can stop. */
+typedef struct {
+    const char *candidates; /* One absolute path per line, as man -a -w printed them. */
+    const char *subsection; /* The exact section a candidate must have, or NULL for the first usable one. */
+    int text;
+    int trust; /* Least trusted source permitted by the host. */
+} mw_load;
+char *mw_source_load(const mw_load *load);
+int mw_source_work(void *load); /* The same for mw_child: the report goes to standard output. */
+/* NULL with SOURCE and the USABLE candidates filled in, or an error code with MESSAGE. */
+const char *mw_source_report(const char *report, size_t size, const char *candidates, mw_source *source, char **usable,
+    char *message, size_t capacity);
 void mw_source_free(mw_source *source);
 const char *mw_trust_name(int trust);
 cJSON *mw_excerpt(const char *text, size_t start, size_t count);
@@ -242,17 +289,20 @@ cJSON *mw_document_excerpt(mw_document *document, size_t start, size_t count);
 cJSON *mw_document_find(mw_document *document, const char *query, size_t start, size_t count, size_t context, double deadline);
 
 /* process.c */
-int mw_spawn(mw_process *process, char *const *argv, const char *directory, double deadline);
+int mw_spawn(mw_process *process, char *const *argv, const char *directory, double deadline, const mw_child *child);
 int mw_process_poll(mw_process *process);
 void mw_process_stop(mw_process *process);
 void mw_process_free(mw_process *process);
+int mw_descriptors_close(int keep); /* In a child that runs no new program: all above the standard three but KEEP. */
 
 /* engine.c */
+int mw_fetch_start(mw_server *server, mw_fetch *fetch, int phase); /* 0 searches, 1 resolves, 2 formats stdin, 3 loads files. */
 void mw_call_start(mw_server *server, const cJSON *id, int modern, const cJSON *params);
 void mw_engine_poll(mw_server *server);
 int mw_engine_cancel(mw_server *server, const cJSON *id);
 int mw_engine_active(const mw_server *server, const cJSON *id);
 size_t mw_engine_descriptors(const mw_server *server, int *descriptors, size_t capacity);
+int mw_engine_tick(const mw_server *server);
 void mw_engine_free(mw_server *server);
 void mw_want_page(mw_call *call, const char *topic, const char *section, int refresh);
 void mw_want_search(mw_call *call, const char *query, const char *section);

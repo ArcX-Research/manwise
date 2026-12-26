@@ -11,7 +11,7 @@ import threading
 import time
 import unittest
 
-from harness import BUILD, MODERN, Session, assert_none_running, assert_stopped, wait_pids
+from harness import BUILD, MODERN, UNCONFINED, Session, assert_none_running, assert_stopped, wait_pids
 
 
 class ProtocolTests(unittest.TestCase):
@@ -219,7 +219,7 @@ class ManualTests(unittest.TestCase):
             self.assertEqual(later["matches"][0]["line"], 8)
 
     def test_cache_refresh_and_eviction(self):
-        with tempfile.TemporaryDirectory() as d, Session(args=["--manpath", d]) as s:
+        with tempfile.TemporaryDirectory() as d, Session(args=["--manpath", d, *UNCONFINED]) as s:
             self.assertEqual(s.tool("read_manual", topic="cached")["structuredContent"]["text"], "render 1\n")
             self.assertTrue(s.tool("read_manual", topic="cached")["structuredContent"]["cache_hit"])
             self.assertEqual(s.tool("read_manual", topic="cached", refresh=True)["structuredContent"]["text"], "render 2\n")
@@ -343,7 +343,7 @@ class ProcessTests(unittest.TestCase):
     def test_eviction_releases_temporary_files(self):
         def restrict_descriptors():
             # Enough for a full cache, one lookup and the server's own descriptors, with none to spare.
-            resource.setrlimit(resource.RLIMIT_NOFILE, (34, 34))
+            resource.setrlimit(resource.RLIMIT_NOFILE, (35, 35))
         with Session(preexec_fn=restrict_descriptors) as s:
             for n in range(32):
                 result = s.tool("read_manual", topic=f"page{n}")
@@ -388,7 +388,7 @@ class ProcessTests(unittest.TestCase):
             self.assertIn("result", s.call("ping"))
 
     def test_timeout_and_output_limits(self):
-        with tempfile.TemporaryDirectory() as d, Session(args=["--timeout-ms", "1500", "--manpath", d]) as s:
+        with tempfile.TemporaryDirectory() as d, Session(args=["--timeout-ms", "1500", "--manpath", d, *UNCONFINED]) as s:
             s.request("tools/call", {"name": "read_manual", "arguments": {"topic": "hang"}})
             pids = wait_pids(d)
             self.assertEqual(s.read()["result"]["structuredContent"]["code"], "timeout")
@@ -398,7 +398,7 @@ class ProcessTests(unittest.TestCase):
             self.assertFalse(s.tool("read_manual", topic="test")["isError"])
 
     def test_lookups_run_together_and_queue_in_order(self):
-        with tempfile.TemporaryDirectory() as d, Session(args=["--manpath", d]) as s:
+        with tempfile.TemporaryDirectory() as d, Session(args=["--manpath", d, *UNCONFINED]) as s:
             s.tool("read_manual", topic="test")
             hung = [s.start("read_manual", topic=f"hang{n}") for n in range(4)]
             pids = [wait_pids(d, f"pids-{n}") for n in range(4)]
@@ -441,7 +441,7 @@ class ProcessTests(unittest.TestCase):
             self.assertIsNone(s.process.poll())
 
     def test_calls_for_the_same_page_share_one_lookup(self):
-        with tempfile.TemporaryDirectory() as d, Session(args=["--manpath", d]) as s:
+        with tempfile.TemporaryDirectory() as d, Session(args=["--manpath", d, *UNCONFINED]) as s:
             first, second, third = (s.message("tools/call", {"name": "read_manual", "arguments": {"topic": "cached"}}) for _ in range(3))
             s.send_bytes(b''.join(json.dumps(m).encode() + b'\n' for m in (first, second, third)))
             replies = [s.read() for _ in range(3)]
@@ -458,7 +458,7 @@ class ProcessTests(unittest.TestCase):
 
     def test_disconnect_stops_descendants(self):
         with tempfile.TemporaryDirectory() as d:
-            s = Session(args=["--manpath", d])
+            s = Session(args=["--manpath", d, *UNCONFINED])
             try:
                 s.request("tools/call", {"name": "read_manual", "arguments": {"topic": "hang"}})
                 pids = wait_pids(d)
@@ -468,7 +468,7 @@ class ProcessTests(unittest.TestCase):
 
     def test_termination_stops_descendants(self):
         with tempfile.TemporaryDirectory() as d:
-            s = Session(args=["--manpath", d])
+            s = Session(args=["--manpath", d, *UNCONFINED])
             try:
                 s.request("tools/call", {"name": "read_manual", "arguments": {"topic": "hang"}})
                 pids = wait_pids(d)

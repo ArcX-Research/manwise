@@ -141,6 +141,51 @@ class RankingTests(Scripted):
         self.assertEqual(names(printf), ["printf(1)", "printf(3)", "fprintf(3)", "sprintf(3)"])
         self.assertEqual(printf["results"][0]["description"], "formatted output")
 
+    def test_unlisted_names_are_checked_before_they_reach_search(self):
+        root = self.root(index="", pages=["man1/exact.1", "man3/exact.3"])
+        # Even when the first result qualifies, do not add an untrusted alternative.
+        (root / "man3/exact.3").chmod(0o666)
+        self.assertEqual(names(self.search(root, query="exact")), ["exact(1)", "exact(3)"])
+        self.assertEqual(names(self.search(root, "--source-trust", "user", query="exact")), ["exact(1)"])
+        # Refuse the chosen page before even trying to decompress untrusted bytes.
+        page = root / "man1/exact.1"
+        page.write_bytes(b"\x1f\x8btruncated")
+        page.chmod(0o666)
+        with Session(args=["--manpath", str(root), "--source-trust", "user"]) as s:
+            result = s.tool("search_manuals", query="exact")
+        self.assertTrue(result["isError"], result)
+        self.assertEqual(result["structuredContent"]["code"], "untrusted_source")
+
+    def test_search_removes_shared_roots_and_never_falls_back_to_default_manpath(self):
+        shared = self.root(index="leak(1) - copy UNTRUSTED\n")
+        trusted = self.root(index="keep(1) - copy trusted\n")
+        shared.chmod(0o777)
+        for mode in ("auto", "off"):
+            options = ["--sandbox", mode, "--source-trust", "user"]
+            data = self.search(shared, *options, "--manpath", str(trusted), query="copy")
+            self.assertEqual(names(data), ["keep(1)"])
+            self.assertNotIn("UNTRUSTED", json.dumps(data))
+            with Session(args=["--manpath", str(shared), *options]) as s:
+                result = s.tool("search_manuals", query="copy")
+            self.assertEqual(result["structuredContent"]["code"], "untrusted_source")
+            self.assertNotIn("UNTRUSTED", json.dumps(result))
+
+    def test_missing_sibling_does_not_disable_a_trusted_index(self):
+        root = self.root()
+        (root / "man1/optional.1").symlink_to("missing.1")
+        data = self.search(root, "--source-trust", "user", query="copy")
+        self.assertEqual(data["index"], "ok")
+        self.assertIn("cp(1)", names(data))
+
+    def test_untrusted_index_or_page_cannot_supply_descriptions(self):
+        for entry in ("whatis", "man1/printf.1"):
+            root = self.root(index="leak(1) - copy UNTRUSTED\n")
+            (root / entry).chmod(0o666)
+            data = self.search(root, "--source-trust", "user", query="copy rsync")
+            self.assertEqual(data["index"], "unavailable")
+            self.assertEqual(names(data), ["rsync(1)"])
+            self.assertNotIn("UNTRUSTED", json.dumps(data))
+
     def test_section_is_exact_and_applied_by_the_server(self):
         root = self.root()
         # The scripted viewer ignores -S, as mandoc does.
@@ -350,7 +395,7 @@ class ProcessTests(Scripted):
 
 
 TOPIC = re.compile(r"^(\[|[A-Za-z0-9_][A-Za-z0-9_.+:-]{0,127})$")
-SECTION = re.compile(r"^[1-9nl][A-Za-z0-9]{0,15}$")
+SECTION = re.compile(r"^(?:[0-9nl][A-Za-z0-9]{0,15}|[po]|tcl)$")
 LAST = ("pm", "perl", "tcl", "tk")
 
 

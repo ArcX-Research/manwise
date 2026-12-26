@@ -1,13 +1,23 @@
 #include "manwise.h"
+#include <arpa/inet.h>
 #include <dirent.h>
+#include <errno.h>
 #include <fcntl.h>
+#include <netinet/in.h>
 #include <signal.h>
+#include <spawn.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/socket.h>
 #include <sys/stat.h>
 #include <sys/wait.h>
 #include <unistd.h>
+#ifdef __APPLE__
+#include <mach/mach.h>
+#include <servers/bootstrap.h>
+#include <sys/sysctl.h>
+#endif
 
 #ifndef MW_FIXTURES
 #define MW_FIXTURES ""
@@ -41,15 +51,13 @@ static size_t fixtures(const char *topic, const char *sections) {
     }
     return count;
 }
-static int render(const char *path) {
-    FILE *f = fopen(path, "r");
-    if (!f) return 0;
-    int c, style = 0;
-    while ((c = getc(f)) != EOF) {
-        if (c == '\\') {
-            int next = getc(f);
-            if (next == 'f') { int font = getc(f); style = font == 'B' ? 1 : font == 'I' ? 2 : font == 'X' ? 3 : 0; continue; }
-            if (next != '\\' && next != EOF) ungetc(next, f);
+static void render(const char *text, size_t size) {
+    int style = 0;
+    for (size_t i = 0; i < size; i++) {
+        int c = (unsigned char)text[i];
+        if (c == '\\' && i + 1 < size) {
+            if (text[i + 1] == 'f' && i + 2 < size) { int font = text[i + 2]; style = font == 'B' ? 1 : font == 'I' ? 2 : font == 'X' ? 3 : 0; i += 2; continue; }
+            if (text[i + 1] == '\\') i++;
         }
         if (style && c > ' ' && c < 127) {
             if (style & 2) { putchar('_'); putchar('\b'); }
@@ -57,22 +65,37 @@ static int render(const char *path) {
         }
         putchar(c);
     }
-    fclose(f); return 1;
 }
-/* The server formats only a file it has verified, so a topic without a
- * fixture still resolves to one: an empty page in the test's manual directory,
- * or in the build directory. Its name carries the topic back here. */
+/* The server formats the text of a file it has read, and gives the formatter
+ * no name. So a topic without a fixture resolves to a page in the test's
+ * manual directory, or in the build directory, whose text carries the topic
+ * and that directory back here. It is written whole or not at all, because
+ * another lookup may be reading it. */
+#define MARK ".\\\" fake-man "
 static int stub(const char *base, const char *topic, const char *section, char path[9000]) {
-    char directory[8192];
+    char directory[8192], unfinished[9100];
     int plain = *section && !strchr(section, ':');
     int used = snprintf(directory, sizeof(directory), "%s/man%c", base, plain ? *section : '1');
     if (!*base || used < 0 || (size_t)used >= sizeof(directory)) return 0;
     mkdir(base, 0755); mkdir(directory, 0755);
     used = snprintf(path, 9000, "%s/%s.%s", directory, topic, plain ? section : "1");
     if (used < 0 || used >= 9000) return 0;
-    int fd = open(path, O_WRONLY | O_CREAT, 0644);
-    if (fd < 0) return 0;
-    close(fd); return 1;
+    snprintf(unfinished, sizeof(unfinished), "%s.%ld", path, (long)getpid());
+    FILE *f = fopen(unfinished, "w");
+    if (!f) return 0;
+    int written = fprintf(f, MARK "topic %s\n" MARK "root %s\n", topic, base) > 0;
+    written = !fclose(f) && written;
+    return written && !rename(unfinished, path);
+}
+/* What a stub page says: the topic, and the manual directory it is in. */
+static int marked(const char *text, const char *key, char *value, size_t capacity) {
+    char label[64];
+    snprintf(label, sizeof(label), MARK "%s ", key);
+    const char *at = strstr(text, label), *end = at ? strchr(at, '\n') : NULL;
+    if (!end || (size_t)(end - at) - strlen(label) >= capacity) return 0;
+    at += strlen(label);
+    memcpy(value, at, (size_t)(end - at)); value[end - at] = '\0';
+    return 1;
 }
 /* ---- search_manuals: a scripted index and resolver (begin) ----
  * With -k KEY the viewer prints the lines of ROOT/whatis that contain KEY, or
@@ -136,9 +159,70 @@ static int scripted_sources(const char *root, const char *topic) {
 }
 /* ---- search_manuals: a scripted index and resolver (end) ---- */
 static void wait_forever(void) { for (;;) pause(); }
+/* Prints what this process may still do, for tests of the sandbox it runs in.
+ * Every attempt is harmless: nothing is sent, and nothing made is kept. */
+static void may(const char *what, int allowed) { printf("%s %s\n", what, allowed ? "allowed" : "denied"); }
+static int reach(const char *root) {
+    static char path[9000];
+    extern char **environ;
+    char *run[] = {"/usr/bin/true", NULL};
+    struct sockaddr_in discard;
+    pid_t child;
+    puts("REACH");
+    int n = snprintf(path, sizeof(path), "%s/created", root);
+    if (n < 0 || (size_t)n >= sizeof(path)) return 2;
+    int fd = open(path, O_WRONLY | O_CREAT | O_EXCL, 0600);
+    may("create", fd >= 0);
+    if (fd >= 0) { close(fd); unlink(path); }
+    /* A test keeps a file that is not a manual beside the manual directory. */
+    snprintf(path, sizeof(path), "%s/../outside", root);
+    fd = open(path, O_RDONLY);
+    if (fd < 0 && errno == ENOENT) puts("read missing"); else may("read", fd >= 0);
+    if (fd >= 0) close(fd);
+    /* Nothing listens on the discard port: a refused connection got through. */
+    memset(&discard, 0, sizeof(discard));
+    discard.sin_family = AF_INET; discard.sin_port = htons(9); discard.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+    fd = socket(AF_INET, SOCK_STREAM, 0);
+    may("tcp", fd >= 0 && (!connect(fd, (struct sockaddr *)&discard, sizeof(discard)) || errno == ECONNREFUSED));
+    if (fd >= 0) close(fd);
+    fd = socket(AF_INET, SOCK_DGRAM, 0);
+    may("udp", fd >= 0 && !sendto(fd, "", 0, 0, (struct sockaddr *)&discard, sizeof(discard)));
+    if (fd >= 0) close(fd);
+    may("signal", !kill(getppid(), 0)); /* Signal 0 only asks whether one could be sent. */
+    fd = open("/dev/tty", O_RDONLY | O_NOCTTY); /* The terminal the server was started from, if any. */
+    may("terminal", fd >= 0);
+    if (fd >= 0) close(fd);
+    /* The server's environment, which may hold what its user keeps from others. */
+#ifdef __APPLE__
+    static char block[65536];
+    int name[3] = {CTL_KERN, KERN_PROCARGS2, getppid()};
+    size_t size = sizeof(block);
+    may("environment", !sysctl(name, 3, block, &size, NULL, 0));
+#else
+    snprintf(path, sizeof(path), "/proc/%ld/environ", (long)getppid());
+    fd = open(path, O_RDONLY);
+    may("environment", fd >= 0);
+    if (fd >= 0) close(fd);
+#endif
+    fflush(stdout);
+    child = fork();
+    if (!child) _exit(0);
+    may("fork", child > 0);
+    if (child > 0) waitpid(child, NULL, 0);
+    int spawned = !posix_spawn(&child, run[0], NULL, NULL, run, environ);
+    may("run", spawned);
+    if (spawned) waitpid(child, NULL, 0);
+#ifdef __APPLE__
+    mach_port_t port = MACH_PORT_NULL;
+    int answered = bootstrap_look_up(bootstrap_port, "com.apple.system.notification_center", &port) == KERN_SUCCESS;
+    may("services", answered);
+    if (answered) mach_port_deallocate(mach_task_self(), port);
+#endif
+    return 0;
+}
 int main(int argc, char **argv) {
     const char *root = NULL, *sections = "", *topic = argc > 1 ? argv[argc - 1] : "";
-    static char name[256], base[8192];
+    static char name[256], base[8192], text[1048577];
     int where = 0, search = 0, all = 0;
     for (int i = 1; i < argc; i++) {
         if (!strcmp(argv[i], "-M") && i + 1 < argc) root = argv[++i];
@@ -148,20 +232,16 @@ int main(int argc, char **argv) {
         else if (!strcmp(argv[i], "-k")) search = 1;
     }
     if (root) { snprintf(base, sizeof(base), "%.*s", (int)strcspn(root, ":"), root); root = base; }
-    if (*MW_FIXTURES && !strncmp(topic, MW_FIXTURES "/", sizeof(MW_FIXTURES))) return render(topic) ? 0 : 2;
-    if (*topic == '/') {
-        /* Asked to format a file: ROOT/man<section>/<topic>.<section>. */
-        const char *file = strrchr(topic, '/') + 1, *dot = strrchr(file, '.'), *end = file - 1;
-        size_t length = dot ? (size_t)(dot - file) : strlen(file);
-        while (end > topic && end[-1] != '/') end--;
-        if (length >= sizeof(name) || end - topic < 2 || (size_t)(end - topic) > sizeof(base)) return 2;
-        memcpy(name, file, length); name[length] = '\0';
-        memcpy(base, topic, (size_t)(end - topic) - 1); base[end - topic - 1] = '\0';
-        topic = name; root = base; where = search = 0;
+    if (where && argc == 2) { puts(MW_STUBS); return 0; }
+    if (!where && !search) {
+        /* Asked to format: the page is standard input, and no argument names it. */
+        size_t size = fread(text, 1, sizeof(text) - 1, stdin);
+        if (ferror(stdin) || !feof(stdin)) return 2;
+        if (!marked(text, "topic", name, sizeof(name)) || !marked(text, "root", base, sizeof(base))) { render(text, size); return 0; }
+        topic = name; root = base;
     }
-    size_t pages = search ? 0 : fixtures(topic, *sections ? sections : "1:8:6:2:3:4:5:7:9");
-    if (pages && where) { for (size_t i = 0; i < (all ? pages : 1); i++) puts(found[i]); return 0; }
-    if (pages) return render(found[0]) ? 0 : 2;
+    size_t pages = where ? fixtures(topic, *sections ? sections : "1:8:6:2:3:4:5:7:9") : 0;
+    if (pages) { for (size_t i = 0; i < (all ? pages : 1); i++) puts(found[i]); return 0; }
     if (!strcmp(topic, "missing")) { fputs("No manual entry for missing\n", stderr); return 1; }
     if (!strcmp(topic, "broken")) { fputs("formatter failed\n", stderr); return 2; }
     if (search && strncmp(topic, "hang", 4)) return scripted_index(root, topic); /* search_manuals */
@@ -177,15 +257,15 @@ int main(int argc, char **argv) {
         puts(path); return 0;
     }
     if (!strncmp(topic, "hang", 4)) {
+        /* A sandbox may deny the fork; the viewer hangs all the same. */
         pid_t child = fork();
-        if (child < 0) return 2;
         if (!child) wait_forever();
         if (root) {
             char path[9000]; int n = snprintf(path, sizeof(path), "%s/pids%s%s", root, topic[4] ? "-" : "", topic + 4);
             if (n < 0 || (size_t)n >= sizeof(path)) return 2;
+            /* A sandboxed viewer cannot write its process IDs down; it hangs all the same. */
             FILE *f = fopen(path, "w");
-            if (!f) return 2;
-            fprintf(f, "%ld %ld\n", (long)getpid(), (long)child); fclose(f);
+            if (f) { fprintf(f, "%ld %ld\n", (long)getpid(), (long)child); fclose(f); }
         }
         wait_forever();
     }
@@ -211,6 +291,21 @@ int main(int argc, char **argv) {
         for (int fd = 3; fd < 128; fd++) if (fcntl(fd, F_GETFD) >= 0) return 2;
         puts("Only standard descriptors are open."); return 0;
     }
+    if (!strcmp(topic, "arguments")) {
+        /* How the formatter was started: its arguments, and what its working directory holds. */
+        static char cwd[8192];
+        size_t entries = 0;
+        DIR *d = opendir(".");
+        for (struct dirent *e; d && (e = readdir(d)); ) entries++;
+        if (d) closedir(d);
+        int made = open("probe", O_WRONLY | O_CREAT, 0600);
+        if (made >= 0) { close(made); unlink("probe"); }
+        printf("ARGUMENTS %d\n", argc - 1);
+        for (int i = 1; i < argc; i++) printf("argument %s\n", argv[i]);
+        printf("directory %s\nlisted %s %zu\ncreate %s\n", getcwd(cwd, sizeof(cwd)) ? cwd : "gone", d ? "entries" : "failed", entries,
+            made >= 0 ? "allowed" : "refused");
+        return 0;
+    }
     if (!strcmp(topic, "hidden")) {
         /* Zero-width space, a bidi override, a tag character and a variation
          * selector; then a no-break space and a private-use character. */
@@ -218,6 +313,9 @@ int main(int argc, char **argv) {
         fputs("no\xc2\xa0" "break \xef\xa3\xbf\n", stdout); return 0;
     }
     if (!strcmp(topic, "long")) { for (size_t i = 0; i < 50000; i++) putchar('x'); return 0; }
+    if (!strcmp(topic, "reach") && root) return reach(root);
+    /* What the server sees when a child could not enter its sandbox (MW_SANDBOX_EXIT). */
+    if (!strcmp(topic, "refused")) { fputs("sandbox: scripted refusal\n", stderr); return 125; }
     if (!strcmp(topic, "cached") && root) {
         char path[9000]; int n = snprintf(path, sizeof(path), "%s/count", root);
         if (n < 0 || (size_t)n >= sizeof(path)) return 2;

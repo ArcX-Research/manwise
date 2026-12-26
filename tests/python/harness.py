@@ -7,6 +7,11 @@ import subprocess
 import time
 
 BUILD = Path(os.environ.get("MANWISE_BUILD", "build")).resolve()
+# The scripted formatter writes process IDs and render counts into a test's
+# manual directory: the very writes a sandbox denies. Tests that read those
+# files start the server with these options; test_sandbox.py checks the same
+# limits with the sandbox on.
+UNCONFINED = ("--sandbox", "off")
 MODERN = {
     "io.modelcontextprotocol/protocolVersion": "2026-07-28",
     "io.modelcontextprotocol/clientInfo": {"name": "manwise-tests", "version": "1"},

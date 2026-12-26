@@ -2,10 +2,9 @@
  * mw_source_plain and mw_source_section.
  *
  * Topics and sections must be exactly what the tool schema's patterns allow.
- * A manual file's path must be accepted exactly when it is ROOT/man<section>/
- * <file> spelled without control or shell characters or characters the text
- * filter would change, and the section read from a path must always be a
- * terminated, valid section or empty. */
+ * A path must pass the text filter and the last two names must be free of
+ * shell punctuation. Whether a path lies under a manual root is a separate
+ * decision. A section read from a path must be valid and terminated or empty. */
 #include "manwise.h"
 #include <stdio.h>
 #include <stdlib.h>
@@ -31,9 +30,10 @@ static int topic(const unsigned char *s, size_t n) {
         if (!letter_or_digit(s[i]) && s[i] != '_' && s[i] != '.' && s[i] != '+' && s[i] != ':' && s[i] != '-') return 0;
     return 1;
 }
-/* The schema's section: ^[1-9nl][A-Za-z0-9]*$, 1 to 16 characters. */
+/* The schema's section: ^([0-9nl][A-Za-z0-9]*|[po]|tcl)$, 1 to 16 characters. */
 static int section(const unsigned char *s, size_t n) {
-    if (n < 1 || n > 16 || !((s[0] >= '1' && s[0] <= '9') || s[0] == 'n' || s[0] == 'l')) return 0;
+    if ((n == 1 && (s[0] == 'p' || s[0] == 'o')) || (n == 3 && !memcmp(s, "tcl", 3))) return 1;
+    if (n < 1 || n > 16 || !((s[0] >= '0' && s[0] <= '9') || s[0] == 'n' || s[0] == 'l')) return 0;
     for (size_t i = 1; i < n; i++) if (!letter_or_digit(s[i])) return 0;
     return 1;
 }
@@ -56,6 +56,8 @@ static parts split(const unsigned char *s, size_t n) {
 static int manual_directory(const unsigned char *s, parts p, size_t *where, size_t *length) {
     if (!p.slashes || p.directory_size < 4 || memcmp(s + p.directory, "man", 3)) return 0;
     *where = p.directory + 3; *length = p.directory_size - 3;
+    unsigned char first = s[*where];
+    if ((first == 'n' || first == 'l') && *length > 1) return 0;
     return section(s + *where, *length);
 }
 /* The section a manual file belongs to, as text.c describes it: the suffix of
@@ -72,7 +74,7 @@ static size_t file_section(const unsigned char *s, size_t n, char out[17]) {
     int held = manual_directory(s, p, &where, &length);
     size_t dot = n;
     while (dot > p.file && s[dot - 1] != '.') dot--;
-    if (dot > p.file + 1 && section(s + dot, n - dot) && (!held || s[dot] == s[where])) { where = dot; taken = n - dot; }
+    if (dot > p.file + 1 && section(s + dot, n - dot) && (held ? s[dot] == s[where] : strchr("123456789nl", s[dot]) != NULL)) { where = dot; taken = n - dot; }
     else if (held) taken = length;
     if (taken) memcpy(out, s + where, taken);
     out[taken] = '\0';
@@ -121,21 +123,21 @@ static int rewritten(unsigned long c) {
         if (c >= ranges[i][0] && c <= ranges[i][1]) return 1;
     return 0;
 }
-/* A path the viewers may be given: absolute, 1 to 4096 bytes, shaped
- * ROOT/man<section>/<file>, and free of control and shell characters. The one
+/* Absolute path, 1 to 4096 bytes. Punctuation that a shell may interpret
+ * is allowed in prefixes, but not in the final two components. The one
  * exception is the file "[", the installed name of test(1): "[.1" and so on.
  * The reader is shown the path, so beyond ASCII it holds only well-formed
  * characters that the manual text filter would keep as they are. */
 static int plain(const unsigned char *s, size_t n) {
     static const char shell[] = "$`\"'\\;&|<>()*?[]{}!~#";
     parts p = split(s, n);
-    size_t where, length;
-    if (n < 1 || n > 4096 || s[0] != '/' || p.slashes < 2 || p.file == n || !manual_directory(s, p, &where, &length)) return 0;
+    if (n < 1 || n > 4096 || s[0] != '/') return 0;
     for (size_t i = 0; i < n;) {
         size_t k = sequence(s + i, n - i);
         int alias = s[i] == '[' && i == p.file && i + 1 < n && s[i + 1] == '.';
         if (!k || (k > 1 && rewritten(decode(s + i, k)))) return 0;
-        if (k == 1 && !alias && (s[i] < 0x20 || s[i] == 0x7f || memchr(shell, s[i], sizeof(shell) - 1))) return 0;
+        if (k == 1 && (s[i] < 0x20 || s[i] == 0x7f)) return 0;
+        if (k == 1 && i >= p.directory && !alias && memchr(shell, s[i], sizeof(shell) - 1)) return 0;
         i += k;
     }
     return 1;
@@ -178,8 +180,16 @@ int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size) {
      * as the directory's does: a file suffix that disagrees is not taken. */
     size_t where, directory;
     if (manual_directory(data, split(data, size), &where, &directory)) CHECK(has && found[0] == (char)data[where]);
-    /* A path that may be formatted names a manual in a section. */
-    if (accepted) CHECK(has);
+    /* An absolute manual path has a root when its file name is nonempty. */
+    parts p = split(data, size);
+    if (accepted) {
+        size_t root = 0;
+        if (p.slashes >= 2 && p.file < size && manual_directory(data, p, &where, &directory)) {
+            root = p.directory > 1 ? p.directory - 1 : 1;
+            CHECK(has);
+        }
+        CHECK(mw_source_root(path, size) == root);
+    }
     free(found);
     return 0;
 }

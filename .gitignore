@@ -49,6 +49,8 @@ node_modules/
 /.aider*
 /.mcp.json
 CLAUDE.local.md
+/handoff.md
+/HANDOFF.md
 
 # Private local settings and keys; keep shareable templates
 /.env

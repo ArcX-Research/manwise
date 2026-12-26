@@ -5,7 +5,7 @@ import subprocess
 import tempfile
 import unittest
 
-from harness import BUILD, Session
+from harness import BUILD, UNCONFINED, Session
 
 
 def outline(s, topic, **args):
@@ -367,7 +367,7 @@ class LookupTests(unittest.TestCase):
 
 class CacheTests(unittest.TestCase):
     def test_one_cached_page_answers_both_tools(self):
-        with tempfile.TemporaryDirectory() as d, Session(args=["--manpath", d]) as s:
+        with tempfile.TemporaryDirectory() as d, Session(args=["--manpath", d, *UNCONFINED]) as s:
             first = outline(s, "cached")
             self.assertEqual((first["cache_hit"], first["total_lines"], first["headings"], first["name"]), (False, 1, [], None))
             found = lookup(s, "cached", "render")

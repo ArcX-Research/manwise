@@ -5,7 +5,7 @@ import subprocess
 import tempfile
 import unittest
 
-from harness import BUILD, assert_stopped, wait_pids
+from harness import BUILD, UNCONFINED, assert_stopped, wait_pids
 
 
 def call(*args, binary="test-server", timeout=10):
@@ -36,7 +36,7 @@ class CallTests(unittest.TestCase):
 
     def test_options_apply(self):
         with tempfile.TemporaryDirectory() as d:
-            slow = call("read_manual", '{"topic": "hang"}', "--timeout-ms", "300", "--manpath", d)
+            slow = call("read_manual", '{"topic": "hang"}', "--timeout-ms", "1000", "--manpath", d, *UNCONFINED)
             self.assertEqual((slow.returncode, json.loads(slow.stdout)["code"]), (1, "timeout"))
             assert_stopped(self, wait_pids(d))
 
@@ -47,7 +47,7 @@ class CallTests(unittest.TestCase):
 
     def test_interrupt_stops_the_viewer(self):
         with tempfile.TemporaryDirectory() as d:
-            process = subprocess.Popen([str(BUILD / "test-server"), "call", "read_manual", '{"topic": "hang"}', "--manpath", d],
+            process = subprocess.Popen([str(BUILD / "test-server"), "call", "read_manual", '{"topic": "hang"}', "--manpath", d, *UNCONFINED],
                                        stdout=subprocess.PIPE, stderr=subprocess.PIPE)
             pids = wait_pids(d)
             process.send_signal(signal.SIGTERM)
