@@ -97,10 +97,13 @@ typedef struct {
     int64_t modified; /* Seconds since the epoch. */
     int trust;
 } mw_source;
-/* What a viewer process is started for. Its sandbox allows what that takes
- * and no more (sandbox.h). */
+/* What a child process is started for. Its sandbox is chosen by that role,
+ * and allows what the role takes and no more (sandbox.h). */
+#define MW_ROLE_RESOLVER 0  /* Searches the manuals (man -k) or resolves a topic (man -a -w). */
+#define MW_ROLE_FORMATTER 1 /* Formats one verified file. */
+#define MW_ROLES 2
 typedef struct {
-    int formatter;           /* It formats one verified file; otherwise it searches or resolves a topic. */
+    int role;
     const char *manpath;     /* The --manpath directories, or NULL for the host's own. */
     const mw_source *source; /* The file a formatter is given. */
 } mw_child;

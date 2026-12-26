@@ -30,7 +30,7 @@ static void modes(void) {
 }
 /* Before a level has been chosen, no child may run its program. */
 static void unselected(void) {
-    mw_child resolver = {0, NULL, NULL};
+    mw_child resolver = {MW_ROLE_RESOLVER, NULL, NULL};
     mw_process p;
     assert(run(&resolver, &p) == MW_SANDBOX_EXIT);
     assert(!p.out.size && p.err.data && strstr(p.err.data, "sandbox: no level was chosen"));
@@ -43,9 +43,14 @@ static void unselected(void) {
  * root directory can never be the manual directory a formatter is limited to. */
 static void refusal(void) {
     mw_source everything = {.path = "/man1/x.1", .root = "/", .real = "/man1/x.1"};
-    mw_child formatter = {1, NULL, &everything};
+    mw_child formatter = {MW_ROLE_FORMATTER, NULL, &everything}, unknown = {MW_ROLES, NULL, NULL};
     mw_process p;
     mw_sandbox_select(&server, MW_SANDBOX_AUTO);
+    /* A role that no level was chosen for has no sandbox to run in. */
+    assert(run(&unknown, &p) == MW_SANDBOX_EXIT);
+    assert(!p.out.size && p.err.data && strstr(p.err.data, "sandbox: no sandbox is defined for this role"));
+    mw_process_free(&p);
+    puts("a child with an unknown role does not run");
     cJSON *report = mw_sandbox_describe();
     const char *level = mw_string(mw_get(mw_get(report, "formatter"), "level"));
     assert(level);
@@ -64,6 +69,8 @@ static void refusal(void) {
     assert(!strcmp(mw_string(mw_get(report, "mechanism")), "none") && cJSON_IsFalse(mw_get(report, "require_met")));
     cJSON_Delete(report);
     assert(run(&formatter, &p) == 0 && p.out.data && !strcmp(p.out.data, "ran\n"));
+    mw_process_free(&p);
+    assert(run(&unknown, &p) == MW_SANDBOX_EXIT && !p.out.size);
     mw_process_free(&p);
     puts("with the sandbox off the viewer runs unconfined");
 }

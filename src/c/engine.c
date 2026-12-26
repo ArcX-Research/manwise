@@ -114,7 +114,7 @@ int mw_fetch_start(mw_server *s, mw_fetch *f, int phase) {
         } else argv[n++] = f->want.topic;
     }
     argv[n] = NULL;
-    mw_child child = {phase == 2, s->manpath, phase == 2 ? &f->source : NULL};
+    mw_child child = {phase == 2 ? MW_ROLE_FORMATTER : MW_ROLE_RESOLVER, s->manpath, phase == 2 ? &f->source : NULL};
     int started = mw_spawn(&f->process, argv, directory, f->deadline, &child);
     if (started && phase != 1 && !(f->process.document = mw_document_create())) f->process.error = "storage_error";
     return started;
