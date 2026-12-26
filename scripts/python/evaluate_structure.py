@@ -78,13 +78,16 @@ def normalised(names):
     """Reference names as an index can hold them, and how many were left out.
 
     --binary-files= and -d, carry syntax after the name; -o,--output and
-    -h|--help are two names; -[no]verify is a name and its negation. A lone - or -- is the end
-    of options or standard input, not an option, and is compared on neither
+    -h|--help are two names; -[no]verify is a name and its negation; the # of
+    -T# stands for a number written after -T. A lone - or -- is the end of
+    options or standard input, not an option, and is compared on neither
     side. What still holds a bracket or a space is not a name.
     """
     kept, dropped = set(), 0
     for name in names:
         name = name.split("=", 1)[0].rstrip(":,;")
+        if re.match(r"^-[A-Za-z0-9]+#$", name):
+            name = name[:-1]
         pieces = re.split(r"[,|/](?=--?[A-Za-z])", name) if name[:1] == "-" else [name]
         for piece in pieces:
             negated = re.match(r"^(--?)\[(no-?)\](.+)$", piece)
@@ -281,6 +284,23 @@ def indexed(binary, manpath, topic, section, timeout):
     return source, names, others, truncated
 
 
+def looked_up(binary, manpath, topic, section, names, timeout):
+    """How many of these names a lookup finds at each level."""
+    levels = {}
+    names = [n for n in names if 0 < len(n.encode("utf-8")) <= 128 and not re.search(r"[\x00-\x1f\x7f-\x9f]", n)]
+    for first in range(0, len(names), 16):
+        arguments = {"topic": topic, "section": section, "names": names[first:first + 16], "limit": 1}
+        command = [binary, "call", "lookup_options", json.dumps(arguments), "--timeout-ms", "10000"]
+        for directory in manpath:
+            command += ["--manpath", directory]
+        done = subprocess.run(command, capture_output=True, timeout=timeout)
+        if done.returncode != 0:
+            raise RuntimeError("manwise could not look up names in %s(%s)" % (topic, section))
+        for entry in json.loads(done.stdout).get("results", []):
+            levels[entry["found"]] = levels.get(entry["found"], 0) + 1
+    return levels
+
+
 def pages(directory):
     found = []
     try:
@@ -311,7 +331,8 @@ def measure(job):
             return path, "skipped: " + str(names), None
         if os.path.realpath(source) != os.path.realpath(path):
             return path, "skipped: the viewer serves " + source, None
-        return path, None, (kind, wanted, names, others, truncated)
+        levels = looked_up(binary, manpath, topic, section, sorted(wanted - names), timeout)
+        return path, None, (kind, wanted, names, others, truncated, levels)
     except (OSError, ValueError, subprocess.TimeoutExpired, RuntimeError) as error:
         return path, "failed: %s" % error, None
 
@@ -329,8 +350,13 @@ def report(label, rows, sample):
     print("  in reference  %6.2f%%  (%d of %d indexed option names)" % (100.0 * hit / found if found else 100.0, hit, found))
     print("  fully recalled %d of %d pages with reference options" % (full, with_options))
     print("  other terms indexed: %d; pages with a truncated index: %d" % (sum(r[3] for r in rows), sum(1 for r in rows if r[4])))
-    misses = [(r[5], n) for r in rows for n in sorted(r[1] - r[2])]
-    extras = [(r[5], n) for r in rows for n in sorted(r[2] - r[1])]
+    levels = {}
+    for r in rows:
+        for level, count in r[5].items():
+            levels[level] = levels.get(level, 0) + count
+    print("  a lookup of the names not indexed as terms finds: %s" % (", ".join("%d %s" % (levels[k], k) for k in sorted(levels)) or "none"))
+    misses = [(r[6], n) for r in rows for n in sorted(r[1] - r[2])]
+    extras = [(r[6], n) for r in rows for n in sorted(r[2] - r[1])]
     for title, items in (("misses", misses), ("extras", extras)):
         step = max(1, len(items) // sample) if sample else 1
         shown = items[::step][:sample]
