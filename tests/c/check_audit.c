@@ -186,6 +186,8 @@ static const char *try_note(mw_audit *a) {
     cJSON *r = note(0); const char *problem = mw_audit_append(a, r);
     cJSON_Delete(r); return problem;
 }
+/* The append failed, and for this reason. */
+static int same(const char *problem, const char *expected) { return problem && !strcmp(problem, expected); }
 /* An append by a server that has written nothing yet, as one that has just started. */
 static const char *new_note(void) {
     mw_audit *a = open_log(); const char *problem = try_note(a);
@@ -397,7 +399,7 @@ static void limits(void) {
     mw_str(bad[4], "event", "\xff\xfe");
     for (size_t i = 0; i < sizeof(bad) / sizeof(bad[0]); i++) {
         const char *problem = mw_audit_append(a, bad[i]);
-        assert(problem && !strcmp(problem, "the record is not valid"));
+        assert(same(problem, "the record is not valid"));
         cJSON_Delete(bad[i]);
     }
     assert_unchanged(data, size); free(data);
@@ -412,7 +414,7 @@ static void limits(void) {
     assert(!try_note(a));
     r = last_record(); assert((unsigned long long)integer(r, "seq") == MW_MAX_LINE); cJSON_Delete(r);
     data = get_file(&size);
-    assert(!strcmp(try_note(a), "its sequence numbers are used up"));
+    assert(same(try_note(a), "its sequence numbers are used up"));
     assert_unchanged(data, size); free(data);
     mw_audit_free(a);
     puts("record size, argument digest and sequence limit checks passed");
@@ -561,6 +563,8 @@ static void damage(void) {
         "{\"seq\":1,\"time\":1,\"prev\":\"" MW_AUDIT_FIRST "\"}",
         "{\"seq\":1,\"time\":\"" STAMP "\",\"prev\":\"00\"}",
         "{\"seq\":1,\"time\":\"" STAMP "\",\"prev\":\"" MW_AUDIT_FIRST "0\"}",
+        "{\"seq\":1,\"time\":\"" STAMP "\",\"prev\":\"" MW_AUDIT_FIRST "x\"}",
+        "{\"seq\":1,\"time\":\"" STAMP "\",\"prev\":\"000000000000000000000000000000000000000000000000000000000000000x\"}",
         "{\"seq\":1,\"time\":\"" STAMP "\",\"prev\":\"A000000000000000000000000000000000000000000000000000000000000000\"}",
         "{\"seq\":1,\"time\":\"" STAMP "\",\"prev\":null}",
         "{\"seq\":1,\"seq\":1,\"time\":\"" STAMP "\",\"prev\":\"" MW_AUDIT_FIRST "\"}",
@@ -631,15 +635,15 @@ static void tails(void) {
         size = broken[i].size ? broken[i].size : strlen(broken[i].bytes);
         put_file(broken[i].bytes, size);
         const char *problem = new_note();
-        if (!problem || strcmp(problem, broken[i].problem)) fprintf(stderr, "tail %zu: %s\n", i, problem ? problem : "appended");
-        assert(problem && !strcmp(problem, broken[i].problem));
+        if (!same(problem, broken[i].problem)) fprintf(stderr, "tail %zu: %s\n", i, problem ? problem : "appended");
+        assert(same(problem, broken[i].problem));
         assert_unchanged(broken[i].bytes, size);
     }
     /* The same after a whole record: only the last line is at fault. */
     memcpy(file, line, length); file[length] = '\n'; sha(line, length, prev);
     used = length + 1 + record_line(file + length + 1, sizeof(file) - length - 1, 2, prev, 0);
-    put_file(file, used); assert(!strcmp(new_note(), INCOMPLETE)); assert_unchanged(file, used);
-    put_file(file, used - 9); assert(!strcmp(new_note(), INCOMPLETE)); assert_unchanged(file, used - 9);
+    put_file(file, used); assert(same(new_note(), INCOMPLETE)); assert_unchanged(file, used);
+    put_file(file, used - 9); assert(same(new_note(), INCOMPLETE)); assert_unchanged(file, used - 9);
     file[used++] = '\n'; put_file(file, used);
     assert(!new_note() && assert_chain() == 3);
 
@@ -657,7 +661,7 @@ static void tails(void) {
             assert(length == MW_AUDIT_RECORD - 1 + longer); sha(file + used, length, digest); used += length; file[used++] = '\n';
             put_file(file, used);
             const char *problem = new_note();
-            if (longer) { assert(problem && !strcmp(problem, TOO_LONG)); assert_unchanged(file, used); continue; }
+            if (longer) { assert(same(problem, TOO_LONG)); assert_unchanged(file, used); continue; }
             assert(!problem);
             r = last_record(); assert((unsigned long long)integer(r, "seq") == seq + 1 && is(r, "prev", digest)); cJSON_Delete(r);
             assert(assert_chain() == before + 2);
@@ -681,7 +685,7 @@ static void tails(void) {
         if (before) file[used++] = '\n';
         memset(file + used, 'z', 2 * MW_AUDIT_RECORD + 5); used += 2 * MW_AUDIT_RECORD + 5; file[used++] = '\n';
         put_file(file, used);
-        assert(!strcmp(new_note(), TOO_LONG)); assert_unchanged(file, used);
+        assert(same(new_note(), TOO_LONG)); assert_unchanged(file, used);
     }
     /* Only the last line is read: what precedes it is for audit-verify to judge. */
     used = (size_t)snprintf(file, sizeof(file), "not a record\n\n");
@@ -699,14 +703,14 @@ static void tails(void) {
     append_notes(a, 3);
     char *data = get_file(&size); assert(line_at(data, size, 3, &length) && size < sizeof(file));
     put_file(data, size - length - 1); /* Without its last record. */
-    assert(!strcmp(try_note(a), REMOVED)); assert_unchanged(data, size - length - 1);
+    assert(same(try_note(a), REMOVED)); assert_unchanged(data, size - length - 1);
     memcpy(file, data, size + 1); *strstr(file, "line 3") = 'L'; put_file(file, size); /* With that record edited. */
-    assert(!strcmp(try_note(a), REMOVED)); assert_unchanged(file, size);
+    assert(same(try_note(a), REMOVED)); assert_unchanged(file, size);
     put_file(data, size); /* As it was: the server goes on, and the records of others may follow its own. */
     assert(!try_note(a) && !try_note(b) && !try_note(b) && !try_note(a) && assert_chain() == 7);
     /* Emptied, the file starts a chain for a server that has not written to it, and only for that one. */
     put_file("", 0);
-    assert(!strcmp(try_note(a), REMOVED) && !strcmp(try_note(b), REMOVED) && !new_note() && !strcmp(try_note(a), REMOVED));
+    assert(same(try_note(a), REMOVED) && same(try_note(b), REMOVED) && !new_note() && same(try_note(a), REMOVED));
     assert(assert_chain() == 1);
     free(data); mw_audit_free(a); mw_audit_free(b);
     puts("tail checks passed: empty, unterminated, invalid, over-long and removed last lines");
@@ -728,6 +732,16 @@ static void answer(const cJSON *ids, int index, const char *result, int announce
     if (announce) mw_audit_begin(&server, id, "read_manual", NULL);
     mw_tool_result(&server, id, 0, json(result), 0);
 }
+/* The log is open once in this process, on a descriptor that a program it starts does not get. */
+static int held_privately(void) {
+    struct stat named, held; int found = 0, private = 1;
+    if (stat(path, &named)) return 0;
+    for (int fd = 0; fd < 256; fd++) {
+        if (fstat(fd, &held) || held.st_dev != named.st_dev || held.st_ino != named.st_ino) continue;
+        found++; private = private && fd > 2 && (fcntl(fd, F_GETFD) & FD_CLOEXEC);
+    }
+    return found == 1 && private;
+}
 static void failures(void) {
     mw_audit_report report;
     const char *reason = NULL, *problem;
@@ -735,6 +749,7 @@ static void failures(void) {
     int status = -1, ready[2];
     unlink(path);
     mw_audit *a = open_log(); append_notes(a, 2);
+    assert(held_privately());
     char *data = get_file(&size);
 
     /* Another process holds the lock: the append gives up after a bounded wait and writes nothing. */
@@ -752,7 +767,7 @@ static void failures(void) {
     double before = mw_now();
     problem = try_note(a);
     double waited = mw_now() - before;
-    assert(problem && !strcmp(problem, "another process kept the file locked"));
+    assert(same(problem, "another process kept the file locked"));
     assert(waited >= MW_AUDIT_LOCK_MS * 0.9 && waited < 5000);
     assert_unchanged(data, size);
     before = mw_now();
@@ -773,7 +788,7 @@ static void failures(void) {
             low.rlim_cur = (rlim_t)st.st_size + (rlim_t)(room ? 40 : 0); low.rlim_max = limit.rlim_max;
             if (setrlimit(RLIMIT_FSIZE, &low)) _exit(2);
             problem = try_note(b);
-            if (!problem || (strcmp(problem, "the file has reached its size limit") && strcmp(problem, "the file could not grow by a whole record"))) _exit(3);
+            if (!same(problem, "the file has reached its size limit") && !same(problem, "the file could not grow by a whole record")) _exit(3);
             if (stat(path, &after) || after.st_size != st.st_size) _exit(4);
             if (setrlimit(RLIMIT_FSIZE, &limit) || try_note(b) || mw_audit_check(path, &report)) _exit(5);
             mw_audit_free(b); _exit(0);
@@ -786,9 +801,9 @@ static void failures(void) {
 
     /* A file that lost its name would take its records with it. */
     assert(!unlink(path));
-    assert(!strcmp(try_note(a), "the file was deleted or replaced"));
+    assert(same(try_note(a), "the file was deleted or replaced"));
     put_file("", 0);
-    assert(!strcmp(try_note(a), "the file was deleted or replaced")); /* Another file now has the name. */
+    assert(same(try_note(a), "the file was deleted or replaced")); /* Another file now has the name. */
     mw_audit_free(a);
 
     /* Only a regular file, reached without a final symbolic link, is opened. */
@@ -810,7 +825,7 @@ static void failures(void) {
     if (!closed) {
         close(0);
         mw_audit *b = mw_audit_open(path, &reason);
-        _exit(b && fcntl(0, F_GETFD) < 0 && !try_note(b) ? 0 : 1);
+        _exit(b && fcntl(0, F_GETFD) < 0 && held_privately() && !try_note(b) ? 0 : 1);
     }
     assert(waitpid(closed, &status, 0) == closed && WIFEXITED(status) && !WEXITSTATUS(status));
 

@@ -1,4 +1,5 @@
 """The audit log: one chained record for every tool call, written before the call is answered."""
+from datetime import datetime, timezone
 import fcntl
 import hashlib
 import json
@@ -100,6 +101,10 @@ class AuditTests(unittest.TestCase):
             {"event": "stop", "pid": second, "calls": 0, "unrecorded": 0},
         ])
         self.assertEqual(self.log.stat().st_mode & 0o777, 0o600)
+        # Each record carries the time it was written, in UTC.
+        written = [datetime.strptime(r["time"], "%Y-%m-%dT%H:%M:%S.%f%z") for r in records]
+        self.assertEqual(written, sorted(written))
+        self.assertTrue(all(abs((datetime.now(timezone.utc) - moment).total_seconds()) < 300 for moment in written), records)
 
     def test_calls_are_recorded_as_their_results_reported_them(self):
         with self.serve() as s:
@@ -296,6 +301,7 @@ class AuditTests(unittest.TestCase):
         for process in once:
             self.assertEqual([r["event"] for r in records if r["pid"] == process.pid], ["start", "call", "stop"])
         self.assertEqual(verify(self.log)[1]["records"], len(records))
+        self.assertGreater(len({r["time"][20:23] for r in records}), 1)  # Times are kept to the millisecond.
 
     def test_a_log_that_cannot_be_used_stops_startup(self):
         target = self.root / "target"

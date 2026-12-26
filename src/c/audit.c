@@ -10,11 +10,11 @@
 #include <time.h>
 #include <unistd.h>
 
-/* Several servers may share one log, so nothing about the file is remembered
- * between appends. Each append locks the file, reads its last line for seq
- * and prev, writes the whole record with one write and syncs it, then unlocks.
- * A record that cannot be written this way is reported to the caller, which
- * refuses the tool call: no manual is served without its record. */
+/* Several servers may share one log, so an append takes the file as it finds
+ * it: it locks the file, reads the last line for seq and prev, writes the whole
+ * record with one write, syncs it and unlocks. A record that cannot be written
+ * this way is reported to the caller, which refuses the tool call: no manual is
+ * served without its record. */
 
 #define ENTRIES (MW_CALLS + 1U) /* The calls the engine holds, and one it is refusing as busy. */
 /* What precedes a record's own members, at its longest. */
@@ -150,8 +150,8 @@ static const char *read_tail(const mw_audit *a, off_t size, uint64_t *seq, char 
     size_t start = wanted - 1;
     while (start && window[start - 1] != '\n') start--;
     size_t length = wanted - 1 - start;
-    /* A full window without an earlier newline, or a first line that fills it, is more than a record holds. */
-    if ((!start && (off_t)wanted < size) || length > MW_AUDIT_RECORD - 1) return "its last line is longer than a record";
+    /* A line of the longest record leaves room in the window for the newline before it. */
+    if (length > MW_AUDIT_RECORD - 1) return "its last line is longer than a record";
     if (!record_fields(window + start, length, seq, unused)) return "its last line is not a valid record";
     digest_of(window + start, length, prev);
     return NULL;
