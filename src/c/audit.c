@@ -90,7 +90,8 @@ static int lock_file(int fd, short type, double wait_ms) {
         if (!fcntl(fd, F_SETLK, &whole)) return 1;
         if (errno != EAGAIN && errno != EACCES && errno != EINTR) return -1;
         if (mw_now() >= deadline) return 0;
-        nanosleep(&(struct timespec){0, 250000}, NULL);
+        /* Short, so that the gap between a busy server's appends is not slept through. */
+        nanosleep(&(struct timespec){0, 100000}, NULL);
     }
 }
 mw_audit *mw_audit_open(const char *path, const char **reason) {
@@ -340,16 +341,25 @@ void mw_audit_stop(mw_server *s) {
     if (problem) complain(a, problem, "the stop record was not written");
 }
 
-static const char *next_record(const char *line, size_t size, mw_audit_report *report) {
+/* Takes the next line into the report, or says what is wrong with it. before is
+ * the digest of the record ahead of the last one taken. */
+static const char *next_record(const char *line, size_t size, mw_audit_report *report, char before[65]) {
     uint64_t seq; char prev[65];
     if (!record_fields(line, size, &seq, prev)) return "the line is not a valid record";
     if (seq != report->records + 1) return "seq is not the line number";
-    if (strcmp(prev, report->last)) return "prev does not match the line before";
+    if (strcmp(prev, report->last)) {
+        if (!report->records) return "the first line's prev is not zeros";
+        /* An edited line still reads as a record; only the next line's prev shows the
+         * change. So the earlier of the two lines is the one reported, and not counted. */
+        report->records--; memcpy(report->last, before, 65);
+        return "the next line's prev is not this line's digest";
+    }
+    memcpy(before, report->last, 65);
     report->records = seq; digest_of(line, size, report->last);
     return NULL;
 }
 int mw_audit_check(const char *path, mw_audit_report *report) {
-    char chunk[16384], line[MW_AUDIT_RECORD];
+    char chunk[16384], line[MW_AUDIT_RECORD], before[65] = MW_AUDIT_FIRST;
     struct stat st;
     size_t used = 0;
     memset(report, 0, sizeof(*report)); memcpy(report->last, MW_AUDIT_FIRST, 65);
@@ -373,7 +383,7 @@ int mw_audit_check(const char *path, mw_audit_report *report) {
         if (!n) break; /* Shorter than when it was measured. */
         left -= n;
         for (size_t i = 0; i < (size_t)n && !report->reason; i++) {
-            if (chunk[i] == '\n') { report->reason = next_record(line, used, report); used = 0; }
+            if (chunk[i] == '\n') { report->reason = next_record(line, used, report, before); used = 0; }
             else if (used == sizeof(line) - 1) report->reason = "the line is longer than a record";
             else line[used++] = chunk[i];
         }

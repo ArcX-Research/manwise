@@ -14,9 +14,9 @@
 
 typedef struct mw_audit mw_audit;
 typedef struct {
-    uint64_t records;   /* Valid records before any damage. */
-    uint64_t line;      /* The first line that fails, counted from 1; 0 when intact. */
-    char last[65];      /* SHA-256 of the last valid record; MW_AUDIT_FIRST when there is none. */
+    uint64_t records;   /* Records before any damage. */
+    uint64_t line;      /* The first damaged line, counted from 1; 0 when intact. */
+    char last[65];      /* SHA-256 of the last of those records; MW_AUDIT_FIRST when there is none. */
     const char *reason; /* What is wrong with that line, or why the file could not be read. */
 } mw_audit_report;
 
