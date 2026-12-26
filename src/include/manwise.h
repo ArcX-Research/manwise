@@ -112,7 +112,7 @@ typedef struct {
 
 /* A tool call asks the engine for one thing at a time and is stepped when it
  * arrives. Supplied pointers are valid only during that step. */
-typedef enum { MW_WANT_NONE, MW_WANT_PAGE, MW_WANT_SEARCH } mw_want_kind;
+typedef enum { MW_WANT_NONE, MW_WANT_PAGE, MW_WANT_SEARCH, MW_WANT_SOURCES } mw_want_kind;
 typedef struct {
     mw_want_kind kind;
     char topic[129], section[17], query[257];
@@ -121,6 +121,7 @@ typedef struct {
 typedef struct {
     mw_page *page;         /* MW_WANT_PAGE */
     mw_document *results;  /* MW_WANT_SEARCH */
+    const char *sources;   /* MW_WANT_SOURCES: the installed files of a topic, one path per line. */
     int cached;
     const char *code, *message; /* Set when the lookup failed. */
 } mw_supply;
@@ -140,6 +141,7 @@ struct mw_call {
     mw_want want;
     size_t waiting; /* Fetch slot + 1 while a lookup runs for this call. */
     unsigned steps;
+    double deadline; /* For the whole call: no lookup is started for it after this. */
     uint64_t sequence;
     void *state;
 };
@@ -251,6 +253,7 @@ size_t mw_engine_descriptors(const mw_server *server, int *descriptors, size_t c
 void mw_engine_free(mw_server *server);
 void mw_want_page(mw_call *call, const char *topic, const char *section, int refresh);
 void mw_want_search(mw_call *call, const char *query, const char *section);
+void mw_want_sources(mw_call *call, const char *topic, const char *section);
 void mw_call_result(mw_server *server, mw_call *call, cJSON *data);
 void mw_call_error(mw_server *server, mw_call *call, const char *code, const char *message);
 

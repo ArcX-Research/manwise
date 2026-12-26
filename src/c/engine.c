@@ -54,6 +54,10 @@ void mw_want_search(mw_call *c, const char *query, const char *section) {
     snprintf(c->want.query, sizeof(c->want.query), "%s", query);
     snprintf(c->want.section, sizeof(c->want.section), "%s", section ? section : "");
 }
+/* Which files a topic names, without formatting any of them. */
+void mw_want_sources(mw_call *c, const char *topic, const char *section) {
+    mw_want_page(c, topic, section, 0); c->want.kind = MW_WANT_SOURCES;
+}
 static mw_call *next_call(mw_server *s, uint64_t after, size_t waiting) {
     mw_call *best = NULL;
     for (size_t i = 0; i < MW_CALLS; i++) {
@@ -129,20 +133,23 @@ static void settle(mw_server *s) {
         while (c->id && !c->waiting && c->want.kind != MW_WANT_NONE) {
             mw_supply supply = {0};
             mw_fetch *shared = NULL, *unused = NULL;
+            /* A call's lookups share one deadline, which also covers its time in the queue. */
+            if (mw_now() >= c->deadline) { mw_call_error(s, c, "timeout", "The tool call exceeded its deadline before its lookups could finish."); break; }
             if (c->want.kind == MW_WANT_PAGE && !c->want.refresh && (supply.page = cache_find(s, &c->want))) {
                 supply.cached = 1; deliver(s, c, &supply); continue;
             }
             for (size_t i = 0; i < MW_FETCHES; i++) {
                 mw_fetch *f = &s->fetches[i];
                 if (!f->active) { if (!unused) unused = f; }
-                else if (!c->want.refresh && !shared && same_want(&f->want, &c->want)) shared = f;
+                /* A lookup that may run past this call's deadline is not shared with it. */
+                else if (!c->want.refresh && !shared && same_want(&f->want, &c->want) && f->deadline <= c->deadline) shared = f;
             }
             if (!shared && !unused) break; /* Wait for a viewer slot. */
             if (!shared) {
                 memset(unused, 0, sizeof(*unused));
                 unused->process.out_fd = unused->process.err_fd = -1;
-                unused->want = c->want; unused->deadline = mw_now() + s->timeout_ms;
-                if (!start_process(s, unused, c->want.kind == MW_WANT_PAGE ? 1 : 0)) {
+                unused->want = c->want; unused->deadline = c->deadline;
+                if (!start_process(s, unused, c->want.kind == MW_WANT_SEARCH ? 0 : 1)) {
                     fetch_free(unused);
                     supply.code = "backend_unavailable"; supply.message = "Cannot start the installed manual viewer.";
                     deliver(s, c, &supply); continue;
@@ -167,6 +174,7 @@ void mw_call_start(mw_server *s, const cJSON *id, int modern, const cJSON *param
     c->id = cJSON_Duplicate(id, 1);
     if (!c->id) mw_fatal("out of memory");
     c->modern = modern; c->tool = tool; c->sequence = ++s->sequence;
+    c->deadline = mw_now() + s->timeout_ms;
     tool->begin(s, c, mw_get(params, "arguments"));
     if (c->id && c->want.kind == MW_WANT_NONE) mw_call_error(s, c, "internal_error", "The tool call did not start.");
     settle(s);
@@ -241,6 +249,11 @@ static void fetch_advance(mw_server *s, mw_fetch *f) {
         } else {
             supply.code = "backend_error"; supply.message = "The manual viewer failed. Check that man and its formatter/index are installed.";
         }
+    } else if (f->phase == 1 && f->want.kind == MW_WANT_SOURCES) {
+        /* Kept by the lookup until every call that waited has been stepped. */
+        f->sources = usable_sources(out, p->out.size);
+        if (f->sources) supply.sources = f->sources;
+        else { supply.code = "backend_error"; supply.message = "man -w did not return installed manual file paths."; }
     } else if (f->phase == 1) {
         char *usable = usable_sources(out, p->out.size);
         char *chosen = usable ? chosen_source(usable, f->subsection_fallback ? f->want.section : NULL) : NULL;
