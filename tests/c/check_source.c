@@ -5,6 +5,7 @@
 #include <dirent.h>
 #include <errno.h>
 #include <fcntl.h>
+#include <limits.h>
 #include <stdlib.h>
 #include <string.h>
 #include <sys/stat.h>
@@ -47,10 +48,12 @@ static void wipe(const char *path) {
 }
 static void begin(void) {
     const char *base = getenv("TMPDIR");
-    char made[1024];
+    char made[1024], resolved[PATH_MAX + 1];
     int n = snprintf(made, sizeof(made), "%s/manwise-check.XXXXXX", base && *base == '/' ? base : "/tmp");
     assert(n > 0 && (size_t)n < sizeof(made) && mkdtemp(made));
-    assert(realpath(made, scratch)); /* Without links, so that a path is its own real path unless a case adds one. */
+    /* Without links, so that a path is its own real path unless a case adds one. */
+    assert(realpath(made, resolved) && strlen(resolved) < sizeof(scratch));
+    snprintf(scratch, sizeof(scratch), "%s", resolved);
     mine = geteuid() ? MW_TRUST_USER : MW_TRUST_SYSTEM;
 }
 static void finish(void) { wipe(scratch); }
