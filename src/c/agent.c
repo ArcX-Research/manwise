@@ -204,10 +204,12 @@ static _Noreturn void run(mw_agent *a, int input, int output, char *config) {
     if (setsid() < 0 || setrlimit(RLIMIT_CORE, &core)) _exit(126);
     int silent = open("/dev/null", O_RDWR);
     /* Fill stderr first in case open() reused a vacant standard fd. */
-    if (silent < 0 || dup2(silent, 2) < 0) _exit(126);
-    if (input < 0) input = 2;
-    if (dup2(input, 0) < 0 || dup2(output, 1) < 0 ||
-        !mw_descriptors_close(-1)) _exit(126);
+    if (silent < 0) _exit(126);
+    int err = dup2(silent, STDERR_FILENO);
+    if (err < 0) _exit(126);
+    int in = dup2(input < 0 ? err : input, STDIN_FILENO);
+    int out = dup2(output, STDOUT_FILENO);
+    if (in < 0 || out < 0 || !mw_descriptors_close(-1)) _exit(126);
     if (local) {
         char *const env[] = {"LC_ALL=C", "PATH=/usr/bin:/bin", NULL};
         execve(local->argv[0], local->argv, env);
