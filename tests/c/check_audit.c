@@ -808,11 +808,11 @@ static void failures(void) {
     assert(same(problem, "another process kept the file locked"));
     assert(waited >= MW_AUDIT_LOCK_MS * 0.9 && waited < 5000);
     assert_unchanged(data, size);
-    /* A check waits no longer, and does not read what it could not lock: a record
-     * that is being written would look like damage. */
+    /* A check waits longer, since nobody waits for its answer, but not without end. It does
+     * not read what it could not lock: a record that is being written would look like damage. */
     before = mw_now();
     assert(mw_audit_check(path, &report) == 2 && !strcmp(report.reason, "another process kept it locked") && !report.records);
-    assert(mw_now() - before >= MW_AUDIT_LOCK_MS * 0.9 && mw_now() - before < 5000);
+    assert(mw_now() - before >= MW_AUDIT_CHECK_MS * 0.9 && mw_now() - before < 6000);
     /* The lock dies with its holder. */
     assert(!kill(holder, SIGKILL) && waitpid(holder, &status, 0) == holder);
     assert(!seen_locked() && !try_note(a) && !seen_locked() && assert_chain() == 3);

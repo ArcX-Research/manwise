@@ -392,7 +392,7 @@ int mw_audit_check(const char *path, mw_audit_report *report) {
      * taken for damage, so a lock that other processes keep ends the check. A copy on a file system
      * without locks is still worth checking, so a lock that cannot be asked for is not an error. */
     int regular = fd >= 0 && !fstat(fd, &st) && S_ISREG(st.st_mode);
-    int locked = regular ? lock_file(fd, F_RDLCK, MW_AUDIT_LOCK_MS) : -1;
+    int locked = regular ? lock_file(fd, F_RDLCK, MW_AUDIT_CHECK_MS) : -1;
     int sized = regular && locked && !fstat(fd, &st);
     if (locked > 0) unlock_file(fd);
     if (!sized) {

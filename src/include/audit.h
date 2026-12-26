@@ -10,6 +10,7 @@
 #define MW_AUDIT_RECORD 8192U  /* Largest line, newline included. */
 #define MW_AUDIT_INLINE 2048U  /* Longer arguments are recorded as a digest and a size. */
 #define MW_AUDIT_LOCK_MS 250.0 /* Longest wait for another server's append. */
+#define MW_AUDIT_CHECK_MS 1000.0 /* Longest wait of a check for the servers that are appending. */
 #define MW_AUDIT_FIRST "0000000000000000000000000000000000000000000000000000000000000000" /* prev of line 1. */
 
 typedef struct mw_audit mw_audit;
