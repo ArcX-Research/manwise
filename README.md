@@ -1,255 +1,274 @@
 # Manwise
 
-Manwise helps AI agents read the manuals on your computer. They can check how a
-command works before suggesting what you should run, even when they cannot use
-your terminal.
-
-It returns the relevant text and names the manual it came from.
+Give your AI agent access to the manuals on the computer where a command will
+run. Manwise can find a flag, show its definition and check a proposed pipeline
+against those manuals. It reads proposed commands as text and never runs them.
 
 ```mermaid
 sequenceDiagram
-    actor Human as You
+    actor You
     participant Agent as AI agent
     participant Manwise
-    participant Manuals
-    Human->>Agent: How do I stop curl after 10 seconds?
-    Agent->>Manwise: Find how to set a time limit
-    Manwise->>Manuals: Read the curl manual
-    Manuals-->>Manwise: How the time limit works
-    Manwise-->>Agent: Relevant text and where it came from
-    Agent-->>Human: Add --max-time 10 to curl
-    Note over Human,Agent: Review the command before running it.
+    You->>Agent: How do I limit a curl transfer to ten seconds?
+    Agent->>Manwise: Look up --max-time in curl(1)
+    Manwise-->>Agent: Definition, line numbers and source
+    Agent->>Manwise: Check curl --max-time 10
+    Manwise-->>Agent: This manual documents the option
+    Agent-->>You: Suggest --max-time 10 and cite the manual
+    Note over You,Agent: Review the command before running it.
 ```
-
-Manwise reads the manual. It does not run the command the agent suggests.
 
 ## Build and connect
 
-Use macOS or Linux. Install the tools needed to build Manwise:
-
-**macOS**, if Apple's developer tools are not already installed:
-
-```sh
-xcode-select --install
-```
-
-**Debian or Ubuntu:**
+On macOS, use `xcode-select --install` if the developer tools are missing.
+On Debian or Ubuntu, install the compiler, man-db and the manuals you need.
+For example, the following includes the curl manual and C programming pages.
 
 ```sh
-sudo apt-get install build-essential man-db manpages
+sudo apt-get install build-essential man-db manpages manpages-dev curl
 ```
 
-For C programming manuals, also install `manpages-dev`.
-On other versions of Linux, install the matching build and manual tools.
-
-Open a terminal in the Manwise folder and build the program:
+In the repository root, run
 
 ```sh
 make
-```
-
-Print the settings for your AI app:
-
-```sh
+./build/manwise --version
 ./build/manwise client-config
 ```
 
-Copy the printed `manwise` entry into your AI app's **MCP settings**, where you
-add tools, then reconnect. Your app starts Manwise for you.
+Expect `manwise 0.2.0` followed by a JSON object. Copy the `manwise` entry
+under `mcpServers` to your AI app's MCP settings and reconnect. If the app
+asks for a transport, choose **stdio** and copy the printed command and
+arguments. The app starts `manwise serve` for you. Running `manwise` without
+arguments also waits for MCP requests on standard input. Use `--help` to list
+the commands and startup options.
 
-If the app asks how to connect, choose **stdio**. Copy the **command** and
-**args** values exactly as printed.
+Ask your AI agent to try this.
 
-## Try it with your AI agent
+> Check how to stop a curl transfer after ten seconds on this host. Show the
+> manual lines, check the proposed options and explain what remains uncertain.
 
-> Use Manwise to check how to stop a curl request after ten seconds.
-> Show me the relevant part of the manual.
+It should identify `curl(1)` and `--max-time 10`. Compare with `man curl` on
+that computer. You can also give the AI agent the
+[Manwise skill](packaging/skills/manwise/SKILL.md).
 
-The answer should name the manual and explain what to do. Compare it with
-`man curl` on the same computer. You can also ask:
+## Follow a lookup
 
-- Find manuals about file permissions.
-- Look up how curl saves a download to a file.
-- Explain printf using its C manual.
+Try the six tools from a terminal. Each `call` prints the same structured
+answer an AI agent receives. Results vary with the installed manuals.
 
-For regular use, add this instruction to your project's agent guide:
+| Tool | When to use it |
+| --- | --- |
+| `search_manuals` | Find a topic or choose between similarly named manuals. |
+| `outline_manual` | See a synopsis and section line numbers before reading. |
+| `lookup_options` | Find definitions, argument forms or close spellings. |
+| `find_in_manual` | Locate a literal phrase with surrounding lines. |
+| `read_manual` | Read a particular passage or page through a long manual. |
+| `check_command` | Compare proposed options with the manuals for each command. |
 
-> When unsure how a command works, use Manwise to check its manual. Name the
-> manual you used, and check that it matches the program and computer we are
-> working on.
-
-## What your AI agent can ask
-
-Manwise gives your AI agent five tools. Each one reads manuals; none runs a
-command.
-
-| Tool | The question it answers |
-|---|---|
-| `search_manuals` | Which manuals are about these words? |
-| `outline_manual` | What parts does this manual have? |
-| `lookup_options` | What does this option do, and does it take a value? |
-| `read_manual` | What does this part of the manual say? |
-| `find_in_manual` | Where does the manual mention this text? |
-
-You can ask the same questions yourself, without an AI app. To search:
+Find the manual first. The search ranks matches across up to four query words.
+Use `section` to distinguish a command such as `printf(1)` from the C function
+`printf(3)`.
 
 ```sh
-./build/manwise call search_manuals '{"query": "copy files", "limit": 3}'
+./build/manwise call search_manuals '{"query":"curl","limit":3}'
+./build/manwise call outline_manual '{"topic":"curl","section":"1","limit":4}'
 ```
 
-On macOS the first result is the `cp` manual:
-
-```json
-"topic": "cp",
-"section": "1",
-"description": "copy files",
-```
-
-Commands are listed before programming and other manuals. `next_start` in the
-result gives the position of the next result, when there are more.
-
-To look up one option:
+Look for `curl` in section `1`, then headings such as NAME and SYNOPSIS.
+Follow `next_start` with `start` to continue a search. An unavailable, empty
+or stale index can miss relevant manuals. Manwise also looks up exact names
+directly, so a known topic may still work.
 
 ```sh
-./build/manwise call lookup_options '{"topic": "curl", "names": ["--max-time"], "limit": 3}'
+./build/manwise call lookup_options '{"topic":"curl","names":["--max-time"],"limit":3}'
+./build/manwise call find_in_manual '{"topic":"curl","query":"--connect-timeout","context":2,"limit":1}'
+./build/manwise call read_manual '{"topic":"curl","start_line":1,"limit":8}'
 ```
 
-The result holds the entry that describes the option and says that it takes a
-value in the next word:
+Look for a definition such as `-m, --max-time <fractional seconds>` and a
+required value. The second call locates a separate connection timeout. The
+third reads the opening lines. Replace `1` with the match's `start_line` to
+read that passage. Use `next_start_line` to continue. Omit `names` to browse
+terms. You can also give an attached value or a cluster such as `-n5` or
+`-xzf`. Layout varies, so check the text when a definition is unclear.
 
-```json
-"term": "-m, --max-time <fractional seconds>",
-"argument": "required",
-"next_word": "argument"
-```
+### Check a proposed command
 
-Options can be given as you would type them: `-xzf`, `-n5` or `--max-time=5`.
-An option the manual does not describe comes back with `"found": "absent"`
-and up to three similar names. That says what this computer's manual holds.
-It does not prove that the program rejects the option.
-
-To see the parts of a long manual before reading one of them:
+Remove secrets first. The tool echoes command text in its reply. Your AI app
+and shell may retain that text.
 
 ```sh
-./build/manwise call outline_manual '{"topic": "ls", "limit": 4}'
+./build/manwise call check_command '{"command":"curl --max-tiem 10 https://example.org"}'
+./build/manwise call check_command '{"command":"curl --connect-timeout 3 --max-time 10 https://example.org"}'
 ```
 
-The result gives the manual's name line (`ls - list directory contents` on
-macOS), its synopsis, and each heading with the lines it covers. Pass those
-line numbers to `read_manual` as `start_line`.
+On a host with these curl options, expect `not_found` and a suggestion of
+`--max-time` for the typo, then two `documented` options. Neither request
+contacts the URL. For a pipeline, inspect each command and its manual.
+`listed`, `mentioned` and `abbreviation` are weaker evidence. Check
+`not_checked`, `not_analysed`, `truncated` and `omitted` before drawing conclusions.
 
-`manwise call` exits with 0 when the tool answered, 1 when the tool reported
-an error such as `not_found`, and 2 when the request itself was not valid.
+The checker handles up to 4,096 bytes and 64 option words. It can follow
+common wrappers and subcommands when the manuals support the interpretation.
+Shell expansion, aliases, old-style options, nested scripts, remote commands,
+builtins and options inherited from other manuals can change the meaning.
+Some programs stop reading options after the first operand. Those options
+are also listed in `options_after_operand`.
 
-## Which manuals can it read?
+A missing entry says what Manwise found in the selected manual. A program
+may still accept the option. A documented option can still be destructive.
+Check values, combinations, privileges and effects separately. `call` exits
+0 for a tool answer, 1 for a tool error and 2 for misuse or startup failure.
 
-The manuals come from the computer running Manwise. Check that they describe
-the version of the program you are using.
-
-A search uses your computer's list of manuals, which may be missing or out of
-date. It also looks for a manual named exactly like each word you gave, so
-`rsync` is found even when the list does not have it. When there is no list at
-all, as in many containers, the result says `"index": "unavailable"`: ask for
-the manual by name instead.
-
-To use a particular folder of manuals, replace the example below with that
-folder's full path:
+## Choose the host and verify the source
 
 ```sh
-./build/manwise client-config --manpath /absolute/path/to/share/man
+./build/manwise client-config --ssh reader@docs --sandbox require
+./build/manwise call read_manual '{"topic":"ls","limit":5}' --manpath /usr/share/man --source-trust user --timeout-ms 10000
 ```
 
-Repeat `--manpath` for each folder you want to use. Only those folders will
-be searched.
+The first example prints settings for a trusted SSH destination, without
+connecting. Replace `reader@docs` with your alias or login. The client needs
+working noninteractive SSH access and `manwise` on the remote PATH. Remote
+directories must have simple absolute names without spaces or shell syntax.
+When using SSH, the selected host receives the tool input.
 
-Manual names may include leading underscores (such as `_exit`), namespace
-separators (such as `Module::Name`), or the `[` command. Subsections such as
-`1ssl` and `3p` are checked against the installed source; another section is
-not silently substituted.
+The second example reads the beginning of `ls(1)` on the local host.
+Repeat `--manpath` to restrict the search to several absolute directories.
+Names such as `_exit`, `Module::Name` and `[` are supported. A requested
+subsection such as `3p` must match the resolved file.
 
-There is no byte limit on a formatted manual. Large references such as `ffmpeg-all`
-are formatted into anonymous temporary files, with a disk-based line index.
-The complete manual stays available without loading it all into memory.
-Follow `next_start_line` to read it in full; individual replies remain bounded
-and paginated. Temporary files are released when a cached page is replaced or
-Manwise closes, including after cancellation and disconnects.
+Check the OS, section, `source` and `source_modified` (Unix seconds).
+The optional `footer` is the last short nonblank line and may show a date
+or version. `source_sha256` covers the stored primary file, including any
+compression. Compare it with `shasum -a 256` on that exact file.
+`source_real` records a different resolved path. `source_includes` lists
+files expanded by the loader and their hashes. `text_sha256` covers the
+formatted text. Index search results are leads. Read the page to check
+its provenance.
 
-Each request has a deadline (five seconds by default; use
-`--timeout-ms 10000` for a slower computer). Available temporary disk space
-also limits what can be read. A timeout or storage failure returns an error;
-partial manuals are never cached as complete pages.
+Choose a threshold with `--source-trust`.
 
-Manwise relies on your computer's tools for reading manuals. Use tools and
-manual files you trust.
+| Setting | Accepted source paths |
+| --- | --- |
+| `system` | Only paths classified as controlled by root under the ownership and mode checks. |
+| `user` | Also paths owned by you or writable by a non-root group. This includes many Xcode manuals on macOS. |
+| `any` (default) | Also shared paths, including those writable by other users. |
 
-## Where did the text come from?
+Stricter settings filter search roots and may omit index descriptions for
+an entire tree containing an untrusted entry. Try a known name at the same
+trust level. `untrusted_source` means the trust threshold was unmet.
+`unsafe_source` indicates a refused file or include. `source_too_large`
+can indicate a source over 8 MiB or an assembled manual over 32 MiB.
 
-Every result names the file that was read, so that you or your AI agent can
-check it:
+## Check confinement
 
 ```sh
-./build/manwise call read_manual '{"topic": "ls", "limit": 1}'
+./build/manwise doctor --sandbox require
+./build/manwise call read_manual '{"topic":"man","section":"1","limit":5}' --sandbox require
 ```
 
-On macOS the result includes:
+Inspect `sandbox.require_met` and the resolver, loader and formatter levels.
+`doctor` prints a report even if the policy cannot be met. With `require`,
+the second command reads the manual only if the loader and formatter have
+full confinement and the resolver has at least write restrictions.
+`auto` (the default) selects available restrictions and reports limitations
+on standard error. `off` disables confinement.
 
-```json
-"source": "/usr/share/man/man1/ls.1",
-"source_sha256": "831758775fe2fdaa3d5acf913dfd5024a608fd3538281e0d1cab857ce66faa95",
-"source_trust": "system"
-```
+macOS uses Seatbelt. Linux uses Landlock where supported. A container kernel
+may lack it. A full level describes the restrictions Manwise can apply
+for that role. Metadata, access to allowed system resources and some Linux
+network operations may remain available. Use a dedicated low-privilege
+account, trusted system tools and controlled manual roots. See the
+[security limits](SECURITY.md) before connecting a sensitive environment.
 
-The digest is of the file as it is stored; compare it with
-`shasum -a 256 /usr/share/man/man1/ls.1` (yours may differ from the one
-above). A result also has `source_real` when links led to a file of another
-name, and `source_includes` for each file the manual pulls in, with its
-digest. The text you get is the text of exactly those files.
+## Record and verify calls
 
-`source_trust` says who could have changed any of them, or a folder or link on
-the way to them:
-
-- `system`: only the administrator (root).
-- `user`: also you, or a group that may write there.
-- `shared`: another user of the computer, or anyone.
-
-To refuse manuals that other users could have changed, add
-`--source-trust user` (or `system`) where you added `--manpath`:
+Use a private directory and an absolute log path.
 
 ```sh
-./build/manwise call read_manual '{"topic": "ls", "limit": 1}' --source-trust user
+logdir=$(mktemp -d)
+./build/manwise call read_manual '{"topic":"man","limit":3}' --audit-log "$logdir/calls.jsonl"
+./build/manwise audit-verify "$logdir/calls.jsonl"
 ```
 
-A manual that does not qualify is answered with `untrusted_source` and no text.
+Expect `"status": "intact"`, a record count and `last_sha256`. Keep that
+count and digest separately to detect replacement or truncation. A damaged
+chain yields exit 1 and a line number. Add `--audit-log` to `client-config`
+to record the AI app's calls. A reply that cannot be recorded is refused.
+Manual queries, request IDs and paths can appear in the log. Command-check
+arguments are recorded by digest and byte count only.
 
-Manwise also refuses, with `unsafe_source`, a file or an included file that
-is not a regular file, has a misleading name, or lies outside the
-`man1`, `man3`, ... folders without being a manual that only you or root
-could have put there. A manual file larger than 8 MiB, or 32 MiB with what it
-includes, is answered with `source_too_large`. When your AI agent reports one
-of these, look at the file it names before you rely on that manual.
+## Give feedback after a failed command
 
-The label covers the files Manwise read and the paths it was given. Your
-computer's `man` chooses the file for a name, and may follow a link or a
-one-line page that points to another page without saying so. Permissions set
-through access control lists are not taken into account. On Linux, a manual
-written to deceive can still make the formatter read one more file by its full
-path, in ways Manwise does not look for; that file is not listed.
+A hook can give an AI agent a spelling hint when a shell tool fails.
+Test a [Claude Code failure event](https://code.claude.com/docs/en/hooks#posttoolusefailure)
+without running the proposed command.
 
-## Tests
+```sh
+printf '%s\n' '{"hook_event_name":"PostToolUseFailure","tool_name":"Bash","tool_input":{"command":"curl --max-tiem 10"}}' | ./build/manwise hook --client claude-code
+```
 
-With Python 3.9 or later installed, run the tests:
+Look for `hookSpecificOutput.additionalContext` mentioning `--max-time`.
+To use it, configure a command hook on `PostToolUseFailure` for `Bash` with
+the absolute path to `manwise hook --client claude-code`. The hook reads one
+JSON object of up to 64 KiB from standard input. It allows one second for
+the check and stays silent on uncertain evidence. It never approves, blocks
+or retries a command.
+
+For [Gemini CLI](https://geminicli.com/docs/hooks/reference/), use
+`--client gemini` with `AfterTool` for `run_shell_command` and a nonempty
+`tool_response.error` string. For [Codex](https://developers.openai.com/codex/hooks/),
+use `--client codex` with `PostToolUse` for `Bash` only if the integration
+supplies a structured `tool_response` with `success: false` or a nonzero
+`exit_code`. Free-form output gives no feedback.
+
+## Operating limits
+
+By default a whole tool call has five seconds. Set `--timeout-ms` from 100
+to 10000. A session admits 16 calls, shares lookups and limits concurrent
+fetches to four. Retry a `busy` response after a call finishes. Clients
+should keep stdin open while awaiting replies and cancel unwanted requests.
+
+Up to eight pages are cached for 60 seconds. Use `"refresh":true` on a
+page lookup to bypass the cache. Formatted pages and line indexes use
+anonymous temporary files. Allow space for large manuals. Timeout and storage
+failures do not turn partial pages into successful cache entries.
+
+## Install, package and test
+
+```sh
+make install PREFIX="$HOME/.local"
+"$HOME/.local/bin/manwise" --version
+man -M "$HOME/.local/share/man" 1 manwise
+```
+
+This installs the executable and its manual under the chosen prefix.
+The [Homebrew formula](packaging/Formula/manwise.rb) uses the development
+branch. To use it from a trusted tap, install with `--HEAD`.
+
+```sh
+make package
+```
+
+This creates an unsigned native MCP bundle and a matching registry
+`server.json` in `dist/`. The identifier assumes a future release tag
+matching the version. Build on the target platform and keep each pair
+together. This command publishes nothing.
 
 ```sh
 make test
-```
-
-To check for memory errors, you also need the Clang C compiler:
-
-```sh
 make sanitize
+make analyze
+make check-hardening
+make fuzz FUZZ_SECONDS=30
 ```
 
-See the [contributor guide](AGENTS.md#checks) for more checks.
-To understand how Manwise works, read the [code](src/c/) and [tests](tests/).
+Use Python 3.9 or later for the main tests. Expect passing harnesses and
+Python tests, no analyzer findings, a list of checked binary protections and
+a summary for each fuzzer. Sanitizers exercise only the inputs tested.
+The [contributor guide](AGENTS.md#checks) covers Boundscope, Linux, the
+official MCP client and comparing installed manuals.
 
-[MIT license](LICENSE). cJSON has its own [license](vendor/cjson/LICENSE).
+[MIT license](LICENSE) · [cJSON license](vendor/cjson/LICENSE)
