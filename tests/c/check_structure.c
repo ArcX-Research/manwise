@@ -1,4 +1,4 @@
-/* cases: outline terms words limits fuzz1 fuzz2 fuzz3 fuzz4 */
+/* cases: rules limits fuzz1 fuzz2 fuzz3 fuzz4 fuzz5 fuzz6 */
 #include "structure.h"
 #include <assert.h>
 #include <math.h>
@@ -986,18 +986,20 @@ static void fuzz(uint64_t seed, size_t documents) {
 }
 
 int main(int argc, char **argv) {
+    static const uint64_t seeds[] = {0x9e3779b97f4a7c15ULL, 0xbf58476d1ce4e5b9ULL, 0x94d049bb133111ebULL,
+                                     0x2545f4914f6cdd1dULL, 0xd6e8feb86659fd93ULL, 0xa0761d6478bd642fULL};
     const char *mode = argc > 1 ? argv[1] : "all";
-    int all = !strcmp(mode, "all"), every = all || !strcmp(mode, "fuzz");
-    if (all || !strcmp(mode, "outline")) outline();
-    /* Terms, the names they give and the names a synopsis lists. */
-    if (all || !strcmp(mode, "terms")) { terms(); names(); synopsis(); }
-    if (all || !strcmp(mode, "words")) words();
+    int all = !strcmp(mode, "all");
+    /* Headings, terms, the names they give, the names a synopsis lists and
+     * command-line words: one case, as a target takes eight at most. */
+    if (all || !strcmp(mode, "rules")) { outline(); terms(); names(); synopsis(); words(); }
     if (all || !strcmp(mode, "limits")) limits();
-    /* 20,480 documents in four parts: each document costs three temporary
-     * files, and one part stays well inside a case's time limit. */
-    if (every || !strcmp(mode, "fuzz1")) fuzz(0x9e3779b97f4a7c15ULL, 5120);
-    if (every || !strcmp(mode, "fuzz2")) fuzz(0xbf58476d1ce4e5b9ULL, 5120);
-    if (every || !strcmp(mode, "fuzz3")) fuzz(0x94d049bb133111ebULL, 5120);
-    if (every || !strcmp(mode, "fuzz4")) fuzz(0x2545f4914f6cdd1dULL, 5120);
+    /* 20,484 documents in six parts: each document costs three temporary
+     * files, and a part must stay inside a case's time limit on a busy host. */
+    for (size_t i = 0; i < sizeof(seeds) / sizeof(seeds[0]); i++) {
+        char part[16];
+        snprintf(part, sizeof(part), "fuzz%zu", i + 1);
+        if (all || !strcmp(mode, part)) fuzz(seeds[i], 3414);
+    }
     return 0;
 }
