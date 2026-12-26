@@ -44,6 +44,7 @@ typedef struct {
 #define MW_TERM_STACKED 4U    /* Shares its block with neighbouring term lines. */
 #define MW_TERM_INLINE 8U     /* Its description starts on the term line. */
 #define MW_TERM_CUT 16U       /* Longer than MW_STRUCTURE_TERM; text is its beginning. */
+#define MW_TERM_BARE 32U      /* Nothing is said about it: its names are listed, not defined. */
 typedef struct {
     const char *text;         /* The term as printed. */
     size_t term_line;         /* The line the term is on. */

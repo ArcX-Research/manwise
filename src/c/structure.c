@@ -45,7 +45,7 @@ typedef struct {
 } row;
 
 enum { WAS_NOTHING, WAS_TEXT, WAS_HEADING, WAS_TERM, WAS_CANDIDATE, WAS_REFUSED };
-typedef struct { uint32_t first, last; unsigned indent, description; int paragraph; } block;
+typedef struct { uint32_t first, last; size_t term_end; unsigned indent, description; int paragraph; } block;
 typedef struct { size_t line; uint32_t term; unsigned indent, description; } sibling;
 typedef struct {
     char name[MW_STRUCTURE_NAME + 1];
@@ -58,19 +58,20 @@ typedef struct {
     unsigned column;           /* The description column used, wherever the description is. */
     size_t summary_line; unsigned summary_column;
     unsigned continued;        /* Lines after this one that the term runs on to. */
-    int option, paragraph, listing; /* listing: the term names options without defining them. */
+    int option, paragraph, wrapped;
+    int listing;               /* Scan the term for options it only lists: 1 all of them, 2 those in brackets. */
 } shape;
 
 typedef struct {
     mw_structure *s; mw_document *d;
     row *rows; size_t head, count, read, blanks; int ended;
     size_t last, before;       /* The last two non-blank lines seen. */
-    unsigned last_indent; int last_kind; uint32_t last_term;
+    unsigned last_indent; int last_kind, last_colon; uint32_t last_term;
     uint32_t section, subsection; unsigned here; /* Heading flags in force. */
     int seen, mdoc, body_known;
     block open[DEPTH]; size_t depth;
     sibling siblings[SIBLINGS]; size_t sibling_next;
-    size_t continued; uint32_t continued_term; /* Lines still to come of a term that wraps. */
+    size_t continued; uint32_t continued_term; int continued_listing; /* Lines still to come of a term that wraps. */
     uint32_t group_names[GROUPS]; size_t groups; /* Open brackets in the synopsis. */
 } builder;
 
@@ -167,7 +168,7 @@ static int option_start(const char *p, size_t n) {
     if (!dashes || dashes > 2) return 0;
     if (dashes == n) return 1;
     if (p[dashes] == ' ') return dashes + 1 < n && p[dashes + 1] == ' ';
-    if (is_alnum((unsigned char)p[dashes]) || in("?#@%:,!^_.", p[dashes])) return 1;
+    if (is_alnum((unsigned char)p[dashes]) || in("?#@%:,!^_.$", p[dashes])) return 1;
     return negation(p + dashes, n - dashes) != 0;
 }
 static int lone_dashes(const char *p, size_t n) {
@@ -177,7 +178,7 @@ static int lone_dashes(const char *p, size_t n) {
 }
 /* A list bullet in front of an option: "o   -D, --save-dev: ...". */
 static unsigned bullet_width(const char *p, size_t n) {
-    static const char *const marks[] = {"o", "*", "+o", "\xc2\xb7", "\xe2\x80\xa2", NULL};
+    static const char *const marks[] = {"o", "*", "-", "+o", "\xc2\xb7", "\xe2\x80\xa2", NULL};
     for (size_t m = 0; marks[m]; m++) {
         size_t w = strlen(marks[m]), spaces = 0;
         if (n <= w || strncmp(p, marks[m], w)) continue;
@@ -252,7 +253,16 @@ static void close_blocks(builder *b, unsigned indent, int new_paragraph) {
     while (b->depth) {
         block *top = &b->open[b->depth - 1];
         if (top->paragraph ? !new_paragraph && top->indent <= indent : top->indent < indent) break;
-        for (uint32_t t = top->first; t <= top->last; t++) b->s->terms[t].end = (uint32_t)b->last;
+        /* Terms that nothing is said about are listed by the manual, not defined. */
+        int bare = b->last <= top->term_end;
+        for (uint32_t t = top->first; t <= top->last; t++) if (b->s->terms[t].flags & MW_TERM_INLINE) bare = 0;
+        for (uint32_t t = top->first; t <= top->last; t++) {
+            term_record *term = &b->s->terms[t];
+            term->end = (uint32_t)b->last;
+            if (!bare) continue;
+            term->flags |= MW_TERM_BARE;
+            for (uint32_t k = term->name; k < term->name + term->names; k++) b->s->names[k].level = MW_FOUND_LISTED;
+        }
         b->depth--;
     }
 }
@@ -280,6 +290,8 @@ static void start_heading(builder *b, const row *r, unsigned level) {
     h->title = keep(s, r->text + r->start, length);
     h->flags = (uint8_t)title_flags(s->text + h->title);
     h->parent = level == 2 && b->section != ABSENT ? (uint16_t)b->section : UINT16_MAX;
+    /* Under a synopsis, a subsection that says it describes options does. */
+    if (h->flags & (MW_HEADING_OPTIONS | HEADING_DESCRIPTION)) b->here &= ~(unsigned)MW_HEADING_SYNOPSIS;
     b->here |= h->flags;
     if ((h->flags & MW_HEADING_NAME) && s->name_heading == MW_STRUCTURE_NONE) s->name_heading = s->heading_count;
     if ((h->flags & MW_HEADING_SYNOPSIS) && s->synopsis_heading == MW_STRUCTURE_NONE) s->synopsis_heading = s->heading_count;
@@ -363,7 +375,9 @@ static unsigned usage_option(builder *b, const char *t, unsigned n, unsigned i, 
         add_name(b->s, t + i, name_end - i, t + argument, argument_end - argument, kind, attach, MW_FOUND_LISTED, term, line, flags);
     return p > i ? p : i + 1;
 }
-static void usage(builder *b, const char *t, unsigned n, uint32_t term, size_t line) {
+/* The options a line of usage names. An option term is scanned only inside
+ * its brackets: -extract keypath fmt [-expect type] lists -expect. */
+static void usage(builder *b, const char *t, unsigned n, uint32_t term, size_t line, int bracketed) {
     unsigned i = 0;
     while (i < n) {
         char c = t[i];
@@ -386,7 +400,8 @@ static void usage(builder *b, const char *t, unsigned n, uint32_t term, size_t l
                 i = e;
             }
         } else if (c == ' ' || c == '|' || c == ',') i++;
-        else if ((!i || in(" [({|", t[i - 1])) && option_start(t + i, n - i) && t[i] != '[') i = usage_option(b, t, n, i, term, line);
+        else if ((!i || in(" [({|", t[i - 1])) && option_start(t + i, n - i) && t[i] != '[' && (!bracketed || b->groups))
+            i = usage_option(b, t, n, i, term, line);
         else {
             unsigned from = i;
             while (i < n && !in(" [](){}|", t[i])) i++;
@@ -454,8 +469,22 @@ static int column_cut(const builder *b, const row *r, unsigned D) {
     while (e > r->start && t[e - 1] == ' ') e--;
     if (t[e - 1] == ',' || t[e - 1] == '|') return 0;
     if (D >= 2 && t[D - 2] == ' ') return 1;
-    if (b->mdoc || in("<[{", t[D]) || words(t, D, r->end) < 3) return 0;
-    return !(b->s->styled && lead_end(r) > D);
+    if (in("<[{", t[D]) || words(t, D, r->end) < 3) return 0;
+    /* One space: where the term is styled, its styles must have ended; where
+     * it is not, an mdoc list would have left two spaces. */
+    return b->s->styled && r->style[r->start] ? lead_end(r) <= D : !b->mdoc;
+}
+/* The gap that ends an option term: the first run of two or more spaces that
+ * is not inside a list of alternatives ("-V ,  --version"). */
+static unsigned term_gap(const row *r, unsigned *resume) {
+    unsigned from = r->start, at;
+    while ((at = gap(r->text, from, r->end, resume)) < r->end && in(",|", r->text[at - 1]) &&
+           option_start(r->text + *resume, r->end - *resume)) from = *resume;
+    return at;
+}
+static int all_styled(const row *r, unsigned from, unsigned to) {
+    for (unsigned i = from; i < to; i++) if (is_alnum((unsigned char)r->text[i]) && !r->style[i]) return 0;
+    return 1;
 }
 static int add_spec(spec *specs, size_t *count, const char *prefix, size_t prefix_length, const char *name, size_t length,
                     unsigned argument, unsigned argument_length, unsigned kind, unsigned attach, unsigned flags) {
@@ -502,13 +531,14 @@ static int plain_spec(const builder *b, const row *r, const char *prefix, size_t
         if (placeholder) flags |= MW_NAME_NUMERIC;
     }
     unsigned name_end = p;
-    if (b->s->styled && !prefix_length && !(flags & MW_NAME_NUMERIC) && p - a > 2 && r->style[a] == MW_STYLE_BOLD) {
-        /* A bold name run straight into an underlined placeholder: -Idir. */
-        unsigned q = a;
-        while (q < p && r->style[q] == MW_STYLE_BOLD) q++;
+    if (b->s->styled && !prefix_length && !(flags & MW_NAME_NUMERIC) && p - a > 2 && r->style[a] != MW_STYLE_UNDER) {
+        /* A name run straight into an underlined placeholder: -Idir. */
+        unsigned q = a, signs = a;
+        while (signs < p && in("-+", t[signs])) signs++;
+        while (q < p && r->style[q] == r->style[a]) q++;
         unsigned u = q;
         while (u < p && r->style[u] == MW_STYLE_UNDER) u++;
-        if (q >= a + 2 && q < p && u == p && r->style[q] == MW_STYLE_UNDER) {
+        if (q > signs && q < p && u == p) {
             name_end = q; argument = q; argument_end = e; kind = MW_ARGUMENT_REQUIRED; attach = MW_ATTACH_DIRECT;
         }
     }
@@ -545,7 +575,7 @@ static int plain_spec(const builder *b, const row *r, const char *prefix, size_t
         /* Several plain words after an option are a sentence, not an argument. */
         int brackets = 0;
         for (unsigned k = argument; k < argument_end; k++) if (in("<[]|{", t[k])) brackets = 1;
-        if (!brackets && words(t, argument, argument_end) > 5) return 0;
+        if (!brackets && words(t, argument, argument_end) > 5 && !(b->s->styled && all_styled(r, argument, argument_end))) return 0;
     }
     return add_spec(specs, count, prefix, prefix_length, t + a, name_end - a, argument, argument_end - argument, kind, attach, flags);
 }
@@ -576,6 +606,11 @@ static int alternative(const builder *b, const row *r, unsigned a, unsigned e, s
     }
     return plain_spec(b, r, "", 0, a, e, 0, specs, count);
 }
+/* --no-verify, -no-CAfile, -no_ticket: the name of an option turned off. */
+static int negated(const char *name) {
+    name += strspn(name, "-");
+    return name[0] == 'n' && name[1] == 'o' && (name[2] == '-' || name[2] == '_') && name[3];
+}
 /* Split a term into its alternatives: "-o file, --output=file", "-a | -b",
  * "-o --output outfile". A piece that does not start with an option belongs
  * to the argument before it. Returns 0 when the line is not an option term. */
@@ -590,10 +625,13 @@ static int option_names(const builder *b, const row *r, unsigned from, unsigned 
         unsigned next = 0;
         if (t[i] == '[') bracket = 1;
         if (t[i] == ',' && i + 1 < to && t[i + 1] == ' ') next = i + 2;
+        else if ((t[i] == '|' || t[i] == '/') && !bracket && i > start + 1 && i + 2 < to && t[i + 1] == '-' && t[i - 1] != ' ' &&
+                 (is_alpha((unsigned char)t[i + 2]) || t[i + 2] == '-')) next = i + 1; /* -w|--warnings, -r/--reason */
         else if (t[i] == ',' && i + 2 < to && t[i + 1] == '-' && (is_alpha((unsigned char)t[i + 2]) || (t[i + 2] == '-' && i + 3 < to && is_alpha((unsigned char)t[i + 3])))) next = i + 1;
         else if (t[i] != ' ') continue;
         else if (!strncmp(t + i, " | ", 3)) next = i + 3;
         else if (!strncmp(t + i, " or ", 4)) next = i + 4;
+        else if (!strncmp(t + i, " and ", 5)) next = i + 5;
         else if (!strncmp(t + i, " / ", 3)) next = i + 3;
         else if (i + 2 < to && t[i + 1] == '-' && !bracket && t[token] != '<' && !lone_dashes(t + i + 1, to - i - 1) && i > start) next = i + 1;
         if (t[i] == ' ') token = i + 1;
@@ -616,18 +654,20 @@ static int option_names(const builder *b, const row *r, unsigned from, unsigned 
         for (size_t d = 1; d <= extra; d++) { lo[d] = *lo; lo[d].name[1] = (char)(lo->name[1] + (char)d); }
         *count += extra;
     }
-    /* An alias takes the argument printed after a later one: -m, --max-time <seconds>. */
-    for (size_t k = *count; k-- > 1;) {
-        if (specs[k].kind == MW_ARGUMENT_NONE) continue;
-        for (size_t q = 0; q < k; q++) {
-            if (specs[q].kind != MW_ARGUMENT_NONE || !strncmp(specs[q].name, "--no-", 5)) continue;
-            specs[q].kind = specs[k].kind; specs[q].argument = specs[k].argument; specs[q].argument_length = specs[k].argument_length;
+    /* An alias takes the argument printed after the last one: -m, --max-time
+     * <seconds>. A negation never does, and a longer list is a list of
+     * different options, where each shows its own argument. */
+    size_t donor = *count;
+    while (donor > 1 && negated(specs[donor - 1].name)) donor--;
+    if (donor > 1 && donor <= 5 && specs[donor - 1].kind != MW_ARGUMENT_NONE) {
+        const spec *given = &specs[--donor];
+        for (size_t q = donor; q-- > 0 && specs[q].kind == MW_ARGUMENT_NONE;) {
+            if (negated(specs[q].name)) continue;
+            specs[q].kind = given->kind; specs[q].argument = given->argument; specs[q].argument_length = given->argument_length;
             specs[q].flags |= MW_NAME_INHERITED;
             int word = specs[q].length > 2 || specs[q].name[0] != '-';
-            specs[q].attach = (uint8_t)(specs[k].kind == MW_ARGUMENT_OPTIONAL && !word ? MW_ATTACH_DIRECT :
-                              word ? specs[k].attach : MW_ATTACH_SPACE);
+            specs[q].attach = (uint8_t)(given->kind == MW_ARGUMENT_OPTIONAL && !word ? MW_ATTACH_DIRECT : word ? given->attach : MW_ATTACH_SPACE);
         }
-        break;
     }
     return 1;
 }
@@ -769,6 +809,8 @@ static int other_names(const row *r, shape *out, spec *specs, size_t *count) {
         if (e == at || !next) { pieces = 0; break; }
         pieces++;
     }
+    /* A first word that opens a bracket it does not close is usage, not a name: [file ...]. */
+    if (in("[<({", t[from]) && matching(t, from, first) >= first) return 0;
     if (pieces < 2) { if (!add_key(t, from, first, to, specs, count)) return 0; }
     else for (unsigned at = from; at < to; at = next) {
         unsigned e = piece_end(t, at, to, &next);
@@ -810,7 +852,8 @@ static int other_shape(builder *b, const row *r, shape *out, spec *specs, size_t
             next = ahead(b, ++k);
         out->continued = (unsigned)(k - 1);
         /* Tags stacked over one description, each of them styled. */
-        while (styled && !out->continued && next && !next->blanks && next->record.indent == indent && lead_styled(b, next) && bare_tag(next) && k < 8)
+        while (styled && !out->continued && next && !next->blanks && next->record.indent == indent && lead_styled(b, next) &&
+               (bare_tag(next) || (next->option && !next->oversized && !strstr(next->text + next->start, "  "))) && k < 8)
             next = ahead(b, ++k);
         if (!next || next->blanks) return 0;
         if (next->record.indent > indent) { column = next->record.indent; out->summary_line = next->number; out->summary_column = column; }
@@ -821,32 +864,113 @@ static int other_shape(builder *b, const row *r, shape *out, spec *specs, size_t
     return other_names(r, out, specs, count);
 }
 
+/* A compact list can start right under a paragraph line. It is known by
+ * its layout: a short tag, a gap, and text at the column that the next line
+ * keeps; or a bare term stacked on a line laid out so. */
+static int compact(const builder *b, const row *r, const row *next) {
+    unsigned column = short_tag_column(r), indent = r->record.indent;
+    const row *third = ahead(b, 2);
+    if (!next) return 0;
+    if (column) return next->record.indent == column || (next->option && next->record.indent == indent && short_tag_column(next) == column);
+    if (words(r->text, r->start, r->end) > 2 || in(".,;:", r->text[r->end - 1]) || !next->option || next->blanks || next->record.indent != indent) return 0;
+    column = short_tag_column(next);
+    return third && !third->blanks && (column ? third->record.indent == column || third->record.indent == indent : third->record.indent > indent);
+}
+/* The style stops and plain prose follows: "-o flags numerically specify the
+ * flags ...". A paragraph can start the same way, so a list around the line,
+ * or a capital that starts a sentence of its own, has to say it is a term. */
+static int style_cut(const builder *b, const row *r, unsigned own, const row *next, shape *out) {
+    const char *t = r->text;
+    unsigned indent = r->record.indent, k = r->start, last = 0;
+    for (; k < r->end; k++) {
+        if (r->style[k]) last = k + 1;
+        else if (!in(" ,|[]=<>(){}:.", t[k])) break;
+    }
+    if (!last || k == last || r->end - k < 12 || words(t, k, r->end) < 3) return 0;
+    for (unsigned i = last; i < k; i++) if (t[i] != ' ') return 0;
+    /* A word or two and then another styled option: the term goes on, as
+     * in "--resultset or --resultset-class". */
+    unsigned more = k;
+    while (more < r->end && !r->style[more]) more++;
+    if (more < r->end && words(t, k, more) < 3 && option_start(t + more, r->end - more)) return 0;
+    int listed = own || (next && next->option && next->record.indent == indent) || (b->last_kind == WAS_TERM && b->last_indent == indent) ||
+        (b->depth && b->open[b->depth - 1].indent == indent) || (r->blanks && t[k] >= 'A' && t[k] <= 'Z');
+    for (size_t j = 1; !listed && j < b->count; j++) {
+        const row *c = ahead(b, j);
+        if (c->record.indent < indent || c->number - r->number > NEAR) break;
+        if (c->record.indent == indent && c->blanks && c->option && c->style[c->start]) listed = 1;
+    }
+    if (!listed) return 0;
+    out->end = last; out->description = k;
+    out->paragraph = !own && next && !next->blanks && next->record.indent == indent && !next->option;
+    return 1;
+}
+/* How many lines a term too long for its line runs on to. Each line before
+ * the last is full, or ends in a comma; a full line is followed by the rest
+ * of an argument, not by another option, which would be a term stacked on
+ * it. All are at the term's indent and the description follows, deeper. */
+static size_t wrapped_rows(const builder *b, const row *r) {
+    const row *c = r;
+    for (size_t k = 1; k < 8; k++) {
+        const row *n = ahead(b, k);
+        if (!n || n->blanks || n->oversized) return 0;
+        if (n->record.indent > r->record.indent) return k - 1;
+        if (n->record.indent != r->record.indent || !(c->text[c->end - 1] == ',' || (c->end >= 60 && !n->option))) return 0;
+        if (b->s->styled && r->style[r->start] && !n->style[n->start]) return 0;
+        c = n;
+    }
+    return 0;
+}
+/* Those lines as one. */
+static const row *joined(builder *b, const row *r, size_t more) {
+    row *whole = &b->rows[WINDOW];
+    *whole = *r;
+    for (size_t k = 1; k <= more; k++) {
+        const row *n = ahead(b, k);
+        unsigned m = n->end - n->start;
+        if (whole->end + 1 + m > MW_LINE_BYTES) return NULL;
+        whole->text[whole->end] = ' '; whole->style[whole->end] = 0;
+        memcpy(whole->text + whole->end + 1, n->text + n->start, m); memcpy(whole->style + whole->end + 1, n->style + n->start, m);
+        whole->end += 1 + m;
+    }
+    whole->text[whole->end] = '\0';
+    return whole;
+}
+
 /* Decide whether the current line is an option term and where the term ends. */
 static int option_shape(builder *b, const row *r, shape *out, spec *specs, size_t *count) {
     const char *t = r->text;
-    unsigned indent = r->record.indent, own = 0, resume;
+    unsigned indent = r->record.indent, own = 0, resume, at;
     const row *next = ahead(b, 1), *after = next;
-    int chain = 0, adjacent = !r->blanks && b->last_indent == indent;
+    int chain = 0, flush = 0, styled = b->s->styled && r->style[r->start];
     memset(out, 0, sizeof(*out));
-    out->option = 1;
+    out->option = 1; out->listing = 2;
     if (!r->option || t[r->end - 1] == '\\') return 0;
-    /* A line that continues a paragraph is not a term, unless it is laid out
-     * as a compact list entry: a short tag, a gap, and text at the column
-     * the next line keeps. */
-    if (adjacent && !r->bullet && b->last_kind == WAS_REFUSED) return -1;
-    if (adjacent && !r->bullet && b->last_kind == WAS_TEXT) {
-        unsigned column = short_tag_column(r);
-        if (!column || !next || !(next->record.indent == column ||
-            (next->option && next->record.indent == indent && short_tag_column(next) == column))) return -1;
+    /* A line that continues a paragraph is not a term. A list can still
+     * start right under the line that announces it ("Options:"). */
+    if (!r->blanks && b->last_indent == indent && !r->bullet &&
+        (b->last_kind == WAS_TEXT || b->last_kind == WAS_CANDIDATE || b->last_kind == WAS_REFUSED) &&
+        !(b->last_kind == WAS_TEXT && (b->last_colon || compact(b, r, next)))) return -1;
+    out->start = r->start; out->end = r->end;
+    size_t more = r->bullet ? 0 : wrapped_rows(b, r);
+    if (more) {
+        const row *whole = joined(b, r, more), *below = ahead(b, more + 1);
+        if (!whole || !option_names(b, whole, whole->start, whole->end, specs, count) || !*count) return 0;
+        out->end = whole->end; out->continued = (unsigned)more; out->wrapped = 1;
+        out->column = out->summary_column = below->record.indent; out->summary_line = below->number;
+        return 1;
     }
     /* The description column: the indent of the next line when it is deeper,
      * looking past terms stacked on this one. */
-    for (size_t k = 1; after && after->option && after->record.indent == indent && !after->oversized; chain = 1) after = ahead(b, ++k);
+    size_t stack = 1;
+    for (; after && after->option && after->record.indent == indent && !after->oversized; chain = 1) after = ahead(b, ++stack);
     if (next && next->record.indent > r->start) { own = next->record.indent; after = next; }
     else if (chain && after && after->record.indent > indent) own = after->record.indent;
-    unsigned borrowed = own ? own : sibling_column(b, r);
-    out->start = r->start; out->end = r->end;
-    int styled_lead = b->s->styled && r->style[r->start];
+    /* Lines of options with nothing said about them are a command line, not
+     * terms, unless each stands alone as a short paragraph of its own. */
+    else if (chain && !strstr(ahead(b, stack - 1)->text + ahead(b, stack - 1)->start, "  ") &&
+             !(next->blanks && words(t, r->start, r->end) <= 3 && (!b->s->styled || styled))) chain = 0;
+    unsigned D = own ? own : sibling_column(b, r);
     if (r->bullet) {
         /* "o   -D, --save-dev: text": the term ends at the colon. */
         for (unsigned i = r->start; i < r->end; i++)
@@ -856,52 +980,36 @@ static int option_shape(builder *b, const row *r, shape *out, spec *specs, size_
                 if (out->description == r->end) out->description = 0;
                 break;
             }
-    } else if (column_cut(b, r, borrowed)) {
-        unsigned e = borrowed, at;
+    } else if (column_cut(b, r, D)) {
+        unsigned e = D;
         while (e > r->start && t[e - 1] == ' ') e--;
-        out->end = e; out->description = borrowed;
-        at = gap(t, r->start, e, &resume);
+        out->end = e; out->description = D;
+        at = term_gap(r, &resume);
         if (at < e) { out->end = at; out->description = resume; }
-    } else {
-        unsigned at = gap(t, r->start, r->end, &resume);
-        if (at < r->end) {
-            /* Two spaces after a full stop are sentence spacing. */
-            if (in(".!?;", t[at - 1]) && memchr(t + r->start, ' ', at - r->start)) return 0;
-            out->end = at; out->description = resume;
-        }
+    } else if ((at = term_gap(r, &resume)) < r->end) {
+        /* Two spaces after a full stop are sentence spacing: the line is
+         * prose, unless its styles show where a term stopped before that. */
+        if (!(in(".!?;", t[at - 1]) && memchr(t + r->start, ' ', at - r->start))) { out->end = at; out->description = resume; }
+        else if (!styled || !style_cut(b, r, own, next, out)) return 0;
     }
-    if (styled_lead && !r->bullet && !out->description) {
-        /* The style stops and plain prose follows: "-o flags numerically specify ...". */
-        unsigned k = r->start, last = 0;
-        for (; k < r->end; k++) {
-            if (r->style[k]) last = k + 1;
-            else if (!in(" ,|[]=<>(){}:.", t[k])) break;
-        }
-        int spaces = last && k > last;
-        for (unsigned i = last; spaces && i < k; i++) if (t[i] != ' ') spaces = 0;
-        if (k < r->end && spaces && r->end - k > 12) {
-            /* A paragraph can start this way too; a list around it tells them apart. */
-            int listed = own || (next && next->option && next->record.indent == indent) ||
-                (b->last_kind == WAS_TERM && b->last_indent == indent) ||
-                (b->depth && b->open[b->depth - 1].indent == indent);
-            for (size_t j = 1; !listed && j < b->count; j++) {
-                const row *c = ahead(b, j);
-                if (c->record.indent < indent || c->number - r->number > NEAR) break;
-                if (c->record.indent == indent && c->blanks && c->option && b->s->styled && c->style[c->start]) listed = 1;
-            }
-            if (!listed) return 0;
-            out->end = last; out->description = k;
-            out->paragraph = !own && next && !next->blanks && next->record.indent == indent && !next->option;
-        }
-    }
+    if (styled && !r->bullet && !out->description) style_cut(b, r, own, next, out);
     /* A term needs a description: on its line, below it, or by standing in a
-     * stack of terms that share one. */
-    if (!out->description && !own && !chain && !(b->last_kind == WAS_TERM && b->last_indent == indent)) return 0;
+     * stack of terms that share one. Styles can also set a term apart from a
+     * description that follows at its own indent. */
+    if (!out->description && !own && !chain && !(b->last_kind == WAS_TERM && b->last_indent == indent)) {
+        flush = styled && r->blanks && next && !next->blanks && next->record.indent == indent && !next->option &&
+            !next->style[next->start] && all_styled(r, r->start, r->end);
+        /* Or it stands alone in a list of options: --version, with nothing more to say. */
+        int listed = r->blanks && sibling_column(b, r) && words(t, r->start, r->end) <= 3 && (!b->s->styled || styled);
+        if (!flush && !listed) return 0;
+        out->paragraph = flush;
+    }
     if (!option_names(b, r, out->start, out->end, specs, count)) return 0;
     for (size_t k = 0; k < *count; k++) if (file_mode(specs[k].name, specs[k].length)) return 0;
     out->column = out->description ? out->description : own;
     if (out->description) { out->summary_line = r->number; out->summary_column = out->description; }
     else if (own && after) { out->summary_line = after->number; out->summary_column = after->record.indent; }
+    else if (flush) { out->summary_line = next->number; out->summary_column = indent; }
     if (!*count) {
         if (!lone_term(b, r, out)) return 0;
         memset(&specs[0], 0, sizeof(specs[0]));
@@ -946,19 +1054,20 @@ static void accept(builder *b, const row *r, const shape *shape_, const spec *sp
                      specs[k].kind, specs[k].attach, MW_FOUND_DEFINED, index, r->number, specs[k].flags) != ABSENT) term->names++;
     }
     b->groups = 0;
-    if (shape_->listing) usage(b, r->text + shape_->start, shape_->end - shape_->start, index, r->number);
-    b->continued = shape_->continued; b->continued_term = index;
+    if (shape_->listing) usage(b, r->text + shape_->start, shape_->end - shape_->start, index, r->number, shape_->listing == 2);
+    b->continued = shape_->continued; b->continued_term = index; b->continued_listing = !shape_->wrapped;
+    if (!b->continued) b->groups = 0;
     if (stacked) {
         term->first = s->terms[top->first].line; term->parent = s->terms[top->first].parent;
         term->flags |= MW_TERM_STACKED;
         for (uint32_t k = top->first; k <= top->last; k++) s->terms[k].flags |= MW_TERM_STACKED;
-        top->last = index; top->paragraph = shape_->paragraph;
+        top->last = index; top->paragraph = shape_->paragraph; top->term_end = r->number + shape_->continued;
     } else {
         if (b->depth) term->parent = b->open[b->depth - 1].last;
         if (b->depth < DEPTH) {
             block *opened = &b->open[b->depth++];
             opened->first = opened->last = index; opened->indent = indent;
-            opened->description = shape_->column; opened->paragraph = shape_->paragraph;
+            opened->description = shape_->column; opened->paragraph = shape_->paragraph; opened->term_end = r->number + shape_->continued;
         }
     }
     sibling *kept = &b->siblings[b->sibling_next++ % SIBLINGS];
@@ -971,8 +1080,8 @@ static void classify(builder *b, const row *r) {
     shape found; spec specs[SPECS]; size_t count = 0;
     int synopsis = (b->here & MW_HEADING_SYNOPSIS) != 0, kind = WAS_TEXT;
     if (b->continued) {
-        /* The rest of a usage line that began a term. */
-        if (!r->oversized) usage(b, r->text + r->start, r->end - r->start, b->continued_term, r->number);
+        /* The rest of a line that began a term; of a usage line, it may list more options. */
+        if (!r->oversized && b->continued_listing) usage(b, r->text + r->start, r->end - r->start, b->continued_term, r->number, 0);
         if (!--b->continued) b->groups = 0;
         return;
     }
@@ -984,13 +1093,13 @@ static void classify(builder *b, const row *r) {
          * dscl's does; every other line of it is usage. */
         if (synopsis && term > 0 && !found.description) term = 0;
         if (!term && !r->option && !synopsis) term = other_shape(b, r, &found, specs, &count);
-        if (term > 0) { accept(b, r, &found, specs, count); return; }
+        if (term > 0) { accept(b, found.wrapped ? &b->rows[WINDOW] : r, &found, specs, count); return; }
         if (r->option) kind = term < 0 ? WAS_REFUSED : WAS_CANDIDATE;
     }
     close_blocks(b, indent, r->blanks > 0);
     if (synopsis && !r->oversized) {
         if (r->blanks) b->groups = 0;
-        usage(b, r->text + r->start, r->end - r->start, ABSENT, r->number);
+        usage(b, r->text + r->start, r->end - r->start, ABSENT, r->number, 0);
     }
     b->last_kind = kind;
 }
@@ -1183,7 +1292,7 @@ mw_structure *mw_structure_build(mw_document *document, double deadline, const c
     if (!document || !mw_document_seek(document, 1)) return NULL;
     builder *b = calloc(1, sizeof(*b));
     mw_structure *s = calloc(1, sizeof(*s));
-    row *rows = calloc(WINDOW, sizeof(*rows));
+    row *rows = calloc(WINDOW + 1, sizeof(*rows)); /* The window, and one row to join two lines in. */
     if (!b || !s || !rows) mw_fatal("out of memory");
     b->s = s; b->d = document; b->rows = rows;
     b->section = b->subsection = ABSENT;
@@ -1199,6 +1308,7 @@ mw_structure *mw_structure_build(mw_document *document, double deadline, const c
         const row *r = ahead(b, 0);
         classify(b, r);
         b->seen = 1; b->before = b->last; b->last = r->number; b->last_indent = r->record.indent;
+        b->last_colon = r->text[r->end - 1] == ':';
         b->head = (b->head + 1) % WINDOW; b->count--;
     }
     if (!failed && b->read != s->lines) failed = 1;
@@ -1246,7 +1356,7 @@ int mw_structure_term(const mw_structure *s, size_t index, mw_term *out) {
     out->summary_line = t->summary; out->summary_column = t->column;
     out->heading = wide(t->heading); out->parent = wide(t->parent);
     out->first_name = t->name; out->names = t->names; out->indent = t->indent;
-    out->flags = t->flags & (MW_TERM_OPTION | MW_TERM_NESTED | MW_TERM_STACKED | MW_TERM_INLINE | MW_TERM_CUT);
+    out->flags = t->flags & (MW_TERM_OPTION | MW_TERM_NESTED | MW_TERM_STACKED | MW_TERM_INLINE | MW_TERM_CUT | MW_TERM_BARE);
     return 1;
 }
 int mw_structure_name(const mw_structure *s, size_t index, mw_name *out) {
