@@ -7,6 +7,44 @@ import subprocess
 import time
 
 ROOT = Path(__file__).resolve().parents[2]
+JOINED = 15  # Boundscope takes 16 sources for a target: the harness and these.
+
+
+def joined(directory, compiler, library):
+    """Write the library as at most JOINED files and return their paths.
+
+    Each file holds whole source files, marked with #line so that a finding
+    names the real file. Two sources that give the same name to different
+    static things cannot share a file; the compiler decides which can.
+    """
+    def text(group):
+        return "".join(f'#line 1 "{path}"\n{(ROOT / path).read_text().rstrip()}\n' for path in group)
+
+    def compiles(group):
+        probe = directory / "probe.c"
+        probe.write_text(text(group))
+        done = subprocess.run([compiler, "-std=c11", "-fsyntax-only", f"-I{ROOT / 'src/include'}", f"-I{ROOT / 'vendor/cjson'}",
+                               str(probe)], capture_output=True, text=True)
+        probe.unlink()
+        return done.returncode == 0
+
+    groups = []
+    for path in library:
+        if len(groups) < JOINED:
+            groups.append([path])
+            continue
+        for group in sorted(groups, key=lambda g: (len(g), g[0])):
+            if compiles(group + [path]):
+                group.append(path)
+                break
+        else:
+            raise SystemExit(f"{path} shares static names with every group of sources; rename them so that it can join one")
+    written = []
+    for number, group in enumerate(groups, 1):
+        target = directory / f"library-{number:02}.c"
+        target.write_text(text(group))
+        written.append(str(target.relative_to(ROOT)))
+    return written
 
 
 def main():
@@ -20,7 +58,7 @@ def main():
     directory.mkdir(parents=True, exist_ok=False)
     headers = [str(p.relative_to(ROOT)) for p in sorted((ROOT / "src/include").glob("*.h"))] + ["vendor/cjson/cJSON.h"]
     program = [str(p.relative_to(ROOT)) for p in sorted((ROOT / "src/c").glob("*.c"))] + ["vendor/cjson/cJSON.c"]
-    library = [path for path in program if path != "src/c/main.c"]
+    library = joined(directory, options.compiler, [path for path in program if path != "src/c/main.c"])
     limits = {"build_timeout_ms": 60000, "test_timeout_ms": 10000, "output_bytes": 262144}
     common = {"root": str(ROOT), "language": "c", "headers": headers,
               "include_dirs": ["src/include", "vendor/cjson"], "limits": limits}
@@ -41,7 +79,7 @@ def main():
                               cases=[{"id": name, "args": [name], "stdin": ""} for name in first[9:-2].split()]))
     config = {"schema": "boundscope.targets.v1", "compiler": str(Path(options.compiler).resolve()), "targets": [
         *harnesses,
-        dict(common, id="manwise-protocol", sources=program, cases=[
+        dict(common, id="manwise-protocol", sources=["src/c/main.c", *library], cases=[
             {"id": "discovery", "args": [], "stdin": discovery},
             {"id": "rejected-inputs", "args": [], "stdin": discovery + invalid_tool + '{"a":1,"a":2}\n'},
             {"id": "fragment-at-eof", "args": [], "stdin": '{"jsonrpc":"2.0","id":1'},
