@@ -1,4 +1,8 @@
-"""Measure actual stdio request latency; includes client JSON encoding/decoding."""
+"""Measure actual stdio request latency; includes client JSON encoding/decoding.
+
+Usage: benchmark.py [server options]. Options such as --audit-log FILE go to the
+server, to measure what they cost.
+"""
 import json
 from pathlib import Path
 import platform
@@ -12,7 +16,7 @@ from harness import Session  # noqa: E402
 
 
 def main():
-    with Session(binary="manwise") as session:
+    with Session(binary="manwise", args=sys.argv[1:]) as session:
         uncached = []
         for _ in range(10):
             start = time.perf_counter()
@@ -27,7 +31,7 @@ def main():
             cached.append((time.perf_counter() - start) * 1000)
     print(json.dumps({
         "platform": platform.platform(), "binary_bytes": (ROOT / "build/manwise").stat().st_size,
-        "manual": "man", "requested_lines": 80,
+        "options": sys.argv[1:], "manual": "man", "requested_lines": 80,
         "uncached_requests": len(uncached), "uncached_median_ms": statistics.median(uncached),
         "cached_requests": len(cached), "cached_median_ms": statistics.median(cached),
         "cached_p95_ms": sorted(cached)[949],
