@@ -228,6 +228,38 @@ static int valid_sources(const char *text, size_t size) {
     }
     return count > 0;
 }
+/* Apple's resolver can hide name.3G behind name.3 in the same man3
+ * directory. Only after an explicit subsection lookup failed, add the
+ * exact sibling of a returned base name. Prefer all viewer results. The
+ * loader checks existence, trust, links and bytes as for any candidate. */
+static char *candidates(const mw_fetch *f, const char *out, size_t size) {
+#ifdef __APPLE__
+    if (f->subsection_fallback) {
+        mw_buffer list = {.limit = MW_SOURCE};
+        const char *section = f->want.section;
+        char suffix[sizeof(f->want.topic) + 8];
+        snprintf(suffix, sizeof(suffix), "/man%c/%s.%c", *section, f->want.topic, *section);
+        size_t base = strlen(suffix), extra = strlen(section + 1);
+        if (!mw_append(&list, out, size)) return mw_copy(out);
+        for (const char *p = out; *p; p += *p == '\n') {
+            size_t n = strcspn(p, "\n");
+            /* Match the literal /manN/topic.N suffix, never a redirected
+             * alias, a prefix of the topic or a different section. */
+            if (n >= base && n + extra <= MW_PATH && n + extra + 1 <= MW_SOURCE - list.size &&
+                !memcmp(p + n - base, suffix, base)) {
+                if (list.data[list.size - 1] != '\n') mw_append(&list, "\n", 1);
+                mw_append(&list, p, n);
+                mw_append(&list, section + 1, extra);
+            }
+            p += n;
+        }
+        return list.data;
+    }
+#else
+    (void)f; (void)size;
+#endif
+    return mw_copy(out);
+}
 static const char *failure_message(const char *code) {
     return !strcmp(code, "storage_error") ? "Temporary manual storage failed; no partial page was cached." :
         "Manual lookup exceeded its deadline or diagnostic/source metadata limit; no partial page was cached.";
@@ -276,7 +308,7 @@ static void fetch_advance(mw_server *s, mw_fetch *f) {
         } else if (!(f->text = tmpfile())) { /* Unnamed, and closed in every child that starts a program. */
             supply.code = "storage_error"; supply.message = failure_message("storage_error");
         } else {
-            f->sources = mw_copy(out);
+            f->sources = candidates(f, out, p->out.size);
             mw_process_free(p);
             if (mw_fetch_start(s, f, 3)) return;
             supply.code = "backend_unavailable"; supply.message = "Cannot start the process that reads manual files.";

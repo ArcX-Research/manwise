@@ -77,6 +77,19 @@ class SourceTests(unittest.TestCase):
         (self.root / "man1").mkdir()
         self.addCleanup(self.directory.cleanup)
 
+    def test_exact_subsection_beside_a_base_manual(self):
+        self.page("man3/wise.3", ".TH WISE 3\n.SH NAME\nwise - base manual\n")
+        exact = self.page("man3/wise.3G", ".TH WISE 3G\n.SH NAME\nwise - extended manual\n")
+        with Session(binary="manwise", args=["--manpath", str(self.root)]) as client:
+            data = client.tool("read_manual", topic="wise", section="3G")["structuredContent"]
+            self.assertIn("extended manual", data["text"])
+            self.assertEqual(data["section"], "3G")
+            self.assertEqual(data["source_sha256"], hashlib.sha256(exact.read_bytes()).hexdigest())
+            missing = client.tool("read_manual", topic="wise", section="3None")
+            self.refused(missing, "not_found")
+        exact.chmod(0o666)
+        self.refused(read(self.root, "--source-trust", "user", section="3G"), "untrusted_source")
+
     def page(self, relative, text=PAGE):
         path = self.root / relative
         path.parent.mkdir(parents=True, exist_ok=True)
