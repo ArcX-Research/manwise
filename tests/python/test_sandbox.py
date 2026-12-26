@@ -227,6 +227,24 @@ class IncludeTests(Manuals):
 class LinkedManualTests(Manuals):
     """Where manuals are links to files kept elsewhere, finding them takes reading those files."""
 
+    def test_linked_section_directory_keeps_its_pages_readable(self):
+        before = doctor("--manpath", str(self.root))["sandbox"]
+        if before["resolver"]["level"] != "full":
+            self.skipTest("requires a resolver with restricted reads")
+        store = self.base / "store/share/man/man1"
+        store.mkdir(parents=True)
+        (store / "kept.1").write_text(page("kept", INSIDE))
+        (self.root / "man1").rmdir()
+        (self.root / "man1").symlink_to(store, target_is_directory=True)
+        after = doctor("--manpath", str(self.root))["sandbox"]
+        self.assertEqual([after[role]["level"] for role in ("resolver", "loader", "formatter")],
+                         ["writes", "full", "full"], after)
+        self.assertIn("man1", after["resolver"]["reason"])
+        self.assertEqual(after["require_met"], before["require_met"])
+        result, _ = read(self.root, topic="kept")
+        self.assertFalse(result["isError"], result)
+        self.assertIn(INSIDE, result["structuredContent"]["text"])
+
     def test_resolver_reads_are_limited_only_where_no_manual_links_elsewhere(self):
         (self.root / "man1/plain.1").write_text(page("plain", INSIDE))
         (self.root / "man1/alias.1").symlink_to("plain.1")

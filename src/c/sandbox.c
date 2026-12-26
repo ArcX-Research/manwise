@@ -367,6 +367,14 @@ static const char *const root_files[] = {"/etc/nsswitch.conf", "/etc/passwd", NU
 #define LINK_ENTRIES 400000U /* A full distribution installs some 100000 manual files. */
 #define LINK_MS 1000.0
 #define LINK_TREES 96U
+static int outside_trees(const char *path, char *const *trees, size_t count) {
+    char *real = realpath(path, NULL);
+    if (!real) return 0; /* A broken link has no readable destination. */
+    int inside = 0;
+    for (size_t i = 0; i < count && !inside; i++) inside = beneath(trees[i], real);
+    free(real);
+    return !inside;
+}
 static int links_leave(const char *directories, char *example, size_t size) {
     char *trees[LINK_TREES], path[MW_PATH + 1], link[2 * MW_PATH + 2], target[MW_PATH + 1];
     size_t count = 0, manuals, seen = 0;
@@ -390,6 +398,15 @@ static int links_leave(const char *directories, char *example, size_t size) {
             if (++seen > LINK_ENTRIES || mw_now() >= until) { leaves = -1; break; }
             int n = snprintf(path, sizeof(path), "%s/%s", trees[t], section->d_name);
             if (strncmp(section->d_name, "man", 3) || n < 0 || (size_t)n >= sizeof(path)) continue;
+            /* Package managers can link the whole section directory. Its
+             * regular pages would be invisible to a page-link-only scan. */
+            if ((section->d_type == DT_LNK || section->d_type == DT_UNKNOWN) &&
+                mw_section_directory(section->d_name, strlen(section->d_name)) &&
+                outside_trees(path, trees, count)) {
+                first_line(path, example, size);
+                leaves = 1;
+                break;
+            }
             DIR *pages = opendir(path);
             while (pages && !leaves && (page = readdir(pages))) {
                 if (++seen > LINK_ENTRIES || (!(seen & 1023U) && mw_now() > until)) { leaves = -1; break; }
@@ -399,12 +416,10 @@ static int links_leave(const char *directories, char *example, size_t size) {
                 target[length] = '\0';
                 if (!strchr(target, '/')) continue; /* Another name for a page in the same directory. */
                 n = snprintf(link, sizeof(link), "%s/%s", path, page->d_name);
-                char *real = n < 0 || (size_t)n >= sizeof(link) ? NULL : realpath(link, NULL);
-                if (!real) continue; /* It leads nowhere. */
-                int inside = 0;
-                for (size_t i = 0; i < count && !inside; i++) inside = beneath(trees[i], real);
-                if (!inside) { leaves = 1; first_line(link, example, size); }
-                free(real);
+                if (n >= 0 && (size_t)n < sizeof(link) && outside_trees(link, trees, count)) {
+                    leaves = 1;
+                    first_line(link, example, size);
+                }
             }
             if (pages) closedir(pages);
         }
