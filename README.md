@@ -78,13 +78,79 @@ For regular use, add this instruction to your project's agent guide:
 > manual you used, and check that it matches the program and computer we are
 > working on.
 
+## What your AI agent can ask
+
+Manwise gives your AI agent five tools. Each one reads manuals; none runs a
+command.
+
+| Tool | The question it answers |
+|---|---|
+| `search_manuals` | Which manuals are about these words? |
+| `outline_manual` | What parts does this manual have? |
+| `lookup_options` | What does this option do, and does it take a value? |
+| `read_manual` | What does this part of the manual say? |
+| `find_in_manual` | Where does the manual mention this text? |
+
+You can ask the same questions yourself, without an AI app. To search:
+
+```sh
+./build/manwise call search_manuals '{"query": "copy files", "limit": 3}'
+```
+
+On macOS the first result is the `cp` manual:
+
+```json
+"topic": "cp",
+"section": "1",
+"description": "copy files",
+```
+
+Commands are listed before programming and other manuals. `next_start` in the
+result gives the position of the next result, when there are more.
+
+To look up one option:
+
+```sh
+./build/manwise call lookup_options '{"topic": "curl", "names": ["--max-time"], "limit": 3}'
+```
+
+The result holds the entry that describes the option and says that it takes a
+value in the next word:
+
+```json
+"term": "-m, --max-time <fractional seconds>",
+"argument": "required",
+"next_word": "argument"
+```
+
+Options can be given as you would type them: `-xzf`, `-n5` or `--max-time=5`.
+An option the manual does not describe comes back with `"found": "absent"`
+and up to three similar names. That says what this computer's manual holds.
+It does not prove that the program rejects the option.
+
+To see the parts of a long manual before reading one of them:
+
+```sh
+./build/manwise call outline_manual '{"topic": "ls", "limit": 4}'
+```
+
+The result gives the manual's name line (`ls - list directory contents` on
+macOS), its synopsis, and each heading with the lines it covers. Pass those
+line numbers to `read_manual` as `start_line`.
+
+`manwise call` exits with 0 when the tool answered, 1 when the tool reported
+an error such as `not_found`, and 2 when the request itself was not valid.
+
 ## Which manuals can it read?
 
 The manuals come from the computer running Manwise. Check that they describe
 the version of the program you are using.
 
-If a search finds nothing, ask for a manual by name. The list of searchable
-manuals may be missing or out of date.
+A search uses your computer's list of manuals, which may be missing or out of
+date. It also looks for a manual named exactly like each word you gave, so
+`rsync` is found even when the list does not have it. When there is no list at
+all, as in many containers, the result says `"index": "unavailable"`: ask for
+the manual by name instead.
 
 To use a particular folder of manuals, replace the example below with that
 folder's full path:
@@ -108,8 +174,8 @@ Follow `next_start_line` to read it in full; individual replies remain bounded
 and paginated. Temporary files are released when a cached page is replaced or
 Manwise closes, including after cancellation and disconnects.
 
-The manual viewer still has a lookup deadline (five seconds by default; use
-`--timeout-ms 10000` for a slower formatter). Available temporary disk space
+Each request has a deadline (five seconds by default; use
+`--timeout-ms 10000` for a slower computer). Available temporary disk space
 also limits what can be read. A timeout or storage failure returns an error;
 partial manuals are never cached as complete pages.
 
