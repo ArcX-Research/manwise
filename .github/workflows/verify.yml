@@ -4,6 +4,11 @@ name: Verify
 on:
   workflow_dispatch:
   workflow_call:
+    inputs:
+      package_tag:
+        description: Also package the tested Apple silicon binary for this release
+        type: string
+        default: ""
 
 permissions:
   contents: read
@@ -58,16 +63,14 @@ jobs:
           if-no-files-found: warn
           retention-days: 14
 
+  # Use one Apple silicon runner for the whole check. Waiting in three
+  # separate queues can exhaust the hosted runner allocation window.
   macos:
-    name: macOS 26 ARM64, Apple Clang, ${{ matrix.check }}
+    name: macOS 26 ARM64, Apple Clang
     runs-on: macos-26
-    timeout-minutes: 45
-    strategy:
-      fail-fast: false
-      # Leave a Mac available for packaging while these checks run.
-      max-parallel: 1
-      matrix:
-        check: [native, sanitize]
+    timeout-minutes: 60
+    env:
+      MACOSX_DEPLOYMENT_TARGET: "12.0"
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -76,14 +79,28 @@ jobs:
         with:
           python-version: '3.12'
       - name: Test, check hardening and analyze
-        if: matrix.check == 'native'
-        run: make -j3 test check-hardening analyze
+        run: |
+          test "$(uname -m)" = arm64
+          make -j3 test check-hardening analyze CFLAGS=-O2
       - name: Check both protocol modes with the official MCP client
-        if: matrix.check == 'native'
         run: |
           python3 -m venv .venv
           .venv/bin/python -m pip install -r tests/python/requirements.txt
           make test-sdk PYTHON=.venv/bin/python
       - name: Test with ASan and UBSan
-        if: matrix.check == 'sanitize'
         run: make -j3 sanitize
+      - name: Package the verified Apple silicon binary
+        if: inputs.package_tag != ''
+        env:
+          TAG: ${{ inputs.package_tag }}
+          REPOSITORY: ${{ github.repository }}
+        run: |
+          python3 scripts/python/package.py --release-tag "$TAG" --repository "$REPOSITORY"
+          cp build/manwise dist/manwise-macos-arm64
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: inputs.package_tag != ''
+        with:
+          name: binary-macos-arm64
+          path: dist/
+          if-no-files-found: error
+          retention-days: 7
