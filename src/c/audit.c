@@ -330,7 +330,7 @@ cJSON *mw_audit_finish(mw_server *s, const cJSON *id, const cJSON *data, int err
     a->unrecorded++;
     complain(a, problem, "a tool call was refused");
     char message[320];
-    snprintf(message, sizeof(message), "Manwise could not write its audit log (%s), so this call was refused and no manual text "
+    snprintf(message, sizeof(message), "manwise could not write its audit log (%s), so this call was refused and no manual text "
              "was returned. Tell the user that the audit log needs attention; do not work around it.", problem);
     cJSON *refusal = cJSON_CreateObject();
     mw_str(refusal, "status", "error"); mw_str(refusal, "code", "audit_error"); mw_str(refusal, "message", message);

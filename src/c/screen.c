@@ -390,7 +390,7 @@ static void prompt(screen *s, int top, int home) {
     int w = b->cols;
     if (!home) {
         char label[64];
-        field(s, top, 3, 8, BRAND, "Manwise");
+        field(s, top, 3, 8, BRAND, "manwise");
         field(s, top, 12, 1, RULE, "·");
         field(s, top, 15, 18, TITLE, b->check ? "Check a command" : "Manuals");
         target(s, UI_KEY, 14, top, 3, 7, 1);
@@ -434,7 +434,7 @@ static void masthead(screen *s, int row) {
     field(s, row + 1, x + 16, 1, FOLD, "▌");
     field(s, row + 2, x, 1, FOLD, "▝");
     field(s, row + 2, x + 16, 1, FOLD, "▘");
-    field(s, row, x + 20, 7, TITLE, "Manwise");
+    field(s, row, x + 20, 7, TITLE, "manwise");
     field(s, row, x + 27, 3, GOLD, "(1)");
     field(s, row + 2, x + 20, 20, b->index_error ? WARN : MUTED, label);
 }
@@ -1020,7 +1020,7 @@ static void header(screen *s) {
     mw_browser *b = s->b;
     int width = b->cols;
     if (b->view == BROWSE && !b->help) { prompt(s, 1, 0); return; }
-    field(s, 1, 2, 10, BRAND, " Manwise ");
+    field(s, 1, 2, 10, BRAND, " manwise ");
     field(s, 1, 12, 1, RULE, "·");
     target(s, UI_KEY, 14, 1, 3, 7, 1);
     if (b->help) {
@@ -1488,11 +1488,11 @@ int mw_browser_draw(mw_browser *b) {
     b->terminal_width = cols; b->terminal_height = rows;
     b->offset = s.dy; b->height = b->rows; b->split_col = 0;
     if (b->cols < 40 || b->rows < 10) {
-        field(&s, 1, 1, b->cols, TITLE, "Manwise · Resize to 40×10");
+        field(&s, 1, 1, b->cols, TITLE, "manwise · Resize to 40×10");
         field(&s, 2, 1, b->cols, MUTED, "Ctrl-Q Quit");
     } else if (compact) {
         if (s.box >= 5) masthead(&s, 1);
-        else field(&s, 1, (b->cols - 10) / 2 + 1, 10, BRAND, "Manwise(1)");
+        else field(&s, 1, (b->cols - 10) / 2 + 1, 10, BRAND, "manwise(1)");
         frame(&s, s.box);
         if (b->chat.stage) chat(&s);
         else if (b->action) commands(&s);

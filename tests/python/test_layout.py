@@ -38,12 +38,11 @@ class LayoutTests(unittest.TestCase):
         self.assertTrue(frames, label)
         for frame in frames:
             plain = re.sub(r"\x1b\[[0-9;]*m", "", frame.decode())
-            if "Working" in plain and "Manwise" not in plain:
+            if "Working" in plain and "manwise" not in plain:
                 self.assertNotIn("\x1b[2K", plain)
                 self.assertLess(len(frame), 180)
                 continue
-            self.assertIn("Manwise", plain)
-            self.assertIn("(1)", plain)
+            self.assertRegex(plain, r"manwise(?:\x1b\[\d+;\d+H)?\(1\)")
             borders = re.findall(r"\x1b\[(\d+);(\d+)H(╭─+╮)", plain)
             self.assertEqual(len(borders), 1, label)
             row, col, border = borders[0]

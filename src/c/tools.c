@@ -218,7 +218,7 @@ int mw_arguments(mw_server *s, mw_call *c, const cJSON *args, const char *const 
         for (const char *p = v->string; *p && n < sizeof(name) - 3; p++)
             name[n++] = (unsigned char)*p < 32 || (unsigned char)*p > 126 || *p == '"' ? '?' : *p;
         name[n++] = '"'; name[n++] = '.'; name[n] = '\0';
-        return invalid(s, c, name, "Check the tool schema. Manwise reads manual topics and never runs a proposed command.");
+        return invalid(s, c, name, "Check the tool schema. manwise reads manual topics and never runs a proposed command.");
     }
     return 1;
 }

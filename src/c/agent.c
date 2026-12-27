@@ -301,7 +301,7 @@ int mw_agent_start(mw_agent *a, const char *prompt, mw_agent_host host) {
     if (a->path[0] != '/' || (a->provider != 0 && a->provider != 1))
         return failed(a, "Could not start the AI agent.");
     char *config = registration(a->provider, host);
-    if (!config) return failed(a, "Could not connect the AI agent to this Manwise installation.");
+    if (!config) return failed(a, "Could not connect the AI agent to this manwise installation.");
     int started = launch(a, prompt, NULL, config);
     free(config);
     return started;

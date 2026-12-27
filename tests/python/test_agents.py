@@ -221,7 +221,7 @@ class AgentTests(unittest.TestCase):
         turn = json.loads((self.root / "turn").read_text())
         turn["server"] = self.registration(provider, turn["args"], model, effort)
         self.assertIn(question, turn["prompt"])
-        self.assertTrue(turn["prompt"].startswith("Help with a terminal task. Use Manwise"))
+        self.assertTrue(turn["prompt"].startswith("Help with a terminal task. Use manwise"))
         self.assertIn("manwise_local", turn["prompt"])
         self.assertNotIn("Do not use tools", turn["prompt"])
         self.assertLessEqual(len(turn["prompt"].encode()), 16384)

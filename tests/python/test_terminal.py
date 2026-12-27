@@ -38,7 +38,7 @@ class TerminalTests(unittest.TestCase):
         )
         self.addCleanup(self.cleanup_process)
         self.pending = b""
-        self.expect(b"Manwise")
+        self.expect(b"manwise")
         self.assertFalse(termios.tcgetattr(self.slave)[3] & (termios.ECHO | termios.ICANON))
 
     def cleanup_process(self):
@@ -105,6 +105,7 @@ class TerminalTests(unittest.TestCase):
 
     def test_empty_command_check_offers_a_mode_switch(self):
         self.start("browse", *UNCONFINED, size=(10, 40))
+        self.assertEqual(self.expect(b"(1)"), b"")  # Compact title is a single field.
         self.press(b"\t", b"Check a command")
         self.expect(b"Tab")
         self.expect(b"search")
@@ -419,7 +420,7 @@ class TerminalTests(unittest.TestCase):
         self.press(b"\x1b", b"Line 1 of 9")
         self.press(b"s", b"Host")
         self.press(b"\x1b[F", b"Footer")
-        self.expect(b"Manwise")
+        self.expect(b"Manwise")  # Original footer of the demo(5) fixture.
         self.press(b"\x1bOP", b"Keyboard shortcuts")
         self.press(b"\x1b", b"Footer")
         self.press(b"\x1b[H", b"Host")

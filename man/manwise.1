@@ -1,4 +1,4 @@
-.TH MANWISE 1 "December 27, 2026" "Manwise 0.2.1" "User Commands"
+.TH MANWISE 1 "December 27, 2026" "manwise 0.2.2" "User Commands"
 .SH NAME
 manwise \- check command options and read installed system manuals
 .SH SYNOPSIS
@@ -31,7 +31,7 @@ manwise \- check command options and read installed system manuals
 .B manwise audit-verify
 .I file
 .SH DESCRIPTION
-Manwise searches installed manuals in a terminal and gives an AI agent
+manwise searches installed manuals in a terminal and gives an AI agent
 read access to the same manuals over MCP.
 With no arguments and two terminal streams, it opens the browser.
 With redirected input or output, or with
@@ -70,7 +70,7 @@ Enter sends a question through the selected CLI.
 If no AI agent is selected, Enter on a model sends the pending draft.
 Clicking a model keeps the draft editable.
 The CLI uses its own tools and permissions in the current directory.
-It may run commands or edit files without further confirmation from Manwise.
+It may run commands or edit files without further confirmation from manwise.
 Use trusted projects and CLIs. The provider may receive project data
 and charge for use.
 Ask for the command to print the working directory to get pwd.
@@ -80,7 +80,7 @@ Keep secrets out of prompts. Before typing, press Ctrl-V to preview the
 AI agent, manual setting and history. Press it again for the CLI path and
 instructions. With a draft, Ctrl-V previews the matching manual reference
 and a second press shows the exact prompt. Esc returns to editing.
-Manwise waits for the AI agent to finish without a time limit.
+manwise waits for the AI agent to finish without a time limit.
 Esc cancels a pending request and restores the draft.
 Completed changes remain in place.
 Use Page Up and Page Down or the mouse wheel to scroll through long replies.
@@ -106,8 +106,8 @@ the reply and restores your draft.
 Ctrl-L opens replies from this session, newest first.
 Left and Right move to older and newer replies. Esc restores the draft.
 Browsing does not send any text to the AI agent.
-Questions and replies stay in a private temporary file until Manwise exits.
-Manwise styles headings, lists, code and short two-column tables.
+Questions and replies stay in a private temporary file until manwise exits.
+manwise styles headings, lists, code and short two-column tables.
 Ctrl-Y copies the selection or the displayed reply without soft line breaks.
 Replies shown in parts keep their original Markdown.
 Ctrl-Y copies the current part when nothing is selected.

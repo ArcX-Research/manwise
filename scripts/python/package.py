@@ -29,7 +29,7 @@ def describe(binary):
     result = json.loads(reply.stdout)["result"]
     info = result["_meta"]["io.modelcontextprotocol/serverInfo"]
     if info["name"] != "manwise" or not re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+", info["version"]):
-        raise ValueError("expected a Manwise build with a numeric major.minor.patch version")
+        raise ValueError("expected a manwise build with a numeric major.minor.patch version")
     tools = [{"name": t["name"], "description": t["description"]} for t in result["tools"]]
     return info["version"], tools
 
@@ -88,7 +88,7 @@ def package(binary, output, repository, release_tag):
         description = f"Check command options and read installed manuals on {target} with an AI agent."
         bundle = staging / f"manwise-{version}-{target}.mcpb"
         manifest = {
-            "manifest_version": "0.3", "name": "manwise", "display_name": "Manwise",
+            "manifest_version": "0.3", "name": "manwise", "display_name": "manwise",
             "version": version, "description": description,
             "author": {"name": "ArcX Research"}, "license": "MIT", "homepage": home,
             "compatibility": {"platforms": [sys.platform]},
@@ -105,7 +105,7 @@ def package(binary, output, repository, release_tag):
         # Registry packages have no CPU selector. Use a distinct identity per target.
         registry = {
             "$schema": SCHEMA, "name": f"io.github.{owner.lower()}/manwise-{target}",
-            "title": f"Manwise ({target})", "version": version, "description": description,
+            "title": f"manwise ({target})", "version": version, "description": description,
             "repository": {"source": "github", "url": home},
             "packages": [{"registryType": "mcpb", "transport": {"type": "stdio"},
                           "identifier": f"{home}/releases/download/{quote(tag, safe='')}/{bundle.name}",
@@ -122,7 +122,7 @@ def package(binary, output, repository, release_tag):
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--binary", type=Path, default=ROOT / "build/manwise", help="trusted native Manwise build")
+    parser.add_argument("--binary", type=Path, default=ROOT / "build/manwise", help="trusted native manwise build")
     parser.add_argument("--output", type=Path, default=ROOT / "dist", help="output directory for this target")
     parser.add_argument("--release-tag", help="use this GitHub release tag and name the registry file after the bundle")
     parser.add_argument("--repository", default=REPO, help="GitHub OWNER/NAME hosting the release assets")
@@ -130,4 +130,4 @@ if __name__ == "__main__":
     try:
         package(args.binary.resolve(), args.output.resolve(), args.repository, args.release_tag)
     except (OSError, ValueError, KeyError, subprocess.SubprocessError) as error:
-        parser.exit(1, f"Cannot package Manwise: {error}\n")
+        parser.exit(1, f"Cannot package manwise: {error}\n")

@@ -13,7 +13,7 @@ static const char instructions[] =
     "Missing documentation is inconclusive.";
 
 static cJSON *server_info(void) {
-    cJSON *r = cJSON_CreateObject(); mw_str(r, "name", "manwise"); mw_str(r, "title", "Manwise"); mw_str(r, "version", MW_VERSION);
+    cJSON *r = cJSON_CreateObject(); mw_str(r, "name", "manwise"); mw_str(r, "title", "manwise"); mw_str(r, "version", MW_VERSION);
     mw_str(r, "description", "Reads the manuals installed on this machine."); return r;
 }
 static cJSON *capabilities(void) {

@@ -14,7 +14,7 @@ static void cleanup(void) {
     mw_engine_free(&server); mw_buffer_free(&server.output); free(server.manpath);
 }
 static const char help[] =
-    "Manwise - Search and read installed system manuals\n\n"
+    "manwise - Search and read installed system manuals\n\n"
     "Usage: manwise browse [OPTIONS] [--] [QUERY...]\n"
     "       manwise [serve] [OPTIONS]\n"
     "       manwise call TOOL ['{JSON arguments}'] [OPTIONS]\n"
@@ -183,7 +183,7 @@ int main(int argc, char **argv) {
         puts(text); free(text); cJSON_Delete(root); return 0;
     }
     /* doctor still describes a host whose viewer is missing. */
-    if (!report && (access(MW_MAN, X_OK) || access(MW_FORMATTER, X_OK))) mw_fatal("install the system man command and its formatter before starting Manwise");
+    if (!report && (access(MW_MAN, X_OK) || access(MW_FORMATTER, X_OK))) mw_fatal("install the system man command and its formatter before starting manwise");
     int interactive = browse && sandbox == MW_SANDBOX_AUTO;
     if (!interactive) {
         mw_sandbox_select(&server, sandbox);

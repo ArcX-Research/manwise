@@ -72,7 +72,7 @@ class ProtocolTests(unittest.TestCase):
                 result = s.call("initialize", {"protocolVersion": asked, "capabilities": {},
                                                "clientInfo": {"name": "tests", "version": "1"}})["result"]
                 self.assertEqual(result["protocolVersion"], answered)
-                self.assertEqual((result["serverInfo"]["name"], result["serverInfo"]["title"]), ("manwise", "Manwise"))
+                self.assertEqual((result["serverInfo"]["name"], result["serverInfo"]["title"]), ("manwise", "manwise"))
                 self.assertNotIn("resultType", result)
                 self.assertIn("result", s.call("ping"))  # Allowed before the handshake completes.
                 self.assertEqual(s.call("tools/list")["error"]["code"], -32602)

@@ -20,7 +20,7 @@
 #include <stdio.h>
 #include <sys/types.h>
 
-#define MW_VERSION "0.2.1"
+#define MW_VERSION "0.2.2"
 #define MW_MODERN "2026-07-28"
 #define MW_LEGACY "2025-11-25"
 #ifndef MW_MAN

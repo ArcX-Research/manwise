@@ -45,6 +45,7 @@ class PackageTests(unittest.TestCase):
             with zipfile.ZipFile(bundle) as archive:
                 self.assertEqual(sorted(archive.namelist()), ["LICENSE", "manifest.json", "server/manwise", "vendor/cjson/LICENSE"])
                 manifest = json.loads(archive.read("manifest.json"))
+                self.assertEqual(manifest["display_name"], "manwise")
                 self.assertEqual(manifest["compatibility"]["platforms"], [sys.platform])
                 self.assertEqual(manifest["version"], registry["version"])
                 server = manifest["server"]
@@ -76,6 +77,7 @@ class PackageTests(unittest.TestCase):
             registry = json.loads(metadata.read_bytes())
             self.assertEqual(registry["version"], version)
             target = registry["name"].split("/")[-1]
+            self.assertEqual(registry["title"], f"manwise ({target.removeprefix('manwise-')})")
             self.assertEqual(registry["name"], f"io.github.example-team/{target}")
             self.assertEqual(bundle.stem, target.replace("manwise-", f"manwise-{version}-", 1))
             [package] = registry["packages"]

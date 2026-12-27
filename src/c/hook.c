@@ -56,7 +56,7 @@ static void feedback(const cJSON *data, const char *event) {
             const char *option = mw_string(mw_get(v, "option"));
             if (!mw_topic(topic) || !mw_section(section) || !label(option)) continue;
             char line[320];
-            int n = snprintf(line, sizeof(line), "Manwise found no entry for %s in %s(%s).", option, topic, section);
+            int n = snprintf(line, sizeof(line), "manwise found no entry for %s in %s(%s).", option, topic, section);
             if (n <= 0 || (size_t)n >= sizeof(line) || !mw_append(&note, line, (size_t)n)) break;
             const cJSON *closest = mw_get(v, "closest");
             for (const cJSON *a = closest ? closest->child : NULL; a; a = a->next) {
