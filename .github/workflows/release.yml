@@ -37,7 +37,7 @@ jobs:
           version=$(awk -F'"' '/^#define MW_VERSION / {print $2}' src/include/manwise.h)
           [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
           echo "tag=v$version" >> "$GITHUB_OUTPUT"
-          if [[ "$GITHUB_REF_TYPE" == tag ]]; then
+          if [[ "$GITHUB_EVENT_NAME" == push && "$GITHUB_REF_TYPE" == tag ]]; then
             if [[ "$GITHUB_REF_NAME" == "v$version" ]]; then
               test "$(gh api "repos/$GITHUB_REPOSITORY/commits/main" --jq .sha)" = "$GITHUB_SHA"
               echo "publish=true" >> "$GITHUB_OUTPUT"
@@ -205,10 +205,41 @@ jobs:
           if-no-files-found: error
           retention-days: 7
 
+  wsl:
+    name: Ubuntu 24.04 on Windows (WSL 2, x86_64)
+    needs: [version, checksums]
+    runs-on: windows-2025
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: packages
+          path: dist
+      - uses: Vampire/setup-wsl@4c48163d9f981914dd8caa0fc335fe19cca5bff4 # v7.2.0
+        with:
+          distribution: Ubuntu-24.04
+          use-cache: 'false'
+          wsl-shell-user: tester
+      - name: Verify and run the packaged Linux binary
+        shell: wsl-bash_Ubuntu-24.04 {0}
+        working-directory: dist
+        env:
+          WSLENV: MANWISE_TAG
+          MANWISE_TAG: ${{ needs.version.outputs.tag }}
+        run: |
+          sha256sum --check --strict SHA256SUMS
+          dir=$(mktemp -d)
+          trap 'rm -rf "$dir"' EXIT
+          install -m 755 manwise-linux-x86_64 "$dir/manwise"
+          test "$("$dir/manwise" --version)" = "manwise ${MANWISE_TAG#v}"
+          "$dir/manwise" client-config | grep -F "$dir/manwise"
+
   attest:
     name: Attest tested artifacts
     if: needs.version.outputs.publish == 'true'
-    needs: [version, verify, checksums]
+    needs: [version, verify, checksums, wsl]
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     permissions:
@@ -327,8 +358,11 @@ jobs:
           fi
           (cd dist && sha256sum --check --strict SHA256SUMS)
           file=repos/asheux/homebrew-tap/contents/Formula/manwise.rb
-          current=$(gh api "$file" --jq .sha)
+          test "$(gh api "repos/$GITHUB_REPOSITORY/releases/latest" --jq .tag_name)" = "$TAG"
+          current=$(gh api "${file%/*}" --jq '.[] | select(.name == "manwise.rb") | .sha')
           if [[ "$current" != "$(git hash-object dist/manwise.rb)" ]]; then
-            gh api --method PUT "$file" -f sha="$current" -f message="chore(manwise): update to $TAG" \
+            args=()
+            if [[ -n "$current" ]]; then args=(-f sha="$current"); fi
+            gh api --method PUT "$file" "${args[@]}" -f message="chore(manwise): update to $TAG" \
               -f content="$(base64 -w0 dist/manwise.rb)" --silent
           fi
