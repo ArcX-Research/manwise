@@ -1,4 +1,7 @@
 /* cases: shape trust walk outside includes packed limits loader */
+#if defined(__linux__) && !defined(_GNU_SOURCE)
+#define _GNU_SOURCE /* glibc declares memmem with GNU extensions on Debian 12. */
+#endif
 #undef NDEBUG /* These checks are assertions: they must never be compiled out. */
 #include "sandbox.h"
 #include <assert.h>

@@ -209,9 +209,10 @@ int mw_phrase_set(mw_phrase *p, const char *query) {
     size_t m = strlen(query);
     p->size = 0;
     if (!m || m > sizeof(p->text)) return 0;
-    for (size_t i = 0; i < m; i++) p->text[i] = fold((unsigned char)query[i]);
+    p->text[0] = fold((unsigned char)query[0]);
     p->back[0] = 0;
     for (size_t i = 1, k = 0; i < m; i++) {
+        p->text[i] = fold((unsigned char)query[i]);
         while (k && p->text[i] != p->text[k]) k = p->back[k - 1];
         if (p->text[i] == p->text[k]) k++;
         p->back[i] = (unsigned short)k;

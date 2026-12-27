@@ -16,7 +16,7 @@ BASE = "https://github.com/ArcX-Research/manwise/releases/download"
 
 class InstallerTests(unittest.TestCase):
     def setUp(self):
-        tmp = tempfile.TemporaryDirectory(prefix="manwise installer ")
+        tmp = tempfile.TemporaryDirectory(prefix="manwise installer ", dir=BUILD)
         self.addCleanup(tmp.cleanup)
         self.home = Path(tmp.name)
         self.prefix = self.home / ".local"
