@@ -1,5 +1,9 @@
 # manwise
 
+[![Latest release](https://img.shields.io/github/v/release/ArcX-Research/manwise?label=release&color=00b9ce)](https://github.com/ArcX-Research/manwise/releases/latest)
+[![CI](https://img.shields.io/github/actions/workflow/status/ArcX-Research/manwise/release.yml?label=CI)](https://github.com/ArcX-Research/manwise/actions/workflows/release.yml)
+[![MIT license](https://img.shields.io/github/license/ArcX-Research/manwise?color=00b9ce)](LICENSE)
+
 Find a command or ask your AI agent to write one. manwise uses the manuals
 on your computer to check how commands and options work.
 
