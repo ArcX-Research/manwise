@@ -63,11 +63,11 @@ jobs:
           if-no-files-found: warn
           retention-days: 14
 
-  # Use one Apple silicon runner for the whole check. Waiting in three
-  # separate queues can exhaust the hosted runner allocation window.
+  # Keep the job name stable so retry-macos.yml can rerun this job alone.
+  # Only an automatic scheduling retry switches images. Both are native ARM64.
   macos:
-    name: macOS 26 ARM64, Apple Clang
-    runs-on: macos-26
+    name: macOS ARM64, Apple Clang
+    runs-on: ${{ github.run_attempt == '2' && github.triggering_actor == 'github-actions[bot]' && 'macos-26' || 'macos-15' }}
     timeout-minutes: 60
     env:
       MACOSX_DEPLOYMENT_TARGET: "12.0"

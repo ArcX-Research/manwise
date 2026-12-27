@@ -3,9 +3,10 @@ import json
 from pathlib import Path
 import subprocess
 import tempfile
+import time
 import unittest
 
-from harness import BUILD
+from harness import BUILD, UNCONFINED
 
 
 def run(*args, data=None):
@@ -30,6 +31,9 @@ class AdapterTests(unittest.TestCase):
         self.assertEqual(run("serve", "--ssh", "docs").returncode, 2)
 
     def test_feedback_never_echoes_operands_or_errors(self):
+        # Keep host sandbox probes and per-viewer setup out of this short hook test.
+        # test_sandbox.py exercises confinement separately.
+        options = (*UNCONFINED, "--manpath", str(Path(__file__).resolve().parents[1] / "fixtures"))
         for client, event, tool, response in (
             ("claude-code", "PostToolUseFailure", "Bash", None),
             ("codex", "PostToolUse", "Bash", {"exit_code": 2}),
@@ -39,10 +43,12 @@ class AdapterTests(unittest.TestCase):
                 marker = Path(tmp) / "marker"
                 data = {"hook_event_name": event, "tool_name": tool, "tool_response": response, "error": "secret",
                         "tool_input": {"command": f"fetchit --max-tiem 3 secret > {marker}"}}
-                done = run("hook", "--client", client, data=json.dumps(data))
+                start = time.monotonic()
+                done = run("hook", "--client", client, *options, data=json.dumps(data))
                 self.assertEqual(done.returncode, 0)
                 self.assertFalse(marker.exists())
                 self.assertNotIn("secret", done.stdout + done.stderr)
+                self.assertTrue(done.stdout, f"No hook feedback after {time.monotonic() - start:.3f}s")
                 reply = json.loads(done.stdout)["hookSpecificOutput"]
                 self.assertEqual(reply["hookEventName"], event)
                 note = reply["additionalContext"]
