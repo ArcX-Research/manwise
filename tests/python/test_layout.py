@@ -227,11 +227,16 @@ class LayoutTests(unittest.TestCase):
         return self.expect_copy(expected)
 
     def expect_copy(self, expected):
+        before, copied = self.copy_result()
+        self.assertEqual(copied, expected)
+        return before
+
+    def copy_result(self):
         before = self.expect(b"Copy requested")
         payloads = re.findall(rb"\x1b\]52;c;([a-zA-Z0-9+/=]+)\x07", before)
-        self.assertEqual([base64.b64decode(p, validate=True) for p in payloads], [expected])
+        self.assertEqual(len(payloads), 1)
         self.expect(b"\x1b[?2026l")
-        return before
+        return before, base64.b64decode(payloads[0], validate=True)
 
     def test_click_copies_exact_command_on_release_and_highlights_it(self):
         command = b"grep -RInF -- 'specific text' ./data"
@@ -382,15 +387,81 @@ class LayoutTests(unittest.TestCase):
         self.clipboard(self.point(frame, b"Then", 7, "release"), b"manual.\nThen retry")
         self.quit_browser()
 
-    def test_prose_copies_only_when_selected_and_preserves_line_breaks(self):
+    def test_prose_copy_preserves_line_breaks_and_prefers_a_selection(self):
         frame = self.reply("First sentence.\nSecond sentence.", b"Esc Back")
         events = self.point(frame, b"First", 1) + self.point(frame, b"First", 1, "release")
         os.write(self.master, events)
         self.expect(b"\x1b[?2026l")
         self.assertNotIn(b"]52;", self.expect(b"\x1b[?2026l"))
-        self.assertNotIn(b"]52;", self.frame(b"\x19", b"Esc Back"))
+        self.clipboard(b"\x19", b"First sentence.\nSecond sentence.")
         events = self.point(frame, b"First", 6) + self.point(frame, b"Second", 5, "drag")
         self.clipboard(events + self.point(frame, b"Second", 5, "release"), b"sentence.\nSecond")
+        self.clipboard(b"\x19", b"sentence.\nSecond")
+        self.quit_browser()
+
+    def test_replies_browse_and_copy_without_disturbing_the_live_draft(self):
+        self.launch("pwd")
+        self.frame(b"@\r", b"CLI default")
+        self.frame(b"\r", b"Ask a question")
+        self.frame(b"Where am I?\r", b"^R Review")
+        (self.root / "mode").write_text("answer")
+        answer = self.frame(b"Explain that\r", b"SCRIPTED ACTIVE codex")
+        self.assertIn(b"^L Replies", answer)
+        self.frame(b"next", b"Enter Send")
+        self.frame(b"\x1b[D", b"next")
+        latest = self.frame(b"\x0c", b"Replies", no_copy=True)
+        self.assertIn(b"SCRIPTED ACTIVE codex", latest)
+        self.clipboard(b"\x19", b"SCRIPTED ACTIVE codex")
+        older = self.frame(b"\x1b[A", b"pwd", no_copy=True)
+        self.assertIn(b"Where am I?", older)
+        self.assertNotIn(b"^R Review", older)
+        self.clipboard(b"\x19", b"pwd")
+        self.frame(b"\x1b[B", b"SCRIPTED ACTIVE codex", no_copy=True)
+        self.frame(b"\x1b[D", b"pwd", no_copy=True)
+        live = self.frame(b"\x1b", b"next", no_copy=True)
+        self.assertIn(b"SCRIPTED ACTIVE codex", live)
+        self.frame(b"X", b"nexXt")
+        self.assertEqual(self.starts.read_text().splitlines(), ["codex", "codex"])
+        self.quit_browser()
+
+    def test_replies_from_home_scroll_select_and_copy_offscreen_text(self):
+        text = "\n".join(f"Line {i:03d}" for i in range(60))
+        self.reply(text, b"Line 000")
+        self.frame(b"\x1b", b"Ask a question or describe a task")
+        top = self.frame(b"\x0c", b"Replies", no_copy=True)
+        self.assertIn(b"Line 000", top)
+        self.assertNotIn(b"Line 059", top)
+        page = self.frame(b"\x1b[6~", b"Replies", no_copy=True)
+        self.assertNotIn(b"Line 000", page)
+        self.frame(b"\x1b[5~", b"Line 000")
+        wheel = self.frame(b"\x1b[<65;40;18M", b"Replies", no_copy=True)
+        self.assertNotIn(b"Line 000", wheel)
+        self.clipboard(test_agents.click_label(self, b"^Y Copy", wheel), text.encode())
+        frame = self.frame(b"\x1b[<64;40;18M", b"Line 000")
+        drag = self.point(frame, b"Line 000", 5) + self.point(frame, b"Line 001", 3, "drag")
+        self.clipboard(drag + self.point(frame, b"Line 001", 3, "release"), b"000\nLine")
+        self.frame(b"\x1b", b"Ask a question or describe a task")
+        self.quit_browser()
+
+    def test_replies_retain_paged_answer_outside_the_next_conversation(self):
+        self.launch("large")
+        self.frame(b"@\r", b"CLI default")
+        self.frame(b"\r", b"Ask a question")
+        self.frame(b"Describe everything\r", b"First reply line")
+        self.frame(b"\x1b", b"Ask a question or describe a task")
+        (self.root / "mode").write_text("answer")
+        answer = self.frame(b"Start again\r", b"SCRIPTED ACTIVE codex")
+        self.assertNotIn(b"Describe everything", (self.root / "turn").read_bytes())
+        self.frame(test_agents.click_label(self, b"^L Replies", answer), b"Replies", no_copy=True)
+        self.frame(b"\x1b[D", b"First reply line")
+        end = self.frame(b"\x1b[F", b"Last reply line")
+        self.assertIn(b"^Y Copy part", end)
+        os.write(self.master, b"\x19")
+        _, part = self.copy_result()
+        self.assertNotIn(b"First reply line", part)
+        self.assertTrue(part.endswith(b"\nLast reply line"))
+        self.frame(b"\x1b[C", b"SCRIPTED ACTIVE codex", no_copy=True)
+        self.assertEqual(self.starts.read_text().splitlines(), ["codex", "codex"])
         self.quit_browser()
 
     def test_commands_filter_matches_tasks_and_keys(self):

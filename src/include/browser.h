@@ -4,6 +4,7 @@
 #include "catalog.h"
 #include "edit_wrap.h"
 #include "agent.h"
+#include "replies.h"
 #include "models.h"
 #include "picker.h"
 #include "tty.h"
@@ -47,8 +48,8 @@ typedef struct {
     int col, row, width, height, value;
 } mw_target;
 typedef enum { CLOSED, NEW_SEARCH, CHECK_MODE, SHOW_LIST, REFRESH_INDEX, SHORTCUTS, QUIT,
-               ASK_AGENT, SHOW_PINS, SHOW_SOURCE, SHOW_LINKS, ADD_PIN, SEARCH_PAGE, LAST_ACTION } mw_action;
-typedef enum { LOCAL, PICK, QUESTION, REVIEW, LOOKUP, WAITING, ANSWER, REVIEW_RUN, RUNNING, OUTPUT } mw_stage;
+               ASK_AGENT, SHOW_PINS, SHOW_REPLIES, SHOW_SOURCE, SHOW_LINKS, ADD_PIN, SEARCH_PAGE, LAST_ACTION } mw_action;
+typedef enum { LOCAL, PICK, QUESTION, REVIEW, LOOKUP, WAITING, ANSWER, REVIEW_RUN, RUNNING, OUTPUT, REPLIES } mw_stage;
 typedef struct {
     mw_stage stage, switching, composing_from;
     mw_agent providers[2], local;
@@ -115,6 +116,11 @@ typedef struct {
     mw_action action;
     mw_edit action_query;
     mw_chat chat;
+    /* The session's read-only copies are separate from prompt context. */
+    mw_replies *replies;
+    mw_saved_reply saved;
+    mw_stage prior_stage;
+    int prior_scroll;
     struct mw_check *checking;
     /* Session preference only. Recheck the CLI and model before each send. */
     int connected, effort;
@@ -145,6 +151,15 @@ typedef struct {
     double due;
     cJSON *id;
 } mw_browser;
+
+static inline const char *mw_visible_reply(const mw_browser *b) {
+    return b->chat.stage == REPLIES ? b->saved.text : mw_reply_text(&b->chat);
+}
+enum { REPLY_PROSE, REPLY_COMMAND, REPLY_SCRIPT };
+static inline int mw_reply_kind(const mw_browser *b) {
+    if (b->chat.stage == REPLIES) return b->saved.kind;
+    return b->chat.script ? REPLY_SCRIPT : *b->chat.command ? REPLY_COMMAND : REPLY_PROSE;
+}
 
 /* Task entry keeps the input in place. Explicit searches, section
  * lookups and command checks expand into the split evidence view. */
@@ -185,7 +200,9 @@ unsigned mw_levels(const mw_chat *c, int index);
 void mw_ask_close(mw_browser *b);
 void mw_ask_key(mw_browser *b, int key);
 void mw_ask_poll(mw_browser *b);
-void mw_reply_scroll(mw_chat *c, int delta);
+void mw_agent_label(const mw_chat *c, char *label, size_t size);
+void mw_show_replies(mw_browser *b);
+void mw_reply_scroll(mw_browser *b, int delta);
 void mw_copy_text(mw_chat *c, const char *text, size_t length);
 void mw_reply_pointer(mw_browser *b, int key, int x, int y);
 void mw_review_run(mw_browser *b);

@@ -115,7 +115,7 @@ static void shortcuts(screen *s, int row, int col, int width, const char *hints)
     static const struct { const char *name; int key; } keys[] = {
         {"↑", MW_KEY_UP}, {"Enter", 13}, {"Esc", 27}, {"Tab", 9}, {"F1", MW_KEY_F1}, {"^Q", 17},
         {"^P", 16}, {"^U", 21}, {"^G", 7}, {"^T", 20}, {"^R", 18}, {"^V", 22},
-        {"^Y", 25}, {"@", '@'}, {"/", '/'}, {"m", 'm'}, {"o", 'o'}, {"t", 't'},
+        {"^Y", 25}, {"^L", 12}, {"@", '@'}, {"/", '/'}, {"m", 'm'}, {"o", 'o'}, {"t", 't'},
         {"r", 'r'}, {"s", 's'}, {"d", 'd'}
     };
     field(s, row, col, width, PLAIN, hints);
@@ -442,7 +442,8 @@ static void home_screen(screen *s) {
     else if (*b->message) field(s, row, 2, w, WARN, b->message);
     else if (b->starting && *b->query.text) hint = "F1 Help";
     else if (b->checking && !*b->query.text) hint = "Esc Back";
-    else if (b->chatting) hint = b->connected ? "Enter Send    ^V Preview" : "Enter Choose an agent";
+    else if (b->chatting) hint = !b->connected ? "Enter Choose an agent" :
+        w >= 53 && mw_replies_count(b->replies) ? "Enter Send   ^V Preview   ^L Replies" : "Enter Send    ^V Preview";
     else if (b->suggested) {
         int left = (w - (int)strlen(b->suggested)) / 2 + 1;
         field(s, row, left, w, GOLD, b->suggested);
@@ -464,6 +465,8 @@ static void home_screen(screen *s) {
     } else if (b->index_error && !b->check)
         field(s, row, 2, w, MUTED, mw_catalog_size(b->catalog) ?
               "Using the previous index. F5 retries." : "Try an exact name or F5 to reload.");
+    else if (!b->check && mw_replies_count(b->replies))
+        hint = w >= 61 ? "/ search   @ agents   ^P commands   ^L Replies" : "/  @  ^P Menu  ^L Replies";
     else if (w < 51) hint = b->check ? "Tab search  @  ^P Menu" : "/ search  @  ^P Menu";
     else hint = b->check ? "Tab search   @ agents   ^P commands" : "/ search    @ agents    ^P commands";
     if (!hint) { hint = "F1 Help"; end += 2; }
@@ -525,8 +528,8 @@ static void commands(screen *s) {
  * whole command first. Include both endpoints and any combining marks. */
 void mw_reply_pointer(mw_browser *b, int key, int x, int y) {
     mw_chat *c = &b->chat;
-    if (c->stage != ANSWER || c->providers[c->selected].result != 1) return;
-    const char *body = mw_reply_text(c);
+    if (c->stage != REPLIES && (c->stage != ANSWER || c->providers[c->selected].result != 1)) return;
+    const char *body = mw_visible_reply(b);
     mw_target t = b->drag;
     for (size_t i = 0; i < b->target_count; i++) {
         mw_target r = b->targets[i];
@@ -559,7 +562,7 @@ void mw_reply_pointer(mw_browser *b, int key, int x, int y) {
         /* Moving across a wide glyph can leave the byte offset unchanged. */
         if (key == MW_KEY_RELEASE && b->click.released) {
             c->mark_start = c->mark_end = 0;
-            if (!mw_code_reply(c)) return;
+            if (!mw_reply_kind(b)) return;
             c->mark_end = n;
         }
     }
@@ -588,8 +591,9 @@ static void reply_line(screen *s, const char *body, const unsigned char *tokens,
  * output. Only the exact text passed on stdin appears in the review body. */
 static int chat_body(screen *s, const char *body, int top) {
     mw_chat *c = &s->b->chat;
-    int answer = c->stage == ANSWER && c->providers[c->selected].result == 1;
-    const unsigned char *tokens = answer && mw_code_reply(c) ? c->styles : NULL;
+    int answer = c->stage == REPLIES || (c->stage == ANSWER && c->providers[c->selected].result == 1);
+    int kind = mw_reply_kind(s->b);
+    const unsigned char *tokens = answer && kind ? c->styles : NULL;
     int left = answer ? 9 : 4;
     int room = s->b->cols - left - 2, height = s->b->rows - top - 1;
     c->page_size = height;
@@ -605,8 +609,8 @@ static int chat_body(screen *s, const char *body, int top) {
                 if (draw && row >= c->scroll && row - c->scroll < height) {
                     int y = top + row - c->scroll;
                     if (answer) {
-                        const char *mark = row ? "│" : c->script ? "λ" : *c->command ? "$" : "◆";
-                        field(s, y, 4, 1, row ? RULE : *c->command ? GOLD : ACCENT, mark);
+                        const char *mark = row ? "│" : kind == REPLY_SCRIPT ? "λ" : kind ? "$" : "◆";
+                        field(s, y, 4, 1, row ? RULE : kind == REPLY_COMMAND ? GOLD : ACCENT, mark);
                     }
                     position(s, y, left);
                     if (answer) {
@@ -760,16 +764,23 @@ static void chat_footer(screen *s, int row) {
     if (*c->note) field(s, row - 1, 4, w - 6, WARN, c->note);
     int answer = c->stage == ANSWER, reply = answer && !*c->question.text;
     int code = answer && mw_code_reply(c);
-    const char *hints[5];
+    int paged = answer && c->providers[c->selected].parts > 1;
+    const char *hints[6];
     int n = 0;
+    int history = mw_replies_count(s->b->replies) != 0;
+    if (reply) hints[n++] = paged ? "^Y Copy part" : "^Y Copy";
+    else hints[n++] = "Enter Send";
+    if (history && (!code || !reply || w < 49)) hints[n++] = "^L Replies";
     if (reply && code) {
-        hints[n++] = "^Y Copy";
         hints[n++] = c->script ? "Esc Back" : "^T Check";
-        if (*c->command && mw_action_program(c->command)) hints[n++] = "^R Review";
+        int review = *c->command && mw_action_program(c->command);
+        if (review && w >= 61) hints[n++] = "^R Review";
+        if (history && w >= 49) hints[n++] = "^L Replies";
+        if (review && w < 61) hints[n++] = "^R Review";
     } else {
-        hints[n++] = reply ? "Esc Back" : "Enter Send";
-        if (reply && c->providers[c->selected].reply) hints[n++] = "PgUp/Dn Scroll";
-        if (code) hints[n++] = "^Y Copy";
+        if (reply && paged) hints[n++] = "PgUp/Dn Scroll";
+        if (reply) hints[n++] = "Esc Back";
+        if (!reply && answer) hints[n++] = paged ? "^Y Copy part" : "^Y Copy";
         if (!reply && w >= (code ? 62 : 56)) hints[n++] = "^V Preview";
         hints[n++] = c->include ? "Tab Excerpt on" : "Tab Excerpt off";
     }
@@ -790,6 +801,46 @@ static void chat_footer(screen *s, int row) {
         field(s, row, stop - width, width, MUTED, reply ? "↑ Edit" : "^P Agent");
         target(s, UI_KEY, reply ? MW_KEY_UP : 16, row, stop - width, width, 1);
     }
+}
+static void saved_reply(screen *s) {
+    mw_browser *b = s->b;
+    mw_chat *c = &b->chat;
+    const mw_saved_reply *r = &b->saved;
+    int w = b->cols, box = s->box, top = box + 4;
+    size_t count = mw_replies_count(b->replies);
+    char index[56], part[56];
+    int size = snprintf(index, sizeof(index), " %zu / %zu ", r->number, count);
+    int x = w - size - 6;
+    field(s, box, 4, 9, BRAND, " Replies ");
+    field(s, box, x, size, TITLE, index);
+    field(s, box, x - 2, 2, r->number > 1 ? ACCENT : RULE, " ‹");
+    field(s, box, x + size, 2, r->number < count ? ACCENT : RULE, "› ");
+    target(s, UI_KEY, MW_KEY_LEFT, box, x - 2, 3, 1);
+    target(s, UI_KEY, MW_KEY_RIGHT, box, x + size - 1, 3, 1);
+    field(s, box + 1, 4, 1, GOLD, "›");
+    field(s, box + 1, 6, w - 9, TITLE, r->question);
+    const char *detail = r->reference;
+    if (r->parts > 1) {
+        snprintf(part, sizeof(part), "Part %zu/%zu", r->part, r->parts);
+        detail = part;
+    }
+    int width;
+    fit(detail, strlen(detail), MW_UI_COLS, &width, 0);
+    if (width > w / 2) width = 0;
+    field(s, top, 4, w - 8 - width, BRAND, r->label);
+    if (width) field(s, top, w - width - 2, width, MUTED, detail);
+    top += b->rows - top >= 5 ? 2 : 1;
+    int lines = chat_body(s, r->text, top);
+    indicator(s, UI_SCROLL_BAR, w - 1, top, b->rows - top - 1, c->scroll, c->maximum);
+    int end = top + lines + 1 < b->rows ? top + lines + 1 : b->rows;
+    compact_footer(s, end, !*c->note, NULL);
+    if (*c->note) field(s, end - 1, 4, w - 6, WARN, c->note);
+    const char *copy = r->parts > 1 ? "^Y Copy part" : "^Y Copy";
+    if (c->copy_until > 0) field(s, end, 4, 14, ACCENT, "Copy requested");
+    else shortcuts(s, end, 4, 12, copy);
+    if (w >= 51) shortcuts(s, end, 20, 10, "←→ Browse");
+    if (w >= 69 && (c->maximum || r->parts > 1)) shortcuts(s, end, 33, 14, "PgUp/Dn Scroll");
+    shortcuts(s, end, w - 19, 8, "Esc Back");
 }
 /* The first preview shows what will be shared, without repeating the
  * question or printing a local filesystem path. Ctrl-V reveals every byte
@@ -832,15 +883,14 @@ static void chat(screen *s) {
     mw_chat *c = &b->chat;
     mw_agent *a = &c->providers[c->selected];
     int w = b->cols;
-    const char *name = c->selected ? "@claude" : "@codex";
     const char *hint = "Esc back";
+    if (c->stage == REPLIES) { saved_reply(s); return; }
     if (c->stage == PICK) {
         picker(s);
         return;
     }
     char destination[96];
-    snprintf(destination, sizeof(destination), "%s%s%s%s%s", name, *a->model ? "  " : "", a->model,
-             a->effort ? " · " : "", a->effort ? mw_effort_name(a->effort) : "");
+    mw_agent_label(c, destination, sizeof(destination));
     int box = s->box, top = box + 4 + extra_rows(s), end = b->rows;
     if (c->stage == QUESTION || (c->stage == ANSWER && a->result == 1)) {
         char label[100];
@@ -1099,7 +1149,8 @@ static void help(screen *s) {
         {"/   @", "Search manuals / choose a connected AI agent"},
         {"Enter / Ctrl-V", "Send a question / preview it first"},
         {"Ctrl-R", "Review a suggested local command before running"},
-        {"Ctrl-Y / Ctrl-T", "Copy an AI agent's command / check its flags"},
+        {"Ctrl-L", "Browse AI agent replies with Left and Right"},
+        {"Ctrl-Y / Ctrl-T", "Copy a reply / check a command's flags"},
         {"Click / drag", "Copy a command / copy selected text"},
         {"Double-click", "Select a word, then drag by whole words"},
         {"Triple-click", "Select the entire draft or a reply line"},

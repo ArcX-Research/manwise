@@ -84,6 +84,12 @@ void mw_ask_close(mw_browser *b) {
 static const char *const providers[] = {"codex", "claude"};
 _Static_assert(2 * (MW_MODEL_MAX + 1) <= MW_PICKER_ROWS, "picker capacity");
 
+void mw_agent_label(const mw_chat *c, char *label, size_t size) {
+    const mw_agent *a = &c->providers[c->selected];
+    snprintf(label, size, "@%s%s%s%s%s", providers[c->selected], *a->model ? "  " : "", a->model,
+             a->effort ? " · " : "", a->effort ? mw_effort_name(a->effort) : "");
+}
+
 static const mw_option *option(const mw_chat *c, int i) {
     return &c->options[c->visible[i]];
 }
@@ -460,6 +466,10 @@ void mw_ask_poll(mw_browser *b) {
         memcpy(c->last_topic, c->topic, sizeof(c->topic));
         c->last_ref_line = c->ref_line;
         memcpy(c->last_reference, c->reference, sizeof(c->reference));
+        char label[100];
+        mw_agent_label(c, label, sizeof(label));
+        if (!mw_replies_add(&b->replies, a, mw_reply_text(c), mw_reply_kind(b), label, c->sent.text, c->reference))
+            snprintf(c->note, sizeof(c->note), "Could not save this reply for browsing.");
         remember(c);
         if (b->view == BROWSE && b->chatting) {
             b->query = (mw_edit){0};
@@ -471,9 +481,33 @@ void mw_ask_poll(mw_browser *b) {
     c->scroll = 0;
     b->dirty = 1;
 }
-static void reply_part(mw_chat *c, size_t part, int bottom) {
+static int read_reply(mw_browser *b, size_t number, size_t part) {
+    mw_chat *c = &b->chat;
+    if (!mw_replies_read(b->replies, number, part, &b->saved)) {
+        snprintf(c->note, sizeof(c->note), "Could not read that reply.");
+        return 0;
+    }
+    c->scroll = 0;
+    c->mark_start = c->mark_end = 0;
+    c->copy_until = 0;
+    *c->note = 0;
+    if (b->saved.kind) mw_command_style(b->saved.text, c->styles, sizeof(c->styles));
+    return 1;
+}
+void mw_show_replies(mw_browser *b) {
+    size_t count = mw_replies_count(b->replies);
+    if (!count) return;
+    b->prior_stage = b->chat.stage;
+    b->prior_scroll = b->chat.scroll;
+    if (read_reply(b, count, 1)) b->chat.stage = REPLIES;
+    else if (!b->chat.stage) snprintf(b->message, sizeof(b->message), "%s", b->chat.note);
+}
+static void reply_part(mw_browser *b, size_t part, int bottom) {
+    mw_chat *c = &b->chat;
     mw_agent *a = &c->providers[c->selected];
-    if (part != a->part) {
+    if (c->stage == REPLIES) {
+        if (part != b->saved.part && !read_reply(b, b->saved.number, part)) return;
+    } else if (part != a->part) {
         c->mark_start = c->mark_end = 0;
         c->copy_until = 0;
         if (!mw_agent_part(a, part)) {
@@ -485,21 +519,54 @@ static void reply_part(mw_chat *c, size_t part, int bottom) {
     /* The renderer clamps this after wrapping the new text. */
     c->scroll = bottom ? INT_MAX : 0;
 }
-void mw_reply_scroll(mw_chat *c, int delta) {
+void mw_reply_scroll(mw_browser *b, int delta) {
+    mw_chat *c = &b->chat;
     mw_agent *a = &c->providers[c->selected];
-    if (delta > 0 && c->scroll >= c->maximum && a->part < a->parts)
-        reply_part(c, a->part + 1, 0);
-    else if (delta < 0 && !c->scroll && a->part > 1)
-        reply_part(c, a->part - 1, 1);
+    size_t part = c->stage == REPLIES ? b->saved.part : a->part;
+    size_t parts = c->stage == REPLIES ? b->saved.parts : a->parts;
+    if (delta > 0 && c->scroll >= c->maximum && part < parts)
+        reply_part(b, part + 1, 0);
+    else if (delta < 0 && !c->scroll && part > 1)
+        reply_part(b, part - 1, 1);
     else if (delta > c->maximum - c->scroll) c->scroll = c->maximum;
     else if (delta < -c->scroll) c->scroll = 0;
     else c->scroll += delta;
+}
+static void copy_reply(mw_browser *b) {
+    mw_chat *c = &b->chat;
+    const char *body = mw_visible_reply(b);
+    size_t length = strlen(body);
+    if (c->mark_end <= c->mark_start || c->mark_end > length) {
+        c->mark_start = 0;
+        c->mark_end = length;
+    }
+    mw_copy_text(c, body + c->mark_start, c->mark_end - c->mark_start);
+}
+/* History is a viewer. No key in it can send, run or edit a turn. */
+static void replies_key(mw_browser *b, int key) {
+    mw_chat *c = &b->chat;
+    size_t number = b->saved.number;
+    if (key == 27 || key == 12) {
+        c->stage = b->prior_stage;
+        c->scroll = b->prior_scroll;
+        if (c->stage == ANSWER && mw_code_reply(c))
+            mw_command_style(mw_reply_text(c), c->styles, sizeof(c->styles));
+    } else if (key == MW_KEY_UP || key == MW_KEY_LEFT) {
+        if (number > 1) read_reply(b, number - 1, 1);
+    } else if (key == MW_KEY_DOWN || key == MW_KEY_RIGHT) {
+        if (number < mw_replies_count(b->replies)) read_reply(b, number + 1, 1);
+    } else if (key == MW_KEY_HOME || key == MW_KEY_END)
+        reply_part(b, key == MW_KEY_HOME ? 1 : b->saved.parts, key == MW_KEY_END);
+    else if (key == MW_KEY_PGUP || key == MW_KEY_PGDN)
+        mw_reply_scroll(b, key == MW_KEY_PGUP ? -c->page_size : c->page_size);
+    else if (key == 25) copy_reply(b);
 }
 void mw_ask_key(mw_browser *b, int key) {
     mw_chat *c = &b->chat;
     mw_agent *a = &c->providers[c->selected];
     *c->note = 0;
     c->copy_until = 0;
+    if (c->stage == REPLIES) { replies_key(b, key); return; }
     if (c->stage == PICK) { choose(b, key); return; }
     int submit = key == 19 || key == 13 || key == 10;
     if (c->stage == REVIEW && submit && !mw_has_question(c->question.text)) key = 27;
@@ -525,12 +592,12 @@ void mw_ask_key(mw_browser *b, int key) {
         if (key == 10 || key == 13) return;
     }
     if (c->stage == ANSWER && !*c->question.text && (key == MW_KEY_HOME || key == MW_KEY_END)) {
-        if (a->reply) reply_part(c, key == MW_KEY_HOME ? 1 : a->parts, key == MW_KEY_END);
+        if (a->reply) reply_part(b, key == MW_KEY_HOME ? 1 : a->parts, key == MW_KEY_END);
         else c->scroll = key == MW_KEY_HOME ? 0 : c->maximum;
         return;
     }
     if (c->stage == ANSWER && (key == MW_KEY_PGUP || key == MW_KEY_PGDN)) {
-        mw_reply_scroll(c, key == MW_KEY_PGUP ? -c->page_size : c->page_size);
+        mw_reply_scroll(b, key == MW_KEY_PGUP ? -c->page_size : c->page_size);
         return;
     }
     if (c->stage == ANSWER && key == MW_KEY_UP && !*c->question.text) {
@@ -562,16 +629,7 @@ void mw_ask_key(mw_browser *b, int key) {
         c->scroll = 0;
         c->stage = mw_action_start(&c->local, c->command) ? RUNNING : OUTPUT;
     } else if (c->stage == ANSWER && key == 18 && *c->command) mw_review_run(b);
-    else if ((c->stage == ANSWER || c->stage == REVIEW_RUN) && key == 25) {
-        const char *body = mw_reply_text(c);
-        if (c->stage == ANSWER && c->mark_end > c->mark_start && c->mark_end <= strlen(body))
-            mw_copy_text(c, body + c->mark_start, c->mark_end - c->mark_start);
-        else if (mw_code_reply(c)) {
-            c->mark_start = 0;
-            c->mark_end = strlen(body);
-            mw_copy_text(c, body, c->mark_end);
-        }
-    }
+    else if ((c->stage == ANSWER || c->stage == REVIEW_RUN) && key == 25) copy_reply(b);
     else if (key == MW_KEY_UP || key == 'k') c->scroll--;
     else if (key == MW_KEY_DOWN || key == 'j') c->scroll++;
     else if (key == MW_KEY_PGUP) c->scroll -= c->page_size;

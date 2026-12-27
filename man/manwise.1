@@ -99,10 +99,16 @@ Tab toggles the attached manual excerpt. The six read-only tools remain
 available through the per-request MCP server manwise_local, which uses
 the browser's startup options. Follow-ups include excerpts from up to
 three prior exchanges. Ctrl-P in the question box changes the AI agent.
-Changing models or pressing Ctrl-N clears the conversation.
+Changing models or pressing Ctrl-N clears the follow-up context.
 Ctrl-T checks a suggested command. Esc from the results returns to
 the reply and restores your draft.
-Click a command or shell function or press Ctrl-Y to copy it.
+.PP
+Ctrl-L opens replies from this session, newest first.
+Left and Right move to older and newer replies. Esc restores the draft.
+Browsing does not send any text to the AI agent.
+Questions and replies stay in a private temporary file until Manwise exits.
+Ctrl-Y copies the selection or the entire reply. For a reply in parts,
+it copies the current part. Click a command or shell function to copy it.
 Shell scripts have no local Run action.
 Copying requires OSC 52 clipboard support.
 .PP

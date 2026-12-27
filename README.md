@@ -99,6 +99,16 @@ a reference to that page beside your question. A typical answer is
 `grep 'pattern' filename`. Type a follow-up while the answer stays visible.
 Press **↑** in an empty box or click **You** to edit the last question.
 
+Press **Ctrl-L** from the prompt or click **Replies** to browse this
+session's answers. Try it after the two working directory questions above.
+Press **←** to see `pwd`, **Ctrl-Y** to copy it, then **Esc** to return
+to your draft. **→** moves to newer replies. You can also use **↑** and
+**↓**. Browsing never sends a prompt or runs a command.
+
+Manwise keeps these questions and replies in a private temporary file
+until you quit. They remain available after **Ctrl-N** or a model change.
+Browsing them doesn't add anything to the AI agent's context.
+
 Scroll through a long reply with the mouse wheel or **Page Up** and
 **Page Down**. With an empty input, **Home** and **End** jump to the
 first and last lines. Manwise stores large replies in temporary files
@@ -128,10 +138,11 @@ or **Esc** to clear the highlight.
   Manwise keeps replies up to 4,096 bytes intact and marks longer replies
   as omitted. Paste the complete command if needed.
   **Ctrl-P** in the question box switches models. Changing models or
-  starting fresh with **Ctrl-N** clears the conversation.
+  starting fresh with **Ctrl-N** clears this follow-up context.
   **/** in an empty box opens local manual search.
-- Click a command or shell function, or press **Ctrl-Y**, to copy the
-  displayed code while keeping your follow-up draft. Try asking for a
+- Press **Ctrl-Y** to copy the selection, or the whole reply if nothing
+  is selected. For a reply in parts, **Ctrl-Y** copies the current part.
+  You can also click a command or shell function to copy it. Try asking for a
   shell function that lists files by size. Manwise highlights the code
   and keeps its line breaks. Tabs become spaces. If a reply includes
   extra text, drag over just the part you want. Your terminal must

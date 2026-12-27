@@ -978,6 +978,7 @@ const mw_action_info mw_actions[LAST_ACTION] = {
     [QUIT]          = {"Quit", "^Q", "Close Manwise and return to your shell", "exit close"},
     [ASK_AGENT]     = {"Ask an agent", "@", "Choose an AI agent or switch models", "chat ai model codex claude"},
     [SHOW_PINS]     = {"Pinned lines", "^G", "Revisit passages saved this session", "bookmarks favorites"},
+    [SHOW_REPLIES]  = {"Agent replies", "^L", "Read and copy replies from this session", "history conversation responses"},
     [SHOW_SOURCE]   = {"Inspect source", "s", "See where this manual came from", "path origin"},
     [SHOW_LINKS]    = {"Related manuals", "r", "Follow references from this manual", "links see also"},
     [ADD_PIN]       = {"Pin or unpin line", "m", "Save or remove the current line", "bookmark"},
@@ -990,7 +991,8 @@ static int contains_word(const char *text, const char *word, size_t n) {
 int mw_action_match(const mw_browser *b, mw_action choice) {
     if (choice <= CLOSED || choice >= LAST_ACTION) return 0;
     int reader = b->view == READER && b->page && b->job == IDLE;
-    if (choice > SHOW_PINS && !reader) return 0;
+    if (choice > SHOW_REPLIES && !reader) return 0;
+    if (choice == SHOW_REPLIES && !mw_replies_count(b->replies)) return 0;
     if ((choice == ASK_AGENT || choice == SHOW_PINS) && !reader && b->view != BROWSE) return 0;
     const mw_action_info *item = &mw_actions[choice];
     const char *q = b->action_query.text;
@@ -1016,6 +1018,7 @@ static void action(mw_browser *b, mw_action choice) {
     set_help(b, 0);
     if (choice == ASK_AGENT) mw_ask_open(b);
     else if (choice == SHOW_PINS) show_pins(b);
+    else if (choice == SHOW_REPLIES) mw_show_replies(b);
     else if (choice == SHOW_SOURCE) reader_key(b, 's');
     else if (choice == SHOW_LINKS) reader_key(b, 'r');
     else if (choice == ADD_PIN) reader_key(b, 'm');
@@ -1299,11 +1302,17 @@ static void handle(mw_browser *b, mw_input event) {
         if (move && mw_edit_vertical(e, b->cols - 9, key == MW_KEY_UP || key == MW_KEY_WHEEL_UP))
             return;
     }
-    if (wheel && b->chat.stage == ANSWER) {
-        mw_reply_scroll(&b->chat, key == MW_KEY_WHEEL_UP ? -2 : 2);
+    if (wheel && (b->chat.stage == ANSWER || b->chat.stage == REPLIES)) {
+        mw_reply_scroll(b, key == MW_KEY_WHEEL_UP ? -2 : 2);
         return;
     }
     if (wheel) key = key == MW_KEY_WHEEL_UP ? MW_KEY_UP : MW_KEY_DOWN;
+    if (b->chat.stage == REPLIES) { mw_ask_key(b, key); return; }
+    if (key == 12 && !b->action && !b->help &&
+        (!b->chat.stage || b->chat.stage == QUESTION || b->chat.stage == ANSWER)) {
+        mw_show_replies(b);
+        return;
+    }
     if (key == 14) { mw_ask_close(b); action(b, NEW_SEARCH); return; }
     if ((key == 10 || key == 13 || key == 19) && (b->chat.stage || b->chatting)) {
         int cols, rows;
@@ -1482,6 +1491,7 @@ int mw_browse(mw_server *s, const char *query, int auto_sandbox, const char *aud
     }
 done:
     mw_ask_close(b);
+    mw_replies_free(b->replies);
     mw_forget_check(b);
     cancel(b);
     forget_trail(b);
