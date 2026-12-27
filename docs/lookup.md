@@ -4,6 +4,9 @@ Find curl and check its time limit option.
 
 ```sh
 manwise call search_manuals '{"query":"curl","limit":3}'
+```
+
+```sh
 manwise call lookup_options '{"topic":"curl","names":["--max-time"]}'
 ```
 
@@ -13,7 +16,13 @@ Look for `curl(1)` and the definition of `--max-time`. The value is in seconds.
 
 ```sh
 manwise call outline_manual '{"topic":"curl","limit":4}'
+```
+
+```sh
 manwise call find_in_manual '{"topic":"curl","query":"--connect-timeout","limit":1}'
+```
+
+```sh
 manwise call read_manual '{"topic":"curl","start_line":1,"limit":8}'
 ```
 

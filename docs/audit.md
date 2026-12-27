@@ -4,7 +4,13 @@ Use a private folder. The log can include searches and file paths.
 
 ```sh
 logdir=$(mktemp -d)
+```
+
+```sh
 manwise call read_manual '{"topic":"man","limit":3}' --audit-log "$logdir/calls.jsonl"
+```
+
+```sh
 manwise audit-verify "$logdir/calls.jsonl"
 ```
 

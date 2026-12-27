@@ -5,7 +5,13 @@ For a code change, use Python 3.9 or newer and run these checks from the reposit
 
 ```sh
 make test
+```
+
+```sh
 make sanitize
+```
+
+```sh
 make boundscope
 ```
 
@@ -16,8 +22,17 @@ and say which checks you ran locally and on GitHub.
 
 ```sh
 make analyze
+```
+
+```sh
 make check-hardening
+```
+
+```sh
 make fuzz FUZZ_SECONDS=30
+```
+
+```sh
 make package
 ```
 
