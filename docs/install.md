@@ -8,6 +8,9 @@ when run through Rosetta.
 
 ```sh
 brew install asheux/tap/manwise
+```
+
+```sh
 manwise
 ```
 
@@ -20,9 +23,17 @@ If `curl` or `man` is missing on Ubuntu or Debian, run `sudo apt install curl ma
 
 ```sh
 curl -fsSL https://download.manwise.dilate.co.ke/install.sh | sh
-~/.local/bin/manwise
 ```
 
-To launch with just `manwise`, add `~/.local/bin` to your `PATH`.
+```sh
+export PATH="$HOME/.local/bin:$PATH"
+```
+
+```sh
+manwise
+```
+
+The `export` line makes `manwise` available in this terminal. If a new terminal
+can’t find it, add that line once to `~/.bashrc` for Bash or `~/.zshrc` for Zsh.
 
 [Find your first command](start.md) · [All guides](README.md)

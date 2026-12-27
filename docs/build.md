@@ -7,8 +7,17 @@ Download the current development version and open it.
 
 ```sh
 git clone --branch frontier https://github.com/ArcX-Research/manwise
+```
+
+```sh
 cd manwise
+```
+
+```sh
 make
+```
+
+```sh
 ./build/manwise
 ```
 
@@ -18,7 +27,14 @@ To install the program and its manual for your user, run
 
 ```sh
 make install PREFIX="$HOME/.local"
-~/.local/bin/manwise --version
+```
+
+```sh
+export PATH="$HOME/.local/bin:$PATH"
+```
+
+```sh
+manwise --version
 ```
 
 [Run tests](development.md) · [All guides](README.md)

@@ -23,6 +23,9 @@ sequenceDiagram
 
 ```sh
 brew install asheux/tap/manwise
+```
+
+```sh
 manwise
 ```
 
@@ -30,7 +33,14 @@ manwise
 
 ```sh
 curl -fsSL https://download.manwise.dilate.co.ke/install.sh | sh
-~/.local/bin/manwise
+```
+
+```sh
+export PATH="$HOME/.local/bin:$PATH"
+```
+
+```sh
+manwise
 ```
 
 Try `/copy files` to find `cp`. Type `@` to choose an [AI agent](docs/ask.md). Press **Ctrl-Q** to quit.
