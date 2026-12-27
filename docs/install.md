@@ -2,7 +2,9 @@
 
 ## macOS
 
-Install [Homebrew](https://brew.sh/) first.
+Install [Homebrew](https://brew.sh/) first. On Apple silicon, use the native
+Homebrew in `/opt/homebrew`. The Intel build can miss compressed manuals
+when run through Rosetta.
 
 ```sh
 brew install asheux/tap/manwise
