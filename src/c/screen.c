@@ -11,7 +11,7 @@ typedef enum { PLAIN, MUTED, ACCENT, BRAND, TITLE, RULE, SELECTED, WARN, MARK,
 typedef struct {
     mw_browser *b;
     mw_buffer frame;
-    int cursor, cursor_row, dx, dy, failed, box;
+    int cursor, cursor_row, dx, dy, failed, box, join_rails;
     mw_edit_wrap input;
 } screen;
 static void raw(screen *s, const char *p, size_t bytes) {
@@ -86,13 +86,15 @@ static void field(screen *s, int row, int col, int room, ink color, const char *
     if (color == SELECTED || color == ACTIVE || color == SUBTITLE || color == EMPHASIS)
         while (width++ < room) raw(s, " ", 1);
 }
-static void target(screen *s, mw_control kind, int value, int row, int col, int width, int height) {
+static mw_target *target(screen *s, mw_control kind, int value, int row, int col, int width, int height) {
     mw_browser *b = s->b;
     if (row < 1 || row > b->rows || col < 1 || col >= b->cols || width < 1 || height < 1 ||
-        b->target_count >= sizeof(b->targets) / sizeof(b->targets[0])) return;
+        b->target_count >= sizeof(b->targets) / sizeof(b->targets[0])) return NULL;
     if (width > b->cols - col) width = b->cols - col;
     if (height > b->rows - row + 1) height = b->rows - row + 1;
-    b->targets[b->target_count++] = (mw_target){kind, s->dx + col, s->dy + row, width, height, value};
+    mw_target *t = &b->targets[b->target_count++];
+    *t = (mw_target){kind, s->dx + col, s->dy + row, width, height, value, -1};
+    return t;
 }
 static void rule(screen *s, int row) {
     position(s, row, 1); style(s, RULE);
@@ -102,9 +104,10 @@ static void rule(screen *s, int row) {
  * document needs no track. Keep the last cell for the end of the page. */
 static void indicator(screen *s, mw_control kind, int col, int row, int height, int offset, int maximum) {
     if (maximum <= 0 || height <= 0) return;
-    target(s, kind, maximum, row, col, 1, height);
+    mw_target *t = target(s, kind, maximum, row, col, 1, height);
     if (offset > maximum) offset = maximum;
     int thumb = (int)((long long)offset * (height - 1) / maximum);
+    if (t) t->thumb = thumb;
     if (kind == UI_RESULTS_BAR && s->b->preview_only) return;
     for (int i = 0; i < height; i++)
         field(s, row + i, col, 1, i == thumb ? ACCENT : RULE, i == thumb ? "█" : "│");
@@ -154,6 +157,9 @@ static void footer(screen *s, const char *hints) {
     target(s, UI_KEY, MW_KEY_F1, b->rows, b->cols - 17, 7, 1);
     target(s, UI_KEY, 17, b->rows, b->cols - 8, 7, 1);
 }
+/* The compact footer and scroll tracks share the inset of the left rail at column 4. */
+static int compact_right(const screen *s) { return s->b->cols - 3; }
+
 /* Compact views grow with their content. Use the spare row above the
  * actions for the divider unless a message or detail already needs it. */
 static void compact_footer(screen *s, int row, int divider, const char *hints) {
@@ -161,7 +167,9 @@ static void compact_footer(screen *s, int row, int divider, const char *hints) {
     if (divider) {
         position(s, row - 1, 4);
         style(s, RULE);
-        for (int i = 0; i < w - 6; i++) control(s, "─");
+        control(s, s->join_rails ? "╰" : "─");
+        for (int col = 5; col < compact_right(s); col++) control(s, "─");
+        control(s, s->join_rails ? "╯" : "─");
     }
     if (hints) shortcuts(s, row, 4, w - 15, hints);
     field(s, row, w - 9, 7, MUTED, "^Q Quit");
@@ -498,26 +506,27 @@ static void commands(screen *s) {
     if (visible > count) visible = count;
     int first = index < visible ? 0 : index - visible + 1;
     int numbered = !*b->action_query.text;
+    int track = compact_right(s);
     for (int j = 0; j < visible; j++) {
         int i = items[first + j], row = start + j;
         int active = first + j == index;
         const mw_action_info *item = &mw_actions[i];
         char prefix[4] = "";
         if (numbered) snprintf(prefix, sizeof(prefix), "%c  ", i <= 9 ? i + '0' : ' ');
-        target(s, UI_COMMAND, i, row, 3, w - 4, 1);
+        target(s, UI_COMMAND, i, row, 3, track - 3, 1);
         if (active) {
-            int pad = w - 10 - (int)(strlen(prefix) + strlen(item->key));
-            snprintf(text, sizeof(text), " ›  %s%-*s%s  ", prefix, pad, item->name, item->key);
-            field(s, row, 3, w - 4, ACTIVE, text);
+            int pad = track - 8 - (int)(strlen(prefix) + strlen(item->key));
+            snprintf(text, sizeof(text), " ›  %s%-*s%s ", prefix, pad, item->name, item->key);
+            field(s, row, 3, track - 3, ACTIVE, text);
         } else {
             if (numbered) field(s, row, 7, 3, MUTED, prefix);
             field(s, row, numbered ? 10 : 7, w - 19, PLAIN, item->name);
             int n = (int)strlen(item->key);
-            field(s, row, w - 3 - n, n, MUTED, item->key);
+            field(s, row, track - 1 - n, n, MUTED, item->key);
         }
     }
     int end = start + visible;
-    if (visible < count) indicator(s, UI_ACTION_BAR, w - 1, start, visible, index, count - 1);
+    if (visible < count) indicator(s, UI_ACTION_BAR, track, start, visible, index, count - 1);
     if (detail) field(s, end + 1, 4, w - 6, MUTED, mw_actions[items[index]].detail);
     int row = end + (detail ? 2 : end < b->rows ? 1 : 0);
     compact_footer(s, row, !detail && row > end, w >= 50 ?
@@ -615,7 +624,8 @@ static int chat_body(screen *s, const char *body, int top) {
     int answer = c->stage == REPLIES || (c->stage == ANSWER && c->providers[c->selected].result == 1);
     int kind = mw_reply_kind(s->b);
     int left = answer ? 9 : 4;
-    int room = s->b->cols - left - 2, height = s->b->rows - top - 1;
+    int track = compact_right(s);
+    int room = track - left - 1, height = s->b->rows - top - 1;
     c->page_size = height;
     int lines = 0;
     for (int draw = 0; draw <= 1; draw++) {
@@ -658,13 +668,15 @@ static int chat_body(screen *s, const char *body, int top) {
         c->maximum = row > height ? row - height : 0;
         if (c->scroll > c->maximum) c->scroll = c->maximum;
     }
-    return lines;
+    indicator(s, UI_SCROLL_BAR, track, top, height, c->scroll, c->maximum);
+    s->join_rails = answer && c->maximum && height > 1;
+    return top + (lines < height ? lines : height) + 1;
 }
 /* The cursor is a band, the check marks the current connection. They
  * stay independent while the user explores other models or effort levels. */
 static void provider_row(screen *s, int row, const mw_option *o, int focus) {
     mw_chat *c = &s->b->chat;
-    int w = s->b->cols, p = o->backend, count = c->models[p].count;
+    int track = compact_right(s), p = o->backend, count = c->models[p].count;
     int ready = *c->providers[p].path != 0;
     char name[32], status[32];
     snprintf(name, sizeof(name), "@%s", o->provider);
@@ -673,8 +685,8 @@ static void provider_row(screen *s, int row, const mw_option *o, int focus) {
         snprintf(status, sizeof(status), "%d match%s", c->matching[p], c->matching[p] == 1 ? "" : "es");
     else if (!count) snprintf(status, sizeof(status), "Default only");
     else snprintf(status, sizeof(status), "%d model%s", count, count == 1 ? "" : "s");
-    int len = (int)strlen(status), right = w - len - 3;
-    if (focus) field(s, row, 3, w - 5, ACTIVE, "");
+    int len = (int)strlen(status), right = track - len - 1;
+    if (focus) field(s, row, 3, track - 3, ACTIVE, "");
     field(s, row, 4, 1, focus ? EMPHASIS : ACCENT, ready && mw_expanded(c, p) ? "▾" : "▸");
     field(s, row, 6, (int)strlen(name), focus ? ACTIVE : ready ? TITLE : MUTED, name);
     int left = 7 + (int)strlen(name);
@@ -694,8 +706,8 @@ static void model_row(screen *s, int row, int i, const mw_option *o) {
     int w = s->b->cols, focus = i == c->choice, index = c->visible[i];
     int last = i + 1 == c->choices || !c->options[c->visible[i + 1]].id;
     int current = s->b->connected == o->backend + 1 && !strcmp(o->id, s->b->model);
-    int right = w - 3;
-    if (focus) field(s, row, 3, w - 5, ACTIVE, "");
+    int track = compact_right(s), right = track - 1;
+    if (focus) field(s, row, 3, track - 3, ACTIVE, "");
     field(s, row, 4, 1, focus ? ACTIVE : RULE, last ? "╰" : "│");
     if (focus || current)
         field(s, row, 6, 1, focus ? EMPHASIS : ACCENT, current ? "✓" : "›");
@@ -740,12 +752,12 @@ static void picker(screen *s) {
                            focus->provider, c->choice + 1, c->choices);
         else len = snprintf(label, sizeof(label), " %d / %d ", c->choice + 1, c->choices);
         field(s, top, w - len - 3, len, MUTED, label);
-        indicator(s, UI_MODEL_BAR, w - 1, start, visible, c->choice, c->choices - 1);
+        indicator(s, UI_MODEL_BAR, compact_right(s), start, visible, c->choice, c->choices - 1);
     }
     for (int i = first; i < first + visible && i < c->choices; i++) {
         const mw_option *o = &c->options[c->visible[i]];
         int row = start + i - first;
-        target(s, UI_MODEL, i, row, 3, w - 5, 1);
+        target(s, UI_MODEL, i, row, 3, compact_right(s) - 3, 1);
         if (!o->id) provider_row(s, row, o, i == c->choice);
         else model_row(s, row, i, o);
     }
@@ -853,9 +865,7 @@ static void saved_reply(screen *s) {
     field(s, top, 4, w - 8 - width, BRAND, r->label);
     if (width) field(s, top, w - width - 2, width, MUTED, detail);
     top += b->rows - top >= 5 ? 2 : 1;
-    int lines = chat_body(s, c->display.text, top);
-    indicator(s, UI_SCROLL_BAR, w - 1, top, b->rows - top - 1, c->scroll, c->maximum);
-    int end = top + lines + 1 < b->rows ? top + lines + 1 : b->rows;
+    int end = chat_body(s, c->display.text, top);
     compact_footer(s, end, !*c->note, NULL);
     if (*c->note) field(s, end - 1, 4, w - 6, WARN, c->note);
     const char *copy = r->parts > 1 ? "^Y Copy part" : "^Y Copy";
@@ -914,7 +924,7 @@ static void chat(screen *s) {
     }
     char destination[96];
     mw_agent_label(c, destination, sizeof(destination));
-    int box = s->box, top = box + 4 + extra_rows(s), end = b->rows;
+    int box = s->box, top = box + 4 + extra_rows(s), end;
     if (c->stage == QUESTION || (c->stage == ANSWER && a->result == 1)) {
         char label[100];
         snprintf(label, sizeof(label), " %s ", destination);
@@ -938,9 +948,7 @@ static void chat(screen *s) {
             if (ref) field(s, top, w - ref - 2, ref, ACCENT, reference);
             if (!*c->question.text) target(s, UI_DRAFT, 0, top, 4, w - 8 - ref, 1);
             top += b->rows - top >= 5 ? 2 : 1;
-            int lines = chat_body(s, c->display.text, top);
-            indicator(s, UI_SCROLL_BAR, w - 1, top, b->rows - top - 1, c->scroll, c->maximum);
-            if (top + lines + 1 < end) end = top + lines + 1;
+            end = chat_body(s, c->display.text, top);
             chat_footer(s, end);
             return;
         }
@@ -1003,9 +1011,7 @@ static void chat(screen *s) {
             summary_view(s, destination, top, draft);
             return;
         }
-        int lines = chat_body(s, body, top);
-        if (top + lines + 1 < end) end = top + lines + 1;
-        indicator(s, UI_SCROLL_BAR, w - 1, top, b->rows - top - 1, c->scroll, c->maximum);
+        end = chat_body(s, body, top);
     }
     if (*c->note) field(s, end - 1, 4, w - 6, WARN, c->note);
     compact_footer(s, end, !*c->note, hint);
@@ -1327,7 +1333,7 @@ static void results(screen *s) {
             int row = 6;
             if (b->check && h->suggestion) {
                 snprintf(buf, sizeof(buf), "Closest spelling   %s", h->suggestion);
-                field(s, row++, left, room, WARN, buf);
+                field(s, row++, left, room - 2, WARN, buf);
             }
             page_body(s, row, left, 1);
         }
@@ -1367,8 +1373,8 @@ static void menu_body(screen *s) {
         if (b->view == OUTLINE)
             snprintf(buf, sizeof(buf), " %6d   %s%s", mw_ui_num(entry, "line"), mw_ui_num(entry, "level") > 1 ? "  " : "", mw_ui_str(entry, "title"));
         else snprintf(buf, sizeof(buf), " %6d   %s    %s", mw_ui_num(entry, "line"), mw_ui_str(entry, "term"), mw_ui_str(entry, "summary"));
-        target(s, UI_CHOICE, i, 5 + i - first, 2, b->cols - 3, 1);
-        field(s, 5 + i - first, 2, b->cols - 3, i == b->choice ? SELECTED : PLAIN, buf);
+        target(s, UI_CHOICE, i, 5 + i - first, 2, b->cols - 4, 1);
+        field(s, 5 + i - first, 2, b->cols - 4, i == b->choice ? SELECTED : PLAIN, buf);
     }
     indicator(s, UI_MENU_BAR, b->cols - 1, 5, taken, first, count - taken);
     footer(s, b->cols >= 67 ? "↑↓ Select   Enter Jump   Tab Switch   Esc Back" :
@@ -1389,8 +1395,8 @@ static void link_list(screen *s) {
         char buf[512];
         snprintf(buf, sizeof(buf), " %s(%s)    %s %d    %s", ref->topic, ref->section,
                  pins ? "line" : "cited at line", ref->line, pins ? b->pins[i].note : "");
-        target(s, UI_CHOICE, i, 5 + i - first, 2, b->cols - 3, 1);
-        field(s, 5 + i - first, 2, b->cols - 3, i == b->choice ? SELECTED : PLAIN, buf);
+        target(s, UI_CHOICE, i, 5 + i - first, 2, b->cols - 4, 1);
+        field(s, 5 + i - first, 2, b->cols - 4, i == b->choice ? SELECTED : PLAIN, buf);
     }
     indicator(s, UI_MENU_BAR, b->cols - 1, 5, shown, first, n - shown);
     if (!pins && b->links.truncated) field(s, b->rows - 1, 2, b->cols, WARN, "Reference list truncated.");

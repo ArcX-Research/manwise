@@ -129,6 +129,29 @@ class ScrollTests(unittest.TestCase):
         self.frame(b"\x1b[<0;99;6mb", b"testb row 006")
         self.quit_browser()
 
+    def test_press_on_thumb_keeps_wrapped_position_until_drag(self):
+        self.launch()
+        for view, top, label in (("preview", 6, b"Line 9 / 110"), ("reader", 5, b"Line 9 of 110")):
+            with self.subTest(view=view):
+                if view == "reader":
+                    self.frame(b"\r", b"Line 1 of 110")
+                # One row into line 9, the visible thumb represents several possible positions.
+                for _ in range(9):
+                    frame = self.frame(b"\x1b[<65;80;10M")
+                self.assertIn(label, frame)
+                self.assertNotIn(b"test row 009", frame)
+                self.assertIn(b"end of wrap", frame)
+                thumb = next(y for y, cell in self.preview_track(frame).items() if cell == "█")
+                self.assertTrue(top < thumb < 22)
+                held = self.frame(f"\x1b[<0;99;{thumb}M".encode())
+                dragged = self.frame(f"\x1b[<32;99;{top}M".encode(), b"test row 002")
+                os.write(self.master, f"\x1b[<0;99;{top}m".encode())
+                self.assertEqual(self.rows(dragged)[0], 2)
+                self.assertEqual(self.rows(held), self.rows(frame))
+                self.assertIn(label, held)
+                self.assertIn(b"end of wrap", held)
+        self.quit_browser()
+
     def test_clicks_cannot_approve_send_or_run(self):
         # Isolate PATH and HOME with the same fake agents used for keyboard tests.
         test_agents.AgentTests.launch(self)

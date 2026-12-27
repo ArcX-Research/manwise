@@ -350,6 +350,51 @@ class LayoutTests(unittest.TestCase):
     def test_copy_and_highlight_when_only_the_trailing_newline_spills(self):
         self.check_full_script("\n")
 
+    @staticmethod
+    def fields(frame):
+        plain = re.sub(r"\x1b\[[0-9;]*m", "", frame.decode())
+        return [(int(y), int(x), text) for y, x, text in re.findall(r"\x1b\[(\d+);(\d+)H([^\x1b]+)", plain)]
+
+    def click_track_end(self, fields, right, row, marker):
+        self.assertIn((row, right, "│"), fields)
+        cell = f"{right};{row}"
+        last = self.frame(f"\x1b[<0;{cell}M\x1b[<0;{cell}m".encode(), marker, no_copy=True)
+        self.assertIn((row, right, "█"), self.fields(last))
+
+    def test_reply_rails_align_with_footer_and_click_through_to_last_line(self):
+        live = self.reply("x" * 160 + "\n" + "middle\n" * 24 + "Last line", b"^Y Copy")
+        for view in ("live", "history"):
+            with self.subTest(view=view):
+                frame = live if view == "live" else self.frame(b"\x0c", b"Replies")
+                fields = self.fields(frame)
+                footer, left, rule = next(f for f in reversed(fields) if f[2].startswith("╰─"))
+                self.assertEqual(rule, "╰" + "─" * 66 + "╯")
+                right = left + len(rule) - 1
+                top = next(y for y, _, text in fields if text == "◆")
+                for y in range(top, footer):
+                    self.assertIn((y, left, "◆" if y == top else "│"), fields)
+                    self.assertIn((y, right, "█" if y == top else "│"), fields)
+                for y, x, text in fields:
+                    if top <= y < footer and x != right:
+                        self.assertLess(x + len(text), right)  # Leave a gap before the track.
+                self.click_track_end(fields, right, footer - 1, b"Last line")
+        self.quit_browser()
+
+    def test_compact_menu_tracks_stay_clickable_beside_selectable_rows(self):
+        self.launch("answer", size=(13, 100))
+        for keys, first, last in ((b"\x10", b"1 / 8", b"8 / 8"), (b"@\r", b"CLI default", b"5 / 5")):
+            with self.subTest(first=first):
+                fields = self.fields(self.frame(keys, first))
+                right = next(x + len(text) - 1 for _, x, text in fields if text == "^Q Quit")
+                top = next(y for y, x, text in fields if x == right and text == "█")
+                bottom = max(y for y, x, text in fields if x == right and text == "│")
+                for y, x, text in fields:
+                    if top <= y <= bottom and x != right:
+                        self.assertLessEqual(x + len(text), right)
+                self.click_track_end(fields, right, bottom, last)
+                self.frame(b"\x1b", b"Ask a question or describe a task")
+        self.quit_browser()
+
     def test_paged_reply_scrolls_without_offering_to_run_a_fragment(self):
         lines = "".join(f"Line {i:05d}\n" for i in range(6000))
         frame = self.reply("COMMAND pwd\n" + lines + "Final result", b"Part 1/3")
@@ -540,12 +585,12 @@ class LayoutTests(unittest.TestCase):
         self.launch("answer")
         self.frame(b"@\r", b"CLI default")
         self.frame(b"\r", b"Ask a question")
-        # At this size each 68-cell token fills exactly one review row.
-        text = "".join(f"row{i:02}" + "x" * 63 for i in range(36))
+        # At this size each 66-cell token fills exactly one review row.
+        text = "".join(f"row{i:02}" + "x" * 61 for i in range(36))
         self.frame(b"\x1b[200~" + text.encode() + b"\x1b[201~\x16", b"Review before sending")
         review = self.frame(b"\x16", b"Enter Send")
         # Exclude the fixed draft summary, which displays a truncated token.
-        token = rb"row(\d+)x{63}"
+        token = rb"row(\d+)x{61}"
         first = re.findall(token, review)
         if not first:  # The instructions may fill a short first page.
             first = re.findall(token, self.frame(b"\x1b[6~", b"Enter Send"))

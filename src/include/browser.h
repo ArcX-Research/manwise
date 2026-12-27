@@ -46,7 +46,7 @@ typedef enum {
 } mw_control;
 typedef struct {
     mw_control kind;
-    int col, row, width, height, value;
+    int col, row, width, height, value, thumb;
 } mw_target;
 typedef enum { CLOSED, NEW_SEARCH, CHECK_MODE, SHOW_LIST, REFRESH_INDEX, SHORTCUTS, QUIT,
                ASK_AGENT, SHOW_PINS, SHOW_REPLIES, SHOW_SOURCE, SHOW_LINKS, ADD_PIN, SEARCH_PAGE, LAST_ACTION } mw_action;

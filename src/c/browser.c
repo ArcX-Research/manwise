@@ -1133,7 +1133,16 @@ static int pointer(mw_browser *b, int key, int x, int y) {
     int pos = y - t.row;
     if (pos < 0) pos = 0;
     if (pos >= t.height) pos = t.height - 1;
-    int at = t.height > 1 ? (int)((long long)pos * t.value / (t.height - 1)) : 0;
+    int at = 0;
+    if (t.thumb >= 0) {
+        /* Many offsets can share one cell. Grabbing the thumb must
+         * preserve the exact position until the pointer actually moves. */
+        if (pos == t.thumb || t.height < 2) return 0;
+        b->drag.thumb = pos;
+        int span = t.height - 1;
+        int bias = t.value >= span ? span - 1 : span / 2;
+        at = (int)(((long long)pos * t.value + bias) / span);
+    }
     switch (t.kind) {
         case UI_REPLY:
             if (b->editor) b->editor->selecting = 0;
@@ -1210,16 +1219,10 @@ static int pointer(mw_browser *b, int key, int x, int y) {
             if (!b->job) b->choice = pos ? at + t.height - 1 : 0;
             break;
         case UI_MODEL_BAR:
-        case UI_RESULTS_BAR: {
-            /* The indicator tracks selection. Keep the current row when
-             * clicking the thumb, even when many rows share its cell. */
-            int current = t.kind == UI_MODEL_BAR ? b->chat.choice : b->selected;
-            if (t.height < 2 || !t.value || pos == current * (t.height - 1) / t.value) break;
-            at = (pos * t.value + t.height - 2) / (t.height - 1);
+        case UI_RESULTS_BAR:
             if (t.kind == UI_MODEL_BAR) b->chat.choice = at;
             else if (at < b->count) select_hit(b, at);
             break;
-        }
         case UI_PAGE_BAR:
             if (b->view != FIND && b->page && (!b->job || b->job == READ)) {
                 if (b->job == READ) cancel(b);
