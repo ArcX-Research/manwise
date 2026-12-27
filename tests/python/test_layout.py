@@ -90,6 +90,34 @@ class LayoutTests(unittest.TestCase):
         self.frame(b"this", b"keep this here")
         self.quit_browser()
 
+    def test_double_press_drag_selects_whole_words_across_wrap_and_reverses(self):
+        self.launch("answer")
+        first = b"x" * 53 + b" left pivot "
+        second = b"right tail"
+        frame = self.frame(b"\x1b[200~" + first + second + b"\x1b[201~", second)
+        self.double_press(frame, first, first.index(b"pivot") + 2, b"pivot")
+        drag = self.frame(self.point(frame, second, 2, "drag"), b"\x1b[7mright", no_copy=True)
+        self.assertIn(b"\x1b[7mpivot ", drag)
+        # Crossing the original word must retain the entire anchor word.
+        left = first.index(b"left") + 1
+        drag = self.frame(self.point(frame, first, left, "drag"), b"\x1b[7mleft pivot", no_copy=True)
+        self.assertNotIn(b"\x1b[7mright", drag)
+        self.clipboard(self.point(frame, first, left, "release"), b"left pivot")
+        self.frame(b"Z", b"x" * 53 + b" Z right")
+        self.quit_browser()
+
+    def test_triple_click_selects_and_copies_the_entire_draft(self):
+        self.launch("answer")
+        draft = b"keep this and the rest"
+        frame = self.frame(draft, draft)
+        self.double_press(frame, draft, 6, b"this")
+        release = self.point(frame, draft, 6, "release")
+        self.clipboard(release, b"this")
+        self.frame(self.point(frame, draft, 6), b"\x1b[7m" + draft, no_copy=True)
+        self.clipboard(release, draft)
+        self.frame(b"\x7f", b"Ask a question or describe a task")
+        self.quit_browser()
+
     def test_double_click_question_selects_word_across_soft_wrap(self):
         self.launch("answer")
         self.frame(b"@\r", b"CLI default")
@@ -189,6 +217,11 @@ class LayoutTests(unittest.TestCase):
         button = 32 if event == "drag" else 0
         return f"\x1b[<{button};{col + offset};{row + dy}{'m' if event == 'release' else 'M'}".encode()
 
+    def double_press(self, frame, label, offset, word):
+        press = self.point(frame, label, offset)
+        release = self.point(frame, label, offset, "release")
+        self.frame(press + release + press, b"\x1b[7m" + word + b"\x1b[", no_copy=True)
+
     def clipboard(self, event, expected):
         os.write(self.master, event)
         return self.expect_copy(expected)
@@ -203,8 +236,7 @@ class LayoutTests(unittest.TestCase):
     def test_click_copies_exact_command_on_release_and_highlights_it(self):
         command = b"grep -RInF -- 'specific text' ./data"
         frame = self.reply("COMMAND " + command.decode())
-        pressed = self.frame(self.point(frame, command, 5), b"^T Check")
-        self.assertNotIn(b"]52;", pressed)
+        self.frame(self.point(frame, command, 5), b"^T Check", no_copy=True)
         copied = self.clipboard(self.point(frame, command, 5, "release"), command)
         self.assertIn(b"\x1b[7m" + command, copied)
         self.frame(b"more", b"Enter Send")
@@ -340,6 +372,14 @@ class LayoutTests(unittest.TestCase):
         copied = self.clipboard(click * 2, b"manual")
         self.assertIn(b"\x1b[7mmanual", copied)
         self.clipboard(b"\x19", b"manual")
+        self.quit_browser()
+
+    def test_double_press_drag_in_reply_copies_whole_words_on_release(self):
+        frame = self.reply("Read the manual.\nThen retry once.", b"Esc Back")
+        self.double_press(frame, b"Read", 11, b"manual")
+        drag = self.frame(self.point(frame, b"Then", 7, "drag"), b"\x1b[7mThen retry", no_copy=True)
+        self.assertIn(b"\x1b[7mmanual.", drag)
+        self.clipboard(self.point(frame, b"Then", 7, "release"), b"manual.\nThen retry")
         self.quit_browser()
 
     def test_prose_copies_only_when_selected_and_preserves_line_breaks(self):

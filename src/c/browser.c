@@ -1231,7 +1231,10 @@ static int pointer(mw_browser *b, int key, int x, int y) {
 }
 static void handle(mw_browser *b, mw_input event) {
     int key = event.key;
-    if (key != MW_KEY_CLICK && key != MW_KEY_RELEASE) b->click = (mw_click){0};
+    if (key == MW_KEY_DRAG) b->click.dragged = 1;
+    else if (key == MW_KEY_RELEASE)
+        b->click.released = !b->click.dragged && event.col == b->click.col && event.row == b->click.row;
+    else if (key != MW_KEY_CLICK) b->click = (mw_click){0};
     int selecting = (b->drag.kind == UI_REPLY || b->drag.kind == UI_EDIT) &&
                     (key == MW_KEY_DRAG || key == MW_KEY_RELEASE);
     if (key != MW_KEY_DRAG && !selecting) b->drag = (mw_target){0};

@@ -34,7 +34,7 @@ typedef struct { int key, col, row; } mw_input;
 typedef struct {
     const char *text;
     size_t offset;
-    int col, row, released, twice;
+    int col, row, released, count, dragged;
     double until;
 } mw_click;
 /* Only controls painted in the last frame can receive a pointer event. */
@@ -56,7 +56,6 @@ typedef struct {
     int preview, composing_scroll;
     double started, copy_until;
     size_t anchor, anchor_end, mark_start, mark_end;
-    int click_col;
     uint64_t tick;
     int pulse_only, page_size, revising, ref_line, last_ref_line;
     mw_edit question, sent, filter;

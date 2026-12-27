@@ -199,37 +199,37 @@ int mw_edit_vertical(mw_edit *e, int width, int up) {
     e->selecting = 0;
     return 1;
 }
-/* SGR mouse reports have no click count. Pair two complete clicks on
- * the same visible character. A drag or key cancels the pair in handle. */
-static int word_click(mw_browser *b, int key, int x, int y, const char *text, size_t at) {
-    mw_click *c = &b->click;
-    int same = c->text == text && c->offset == at && c->col == x && c->row == y;
+/* SGR mouse reports have no click count. Decide on the press so the
+ * first word highlights immediately and remains the anchor while dragging.
+ * A third press selects a logical line, including every wrapped row. */
+static int text_selection(mw_click *c, int key, int x, int y, const char *text,
+                          size_t at, size_t *from, size_t *end) {
     if (key == MW_KEY_CLICK) {
         double now = mw_now();
-        int twice = same && c->released && now <= c->until;
+        int repeat = text && c->released && c->text == text && c->offset == at &&
+                     c->row == y && c->count < 3 && now <= c->until;
         *c = (mw_click){.text = text, .offset = at, .col = x, .row = y,
-                        .twice = twice, .until = now + 450};
-    } else if (key == MW_KEY_RELEASE && same && text) {
-        if (c->twice) {
-            *c = (mw_click){0};
-            return 1;
-        }
-        c->released = 1;
+                        .count = repeat ? c->count + 1 : 1, .until = now + 450};
     }
-    return 0;
+    if (c->count < 2 || !text || text != c->text || c->offset > strlen(text)) return 0;
+    *from = at < c->offset ? at : c->offset;
+    *end = at > c->offset ? at : c->offset;
+    if (c->count == 2) {
+        size_t ignore;
+        mw_word_range(text, *from, from, &ignore);
+        mw_word_range(text, *end, &ignore, end);
+    } else {
+        while (*from && text[*from - 1] != '\n') (*from)--;
+        *end += strcspn(text + *end, "\n");
+    }
+    return 1;
 }
 /* Keep the drag attached to the editor, even as the viewport moves.
  * Releasing at the same cell must not scroll a second time. */
 void mw_edit_pointer(mw_browser *b, int key, int x, int y) {
     mw_edit *e = b->editor;
     mw_target t = b->drag;
-    if (key == MW_KEY_RELEASE && x == b->drag_x && y == b->drag_y) {
-        if (word_click(b, key, x, y, e->text, e->cursor)) {
-            mw_word_range(e->text, e->cursor, &e->anchor, &e->cursor);
-            e->selecting = e->anchor != e->cursor;
-        }
-        return;
-    }
+    if (key == MW_KEY_RELEASE && x == b->drag_x && y == b->drag_y) return;
     b->drag_x = x;
     b->drag_y = y;
     int cells = x - t.col;
@@ -245,13 +245,16 @@ void mw_edit_pointer(mw_browser *b, int key, int x, int y) {
         else {
             if (row < 0) { row = 0; cells = 0; }
             if (row >= lines->rows) { row = lines->rows - 1; cells = t.width; }
-            hit = row_cursor(e, lines, row, cells, key != MW_KEY_CLICK);
+            hit = row_cursor(e, lines, row, cells, key != MW_KEY_CLICK && b->click.count < 2);
         }
     }
-    if (key == MW_KEY_CLICK) {
-        e->anchor = e->cursor;
-        word_click(b, key, x, y, hit ? e->text : NULL, e->cursor);
-    }
+    const char *text = key == MW_KEY_CLICK && !hit ? NULL : e->text;
+    size_t first, last;
+    if (text_selection(&b->click, key, x, y, text, e->cursor, &first, &last)) {
+        int reverse = e->cursor < b->click.offset;
+        e->anchor = reverse ? last : first;
+        e->cursor = reverse ? first : last;
+    } else if (key == MW_KEY_CLICK) e->anchor = e->cursor;
     e->selecting = e->anchor != e->cursor;
 }
 static void edit_span(screen *s, const mw_edit *e, size_t start, size_t end) {
@@ -545,23 +548,22 @@ void mw_reply_pointer(mw_browser *b, int key, int x, int y) {
         end += glyph(body + first, n - first, &width);
         end += fit(body + end, n - end, 0, &width, 0);
     }
-    int word = word_click(b, key, x, y, body, first);
-    if (key == MW_KEY_CLICK) {
-        c->anchor = first;
-        c->anchor_end = end;
-        c->click_col = x;
-        return;
+    if (!text_selection(&b->click, key, x, y, body, first, &c->mark_start, &c->mark_end)) {
+        if (key == MW_KEY_CLICK) {
+            c->anchor = first;
+            c->anchor_end = end;
+            return;
+        }
+        c->mark_start = first < c->anchor ? first : c->anchor;
+        c->mark_end = end > c->anchor_end ? end : c->anchor_end;
+        /* Moving across a wide glyph can leave the byte offset unchanged. */
+        if (key == MW_KEY_RELEASE && b->click.released) {
+            c->mark_start = c->mark_end = 0;
+            if (!mw_code_reply(c)) return;
+            c->mark_end = n;
+        }
     }
-    c->mark_start = first < c->anchor ? first : c->anchor;
-    c->mark_end = end > c->anchor_end ? end : c->anchor_end;
-    /* Moving across a wide glyph can leave the byte offset unchanged. */
-    if (key == MW_KEY_DRAG) { c->click_col = 0; return; }
-    if (word) mw_word_range(body, first, &c->mark_start, &c->mark_end);
-    else if (x == c->click_col && y == b->drag.row) {
-        c->mark_start = c->mark_end = 0;
-        if (!mw_code_reply(c)) return;
-        c->mark_end = n;
-    }
+    if (key != MW_KEY_RELEASE) return;
     if (c->mark_end <= n) mw_copy_text(c, body + c->mark_start, c->mark_end - c->mark_start);
 }
 
@@ -1099,7 +1101,8 @@ static void help(screen *s) {
         {"Ctrl-R", "Review a suggested local command before running"},
         {"Ctrl-Y / Ctrl-T", "Copy an AI agent's command / check its flags"},
         {"Click / drag", "Copy a command / copy selected text"},
-        {"Double-click", "Select and copy a word in an input or reply"},
+        {"Double-click", "Select a word, then drag by whole words"},
+        {"Triple-click", "Select the entire draft or a reply line"},
         {"F2   F3   F4", "Load an example into the search box"},
         {"printf(3)", "Limit a lookup to a section, or type 3 printf"},
         {"curl --max-tiem", "Look up a proposed flag and its closest spelling"},
@@ -1463,7 +1466,10 @@ int mw_browser_draw(mw_browser *b) {
     }
 finish:
     control(&s, "\033[0m");
-    if (s.cursor) { position(&s, s.cursor_row, s.cursor); control(&s, "\033[?25h"); }
+    if (s.cursor && !mw_selected(b->editor) && b->chat.mark_start == b->chat.mark_end) {
+        position(&s, s.cursor_row, s.cursor);
+        control(&s, "\033[?25h");
+    }
     control(&s, "\033[?2026l");
     int ok = !s.failed && mw_tty_write(s.frame.data, s.frame.size);
     mw_buffer_free(&s.frame);

@@ -107,8 +107,10 @@ and shows them in parts. You can select and copy text in each part.
 Long drafts wrap as you type. The box grows to six lines when space
 allows. Use **↑** and **↓** to move between lines. The line breaks are
 only for display. **Double-click** a word in an input or reply to select
-and copy it. For example, double-click `--max-time` to copy the whole
-flag. Drag to copy a longer selection on release. In an input,
+it. Hold the second click and drag in either direction to select whole
+words, even across wrapped lines. **Triple-click** to select the entire
+draft or one line of a reply. Release to copy the selection. For example,
+double-click `--max-time` to copy the whole flag. In an input,
 **Shift-←** or **Shift-→** also copies the selected text as you adjust it.
 Type or paste to replace the selection, press **Ctrl-Y** to copy it again,
 or **Esc** to clear the highlight.
