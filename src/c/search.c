@@ -35,6 +35,9 @@ struct mw_search {
     uint32_t hashes[MW_SEARCH_KEEP]; /* Of each entry's topic and section, to find a repeat quickly. */
     uint16_t ranked[MW_SEARCH_KEEP]; /* Entry numbers, best first. */
     uint64_t dropped, truncated;
+    mw_index_visit visit;
+    void *context;
+    const char *error;
 };
 
 /* The largest reply fits in one tool result. Per result: the fixed JSON text,
@@ -95,14 +98,14 @@ static int joined(const mw_search *s, const char *name) {
  * then system calls, library functions, devices and kernel interfaces. A
  * plain section comes before its subsections, and the manuals of other
  * languages (Perl, Tcl) and of local sections come last. */
-static unsigned char section_order(const char *section) {
+unsigned char mw_section_order(const char *section) {
     static const char sequence[] = "186572349";
     const char *at = *section ? strchr(sequence, *section) : NULL, *suffix = *section ? section + 1 : section;
     int last = !at || !strcmp(suffix, "pm") || !strcmp(suffix, "perl") || !strcmp(suffix, "tcl") || !strcmp(suffix, "tk");
     return (unsigned char)((last ? 32U : 0U) + (at ? (unsigned)(at - sequence) : 9U) * 2U + (*suffix ? 1U : 0U));
 }
 static void rate(const mw_search *s, entry *e) {
-    e->matched = 0; e->best = MISS; e->sum = 0; e->order = section_order(e->section);
+    e->matched = 0; e->best = MISS; e->sum = 0; e->order = mw_section_order(e->section);
     for (size_t i = 0; i < s->count; i++) {
         unsigned tier = e->match[i] < ELSEWHERE ? e->match[i] : ELSEWHERE;
         if (e->match[i] == MISS) continue;
@@ -217,6 +220,10 @@ static int candidate(mw_search *s, const char *name, size_t size, const char *se
     memset(&e, 0, sizeof(e));
     memcpy(e.topic, name, size); memcpy(e.section, section, width);
     if (!mw_topic(e.topic) || !mw_section(e.section)) return 0;
+    if (s->visit) {
+        s->error = s->visit(s->context, e.topic, e.section, text);
+        return 1;
+    }
     /* The viewer's own section filter differs between systems, so it is applied here as well. */
     if (*s->section && strcmp(s->section, e.section)) return 1;
     for (size_t i = 0; i < s->count; i++) {
@@ -311,6 +318,7 @@ static void parse(mw_search *s, const char *line, size_t length, int cut) {
             if (!budget) { s->dropped++; return; } /* The rest of an absurd line. */
             budget--;
             if (!candidate(s, line + first, last - first, section, width, text, in_text)) s->dropped++;
+            if (s->error) return;
             if (!comma) break;
         }
     }
@@ -328,6 +336,7 @@ const char *mw_search_document(mw_search *s, mw_document *results, double deadli
         /* Parsing happens between requests, so a huge index must not hold the server. */
         if ((pieces++ & 255U) == 0 && mw_now() >= deadline) return "timeout";
         if (open && !(record.flags & MW_LINE_SPLIT)) { parse(s, line, used, cut); used = 0; cut = 0; }
+        if (s->error) return s->error;
         open = 1;
         /* The document stores a long line in pieces; its start is kept. */
         size_t room = sizeof(line) - used, take = record.length < room ? record.length : room;
@@ -335,7 +344,15 @@ const char *mw_search_document(mw_search *s, mw_document *results, double deadli
         memcpy(line + used, piece, take); used += take;
     }
     if (open) parse(s, line, used, cut);
+    if (s->error) return s->error;
     return pieces == mw_document_lines(results) ? NULL : mw_document_error(results);
+}
+const char *mw_index_read(mw_document *results, double deadline, mw_index_visit visit, void *context) {
+    mw_search *s = mw_search_create(NULL, NULL);
+    s->visit = visit; s->context = context;
+    const char *error = mw_search_document(s, results, deadline);
+    mw_search_free(s);
+    return error;
 }
 void mw_search_installed(mw_search *s, const char *topic, const char *sources) {
     unsigned char no_text[MW_SEARCH_WORDS];

@@ -17,17 +17,20 @@ static void page_free(mw_page *p) {
     mw_structure_free(p->structure);
     mw_document_free(p->document); mw_source_free(&p->source); free(p->sources); memset(p, 0, sizeof(*p));
 }
-static int same_page(const mw_page *p, const mw_want *w) {
-    return p->document && !strcmp(p->topic, w->topic) && !strcmp(p->section, w->section);
+static int same_page(const mw_page *p, const char *topic, const char *section) {
+    return p->document && !strcmp(p->topic, topic) && !strcmp(p->section, section);
 }
-static mw_page *cache_find(mw_server *s, const mw_want *w) {
+static mw_page *cache_find(mw_server *s, const char *topic, const char *section) {
     for (size_t i = 0; i < MW_CACHE_SLOTS; i++)
-        if (same_page(&s->cache[i], w) && mw_now() - s->cache[i].created < MW_CACHE_TTL) return &s->cache[i];
+        if (same_page(&s->cache[i], topic, section) && mw_now() - s->cache[i].created < MW_CACHE_TTL) return &s->cache[i];
     return NULL;
+}
+int mw_page_cached(mw_server *s, const char *topic, const char *section) {
+    return cache_find(s, topic, section ? section : "") != NULL;
 }
 static mw_page *cache_slot(mw_server *s, const mw_want *w) {
     mw_page *oldest = &s->cache[0];
-    for (size_t i = 0; i < MW_CACHE_SLOTS; i++) if (same_page(&s->cache[i], w)) return &s->cache[i];
+    for (size_t i = 0; i < MW_CACHE_SLOTS; i++) if (same_page(&s->cache[i], w->topic, w->section)) return &s->cache[i];
     for (size_t i = 0; i < MW_CACHE_SLOTS; i++) {
         if (!s->cache[i].document) return &s->cache[i];
         if (s->cache[i].used < oldest->used) oldest = &s->cache[i];
@@ -169,7 +172,7 @@ static void settle(mw_server *s) {
             mw_fetch *shared = NULL, *unused = NULL;
             /* A call's lookups share one deadline, which also covers its time in the queue. */
             if (mw_now() >= c->deadline) { mw_call_error(s, c, "timeout", "The tool call exceeded its deadline before its lookups could finish."); break; }
-            if (c->want.kind == MW_WANT_PAGE && !c->want.refresh && (supply.page = cache_find(s, &c->want))) {
+            if (c->want.kind == MW_WANT_PAGE && !c->want.refresh && (supply.page = cache_find(s, c->want.topic, c->want.section))) {
                 supply.cached = 1; deliver(s, c, &supply); continue;
             }
             for (size_t i = 0; i < MW_FETCHES; i++) {

@@ -84,7 +84,7 @@ typedef struct {
 
 typedef struct {
     pid_t pid;
-    int out_fd, err_fd, status;
+    int out_fd, err_fd, status, interactive_agent, agent_exited;
     mw_buffer out, err;
     mw_document *document;
     double deadline;
@@ -227,6 +227,7 @@ void mw_sha256_final(mw_sha256 *hash, char hex[65]);
 
 /* text.c */
 char *mw_clean(const char *data, size_t size);
+char *mw_clean_reply(const char *data, size_t size);
 uint32_t mw_codepoint(const char *data, size_t size);
 int mw_hidden(uint32_t codepoint);
 /* What the manual text filter does with a character. */
@@ -286,6 +287,7 @@ const char *mw_document_digest(const mw_document *document);
  * style[i] holds the MW_STYLE bits of text[i]. */
 int mw_document_seek(mw_document *document, size_t line);
 int mw_document_next(mw_document *document, mw_line *line, char *text, unsigned char *style);
+int mw_document_reply_part(mw_document *d, size_t part, char *text, size_t capacity, size_t *parts);
 cJSON *mw_document_excerpt(mw_document *document, size_t start, size_t count);
 cJSON *mw_document_find(mw_document *document, const char *query, size_t start, size_t count, size_t context, double deadline);
 
@@ -302,6 +304,8 @@ void mw_call_start(mw_server *server, const cJSON *id, int modern, const cJSON *
 void mw_engine_poll(mw_server *server);
 int mw_engine_cancel(mw_server *server, const cJSON *id);
 int mw_engine_active(const mw_server *server, const cJSON *id);
+/* A scheduling hint only. Does not refresh or retain the page. */
+int mw_page_cached(mw_server *server, const char *topic, const char *section);
 size_t mw_engine_descriptors(const mw_server *server, int *descriptors, size_t capacity);
 int mw_engine_tick(const mw_server *server);
 void mw_engine_free(mw_server *server);

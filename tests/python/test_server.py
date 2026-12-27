@@ -319,12 +319,14 @@ class ManualTests(unittest.TestCase):
             self.assertEqual(collected.replace("\n", ""), "x" * 50000)
 
     def test_environment_is_not_inherited(self):
-        env = dict(os.environ, MANOPT="--bad-option", MANPATH="/missing", NROFF="false", SECRET="private", PAGER="false")
+        # The response includes a source path, which can start with /private/tmp on macOS.
+        env = dict(os.environ, MANOPT="--bad-option", MANPATH="/missing", NROFF="false",
+                   SECRET="manwise-env-must-not-reach-viewer", PAGER="false")
         with Session(env=env) as s:
             result = s.tool("read_manual", topic="environment")
             self.assertFalse(result["isError"])
             self.assertIn("PAGER=/bin/cat", result["structuredContent"]["text"])
-            self.assertNotIn("private", json.dumps(result))
+            self.assertNotIn(env["SECRET"], json.dumps(result))
 
     def test_real_manual_and_section(self):
         with Session(binary="manwise") as s:

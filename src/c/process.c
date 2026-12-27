@@ -11,6 +11,7 @@
 #include <string.h>
 #include <sys/resource.h>
 #include <sys/wait.h>
+#include <time.h>
 #include <unistd.h>
 
 static void close_fd(int *fd) { if (*fd >= 0) { close(*fd); *fd = -1; } }
@@ -148,10 +149,20 @@ int mw_spawn(mw_process *p, char *const *argv, const char *directory, double dea
     }
     return 1;
 }
+static void stop_group(mw_process *p) {
+    /* An AI agent may have started a Manwise server. Let its SIGTERM
+     * handler reap viewers in other sessions before killing the group.
+     * The unreaped leader keeps this process group ID reserved. */
+    if (p->interactive_agent && !kill(-p->pid, SIGTERM)) {
+        struct timespec delay = {0, 75000000};
+        while (nanosleep(&delay, &delay) < 0 && errno == EINTR) {}
+    }
+    kill(-p->pid, SIGKILL);
+}
 void mw_process_stop(mw_process *p) {
     if (p->pid > 0) {
         siginfo_t info; memset(&info, 0, sizeof(info));
-        kill(-p->pid, SIGKILL);
+        stop_group(p);
         /* The direct child has not been reaped, so its PID cannot be reused. */
         kill(p->pid, SIGKILL);
         /* A member that was inside fork() when the group was killed can leave
@@ -165,38 +176,58 @@ void mw_process_stop(mw_process *p) {
     }
     close_fd(&p->out_fd); close_fd(&p->err_fd);
 }
-static int drain(int *fd, mw_buffer *b, mw_document *document) {
+static int drain(int *fd, mw_buffer *b, mw_process *output) {
     if (*fd < 0) return 1;
     char chunk[8192];
     for (unsigned i = 0; i < 8; i++) {
         ssize_t n = read(*fd, chunk, sizeof(chunk));
         if (n > 0) {
-            if (document ? !mw_document_feed(document, chunk, (size_t)n) : !mw_append(b, chunk, (size_t)n)) return 0;
+            /* A full display window must never terminate an AI agent.
+             * Spill the prefix once, then stream directly to the document. */
+            if (output && output->interactive_agent && !output->document && (size_t)n > b->limit - b->size) {
+                output->document = mw_document_create();
+                if (!output->document || !mw_document_feed(output->document, b->data, b->size)) return 0;
+                mw_buffer_free(b);
+            }
+            if (output && output->document) {
+                if (!mw_document_feed(output->document, chunk, (size_t)n)) return 0;
+            } else if (!mw_append(b, chunk, (size_t)n)) return 0;
         }
         else if (!n) { close_fd(fd); break; }
-        else if (errno == EAGAIN || errno == EWOULDBLOCK) break;
+        else if (errno == EAGAIN || errno == EWOULDBLOCK) {
+            if (output && output->agent_exited) close_fd(fd);
+            break;
+        }
         else if (errno != EINTR) return 0;
     }
     return 1;
 }
+static int exited(pid_t pid) {
+    siginfo_t info;
+    memset(&info, 0, sizeof(info));
+    return waitid(P_PID, (id_t)pid, &info, WEXITED | WNOHANG | WNOWAIT) == 0 && info.si_pid;
+}
 int mw_process_poll(mw_process *p) {
     if (!p->pid) return 1;
-    if (!drain(&p->out_fd, &p->out, p->document)) p->error = p->document ? "storage_error" : "output_limit";
+    /* A leftover helper can inherit stdout. Once the CLI exits, stop
+     * its group and drain all queued bytes without waiting for that helper. */
+    if (p->interactive_agent && !p->agent_exited && exited(p->pid)) {
+        stop_group(p);
+        p->agent_exited = 1;
+    }
+    if (!drain(&p->out_fd, &p->out, p)) p->error = p->document || p->interactive_agent ? "storage_error" : "output_limit";
     if (!drain(&p->err_fd, &p->err, NULL)) p->error = "output_limit";
     /* A viewer that has finished is accepted even when this process was too
      * busy to notice before the deadline.
      * Keep the leader unreaped until both pipes close and its group is stopped. */
-    if (!p->error && p->out_fd < 0 && p->err_fd < 0) {
-        siginfo_t info; memset(&info, 0, sizeof(info));
-        if (waitid(P_PID, (id_t)p->pid, &info, WEXITED | WNOHANG | WNOWAIT) == 0 && info.si_pid) {
-            kill(-p->pid, SIGKILL);
-            while (waitpid(p->pid, &p->status, 0) < 0 && errno == EINTR) {}
-            p->pid = 0;
-            if (p->document && !mw_document_finish(p->document)) p->error = "storage_error";
-            return 1;
-        }
+    if (!p->error && p->out_fd < 0 && p->err_fd < 0 && (p->agent_exited || exited(p->pid))) {
+        if (!p->agent_exited) stop_group(p);
+        while (waitpid(p->pid, &p->status, 0) < 0 && errno == EINTR) {}
+        p->pid = 0;
+        if (p->document && !mw_document_finish(p->document)) p->error = "storage_error";
+        return 1;
     }
-    if (!p->error && mw_now() >= p->deadline) p->error = "timeout";
+    if (!p->error && !p->interactive_agent && mw_now() >= p->deadline) p->error = "timeout";
     if (p->error) { mw_process_stop(p); return 1; }
     return 0;
 }

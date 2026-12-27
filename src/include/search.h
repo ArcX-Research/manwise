@@ -29,6 +29,11 @@ const char *mw_search_word(const mw_search *search, size_t index);
 void mw_search_line(mw_search *search, const char *line, size_t length);
 /* Every line of a finished index lookup. Returns NULL, or an error code. */
 const char *mw_search_document(mw_search *search, mw_document *results, double deadline);
+/* Visit validated names before ranking. Strings live for one callback. Return
+ * an error code to stop or NULL to continue. */
+typedef const char *(*mw_index_visit)(void *context, const char *topic, const char *section, const char *text);
+const char *mw_index_read(mw_document *results, double deadline, mw_index_visit visit, void *context);
+unsigned char mw_section_order(const char *section);
 /* The files the viewer resolved a topic to, one path per line. */
 void mw_search_installed(mw_search *search, const char *topic, const char *sources);
 cJSON *mw_search_result(const mw_search *search, size_t start, size_t limit);

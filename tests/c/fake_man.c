@@ -99,7 +99,8 @@ static int marked(const char *text, const char *key, char *value, size_t capacit
 }
 /* ---- search_manuals: a scripted index and resolver (begin) ----
  * With -k KEY the viewer prints the lines of ROOT/whatis that contain KEY, or
- * of tests/fixtures/whatis when no -M ROOT was given. Like mandoc it ignores
+ * of tests/fixtures/whatis when no -M ROOT was given. The browser's fixed
+ * pattern "^" matches every entry. Like mandoc it ignores
  * -S, so the tests see the server's own section filter. A first line
  * "!unavailable" makes every search fail, as where apropos cannot run, and a
  * manual directory without a whatis file answers like a man-db index that was
@@ -136,7 +137,7 @@ static int scripted_index(const char *root, const char *escaped) {
     /* Lines are printed byte for byte, whatever they hold and however long they are. */
     while ((size = getline(&line, &room, f)) > 0) {
         if (!strncmp(line, "!unavailable", 12)) { free(line); fclose(f); fputs("man: cannot run apropos\n", stderr); return 2; }
-        if (holds(line, (size_t)size, key)) { fwrite(line, 1, (size_t)size, stdout); listed = 1; }
+        if (!strcmp(key, "^") || holds(line, (size_t)size, key)) { fwrite(line, 1, (size_t)size, stdout); listed = 1; }
     }
     free(line); fclose(f);
     if (!listed) { fprintf(stderr, "%s: nothing appropriate\n", key); return 1; }

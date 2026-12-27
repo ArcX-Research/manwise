@@ -27,6 +27,10 @@ int mw_sandbox_mode(const char *name, int *mode);
  * process, by running the viewer on a page of its own. Call once, before the
  * first viewer is started. */
 void mw_sandbox_select(mw_server *server, int mode);
+/* The editor reports cumulative time suspended in the shell and returns
+ * zero to cancel. It must never start a viewer or change the policy. */
+int mw_sandbox_interactive(mw_server *server, int (*idle)(void *, double *), void *state);
+int mw_sandbox_limited(void);
 /* Says on standard error what an operator should know about the outcome.
  * Returns 0 when --sandbox require was asked for and is not met. */
 int mw_sandbox_accept(void);
