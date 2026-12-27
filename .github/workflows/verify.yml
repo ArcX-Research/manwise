@@ -64,6 +64,8 @@ jobs:
     timeout-minutes: 45
     strategy:
       fail-fast: false
+      # Leave a Mac available for packaging while these checks run.
+      max-parallel: 1
       matrix:
         check: [native, sanitize]
     steps:
