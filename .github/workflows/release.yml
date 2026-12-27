@@ -114,9 +114,13 @@ jobs:
             runner: macos-26
           - arch: x86_64
             runner: macos-26-intel
+            # Keep real index lookups within their deadlines on shared Intel
+            # runners. Apple silicon also exercises the full Xcode index.
+            index_root: /usr/share/man
     env:
       MACOSX_DEPLOYMENT_TARGET: "12.0"
       ARCH: ${{ matrix.arch }}
+      MANWISE_TEST_INDEX_ROOT: ${{ matrix.index_root }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:

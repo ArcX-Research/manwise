@@ -1,5 +1,6 @@
 """search_manuals: what is found, how it is ranked, and what happens without an index."""
 import json
+import os
 from pathlib import Path
 import re
 import subprocess
@@ -448,7 +449,10 @@ def rank(result, words):
 
 class RealIndexTests(unittest.TestCase):
     """The installed viewer and its index: properties that hold on any host."""
-    SERVER = dict(binary="manwise", args=["--timeout-ms", "10000"])
+    args = ["--timeout-ms", "10000"]
+    if os.environ.get("MANWISE_TEST_INDEX_ROOT"):
+        args.extend(["--manpath", os.environ["MANWISE_TEST_INDEX_ROOT"]])
+    SERVER = dict(binary="manwise", args=args)
 
     def test_results_are_well_formed_ranked_and_readable(self):
         with Session(**self.SERVER) as s:
