@@ -17,6 +17,10 @@ struct mw_document {
     size_t used, pending, expected, lines, struck_size, cursor;
     size_t unsure; /* One past an underscore whose style the next character decides; 0 for none. */
     uint64_t bytes, hidden, replaced;
+    /* Preserve the size of a normalized reply without synthetic breaks
+     * or trailing whitespace, even when its raw text spilled to disk. */
+    uint64_t splits, reply_size;
+    size_t last_nonblank;
     mw_sha256 hash;
     unsigned escape, struck_style;
     int finished, split, styled, after_strike;
@@ -70,7 +74,12 @@ static int commit(mw_document *d, int newline) {
         if (any) { flags |= MW_LINE_STYLED; d->styled = 1; }
         if (!d->style[indent]) end = 0;
     }
+    if (d->split) d->splits++;
     if (!(flags & MW_LINE_BLANK)) {
+        size_t n = d->used;
+        while (n && d->line[n - 1] == ' ') n--;
+        d->last_nonblank = d->lines + 1;
+        d->reply_size = d->bytes - d->splits + n;
         d->footer[0] = 0;
         if (!d->split && d->used < sizeof(d->footer)) {
             memcpy(d->footer, d->line, d->used);
@@ -240,6 +249,45 @@ int mw_document_next(mw_document *d, mw_line *line, char *text, unsigned char *s
     }
     if (line) *line = record;
     d->cursor++; return 1;
+}
+/* Each part owns records starting within its stride. Leave room for the
+ * last record to extend past the boundary, and never skip a whole stride. */
+int mw_document_reply_part(mw_document *d, size_t part, char *text, size_t capacity, size_t *parts) {
+    if (!d || !d->finished || !text || !parts || !part || capacity < 2 * (MW_LINE_BYTES + 1)) return 0;
+    uint64_t stride = d->reply_size < capacity ? UINT64_MAX : capacity - MW_LINE_BYTES - 1;
+    size_t first = 1, last = d->last_nonblank;
+    mw_line record;
+    d->cursor = 0;
+    text[0] = 0;
+    if (!last) { *parts = 1; return part == 1; }
+    if (!record_at(d, last, &record)) return 0;
+    *parts = (size_t)(record.offset / stride) + 1;
+    if (part > *parts) return 0;
+    while (first < last) {
+        size_t mid = first + (last - first) / 2;
+        if (!record_at(d, mid, &record)) return 0;
+        if (record.offset / stride < part - 1) first = mid + 1;
+        else last = mid;
+    }
+    if (!mw_document_seek(d, first)) return 0;
+    size_t used = 0;
+    for (size_t i = first; i <= d->last_nonblank; i++) {
+        char line[MW_LINE_BYTES + 1];
+        if (!mw_document_next(d, &record, line, NULL)) return 0;
+        if (i != first && !(record.flags & MW_LINE_SPLIT)) {
+            if (used + 1 >= capacity) return failed(d, "storage_error");
+            text[used++] = '\n';
+        }
+        if (record.offset / stride != part - 1) break;
+        size_t n = record.length;
+        if (i == d->last_nonblank) while (n && line[n - 1] == ' ') n--;
+        if (n >= capacity - used) return failed(d, "storage_error");
+        memcpy(text + used, line, n);
+        used += n;
+    }
+    text[used] = 0;
+    d->cursor = 0;
+    return 1;
 }
 cJSON *mw_document_excerpt(mw_document *d, size_t start, size_t count) {
     size_t taken = 0; mw_buffer b = {.limit = MW_EXCERPT};

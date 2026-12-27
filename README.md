@@ -83,8 +83,9 @@ level on the right. Manwise remembers the choice for this session.
 The local catalog can include models your account cannot use.
 
 Type `hi` and press **Enter**. The input clears and **Working** shows
-elapsed time. **Esc** cancels and restores your draft. Changes the AI
-agent has already made remain in place. If you started
+elapsed time. Manwise waits for the AI agent to finish without a time
+limit. **Esc** cancels and restores your draft. Changes the AI agent
+has already made remain in place. If you started
 with a question, **Enter** on a model sends the pending draft. A click
 selects the model and leaves the draft editable.
 
@@ -97,6 +98,11 @@ Try `command to search in a file`. With a local `grep(1)` manual, expect
 a reference to that page beside your question. A typical answer is
 `grep 'pattern' filename`. Type a follow-up while the answer stays visible.
 Press **↑** in an empty box or click **You** to edit the last question.
+
+Scroll through a long reply with the mouse wheel or **Page Up** and
+**Page Down**. With an empty input, **Home** and **End** jump to the
+first and last lines. Manwise stores large replies in temporary files
+and shows them in parts. You can select and copy text in each part.
 
 Long drafts wrap as you type. The box grows to six lines when space
 allows. Use **↑** and **↓** to move between lines. The line breaks are
@@ -415,8 +421,9 @@ printf '%s\n' '{"hook_event_name":"PostToolUse","tool_name":"Bash","tool_input":
 
 ## Operating limits
 
-By default a whole tool call has five seconds. Set `--timeout-ms` from 100
-to 10000. A session admits 16 calls, shares lookups and limits concurrent
+Each manual tool call has five seconds by default. Set `--timeout-ms` from
+100 to 10000. This setting applies only to manual lookups. A session
+admits 16 calls, shares lookups and limits concurrent
 fetches to four. Retry a `busy` response after a call finishes. Clients
 should keep stdin open while awaiting replies and cancel unwanted requests.
 

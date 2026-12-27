@@ -160,7 +160,11 @@ static void cleanup(void) {
         if (jobs[i].owner == getpid()) release(&jobs[i]);
 }
 void mw_agent_cancel(mw_agent *a) {
-    if (a && a->job && a->job->owner == getpid()) {
+    if (!a) return;
+    mw_document_free(a->reply);
+    a->reply = NULL;
+    a->part = a->parts = 0;
+    if (a->job && a->job->owner == getpid()) {
         release(a->job);
         a->job = NULL;
         a->result = 0;
@@ -262,7 +266,7 @@ static int launch(mw_agent *a, const char *prompt, const local_action *local, ch
     j->local = local;
     j->input = j->process.out_fd = j->process.err_fd = -1;
     j->process.out.limit = MW_AGENT_OUTPUT;
-    j->process.deadline = mw_now() + (local ? 5000 : MW_AGENT_TIMEOUT_MS);
+    if (local) j->process.deadline = mw_now() + 5000;
     a->job = j;
     a->result = 0;
     a->answer[0] = 0;
@@ -271,7 +275,7 @@ static int launch(mw_agent *a, const char *prompt, const local_action *local, ch
     if (!local) {
         j->size = n;
         memcpy(j->prompt, prompt, n);
-        j->process.graceful = 1;
+        j->process.interactive_agent = 1;
         if (!channel(in, 1)) return failed(a, unavailable);
         j->input = in[1];
     }
@@ -290,6 +294,7 @@ static int launch(mw_agent *a, const char *prompt, const local_action *local, ch
 }
 int mw_agent_start(mw_agent *a, const char *prompt, mw_agent_host host) {
     if (!a || a->job) return 0;
+    mw_agent_cancel(a);
     if (a->effort && (!*a->model || !mw_effort_name(a->effort) || (a->provider && a->effort > 5)))
         return failed(a, "Invalid effort level.");
     if (*a->model && !mw_model_id(a->model)) return failed(a, "Invalid model name.");
@@ -326,32 +331,64 @@ static int send_question(job *j) {
     return 1;
 }
 
+int mw_agent_part(mw_agent *a, size_t part) {
+    if (!mw_document_reply_part(a->reply, part, a->answer, sizeof(a->answer), &a->parts)) return 0;
+    a->part = part;
+    return 1;
+}
+
+static int receive(mw_agent *a, mw_process *p, int local) {
+    if (!p->document) {
+        char *clean = mw_clean_reply(p->out.data, p->out.size);
+        size_t n = clean ? strlen(clean) : 0;
+        while (n && (clean[n - 1] == '\n' || clean[n - 1] == ' ')) n--;
+        if (!clean || (!n && !local)) {
+            free(clean);
+            return failed(a, local ? "Command output exceeded the limit." : "The AI agent did not return an answer.");
+        }
+        if (n <= MW_AGENT_OUTPUT) {
+            memcpy(a->answer, clean, n);
+            a->answer[n] = 0;
+        } else if (local) {
+            free(clean);
+            return failed(a, "Command output exceeded the limit.");
+        } else {
+            /* Tabs can expand a short raw response beyond the display window. */
+            p->document = mw_document_create();
+            if (!p->document || !mw_document_feed(p->document, clean, n) || !mw_document_finish(p->document)) {
+                free(clean);
+                return failed(a, "Could not store the AI agent reply.");
+            }
+        }
+        free(clean);
+    }
+    mw_document *reply = p->document;
+    p->document = NULL;
+    mw_agent_cancel(a);
+    a->reply = reply;
+    if (reply && !mw_agent_part(a, 1)) return failed(a, "Could not read the AI agent reply.");
+    if (reply && a->parts == 1) {
+        /* Normalization can bring a long raw reply back into one window. */
+        mw_agent_cancel(a);
+        if (!*a->answer) return failed(a, "The AI agent did not return an answer.");
+    }
+    a->result = 1;
+    return 1;
+}
+
 int mw_agent_poll(mw_agent *a) {
     if (!a) return -1;
     if (!a->job) return a->result;
     job *j = a->job;
     mw_process *p = &j->process;
     const char *error = j->local ? "The command failed." : "The AI agent did not return an answer.";
-    const char *timeout = j->local ? "The command timed out." : "The AI agent timed out.";
-    const char *overflow = j->local ? "Command output exceeded the limit." : "The AI agent response exceeded the output limit.";
-    if (mw_now() >= p->deadline) error = timeout;
-    else if (send_question(j)) {
+    if (send_question(j)) {
         if (!mw_process_poll(p)) return 0;
-        if (p->error) error = !strcmp(p->error, "timeout") ? timeout : overflow;
-        else if (j->input < 0 && WIFEXITED(p->status) && !WEXITSTATUS(p->status)) {
-            char *clean = mw_clean_reply(p->out.data, p->out.size);
-            size_t n = clean ? strlen(clean) : 0;
-            while (n && (clean[n - 1] == '\n' || clean[n - 1] == ' ')) n--;
-            if (clean && (n || j->local) && n <= MW_AGENT_OUTPUT) {
-                memcpy(a->answer, clean, n); a->answer[n] = 0;
-                free(clean);
-                mw_agent_cancel(a);
-                a->result = 1;
-                return 1;
-            }
-            if (n) error = overflow;
-            free(clean);
-        }
+        if (p->error) {
+            if (!j->local) error = "Could not store the AI agent reply.";
+            else error = !strcmp(p->error, "timeout") ? "The command timed out." : "Command output exceeded the limit.";
+        } else if (j->input < 0 && WIFEXITED(p->status) && !WEXITSTATUS(p->status))
+            return receive(a, p, j->local != NULL) ? 1 : -1;
     }
     failed(a, error);
     return -1;

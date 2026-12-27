@@ -1,5 +1,6 @@
 #include "browser.h"
 #include "command_style.h"
+#include <limits.h>
 #include <stdio.h>
 #include <string.h>
 #include <unistd.h>
@@ -24,7 +25,8 @@ static void send_prompt(mw_browser *b) {
     /* A follow-up or optional preview may outlive a CLI or model change. */
     refresh_agents(b);
     if (!b->connected) return;
-    c->scroll = c->tick = 0;
+    c->scroll = 0;
+    c->tick = 0;
     c->started = mw_now();
     *c->command = 0;
     c->script = 0;
@@ -72,7 +74,7 @@ void mw_ask_close(mw_browser *b) {
     mw_chat *c = &b->chat;
     if (!c->stage) return;
     mw_cancel_reference(b);
-    mw_agent_cancel(&c->providers[c->selected]);
+    for (int i = 0; i < 2; i++) mw_agent_cancel(&c->providers[i]);
     mw_agent_cancel(&c->local);
     memset(c, 0, sizeof(*c));
     b->dirty = 1;
@@ -212,6 +214,7 @@ static void connect_model(mw_browser *b) {
         snprintf(c->note, sizeof(c->note), "Install this CLI and sign in first.");
         return;
     }
+    mw_agent_cancel(&c->providers[c->selected]);
     c->selected = o->backend;
     if (b->connected != c->selected + 1 || strcmp(b->model, o->id)) {
         mw_forget_check(b);
@@ -405,7 +408,7 @@ static void remember(mw_chat *c) {
     if (!c->revising) memmove(c->previous[1], c->previous[0], 2 * sizeof(c->previous[0]));
     c->revising = 0;
     const char *answer = mw_reply_text(c);
-    if (strlen(answer) > MW_UI_INPUT)
+    if (c->providers[c->selected].reply || strlen(answer) > MW_UI_INPUT)
         answer = "[Reply omitted due to length. Ask for it before running.]";
     size_t q = strnlen(c->sent.text, 480);
     while (q && ((unsigned char)c->sent.text[q] & 192U) == 128U) q--;
@@ -441,7 +444,7 @@ void mw_ask_poll(mw_browser *b) {
     int result = mw_agent_poll(a);
     if (!result) {
         if (!run) {
-            int tick = (int)((mw_now() - c->started) / 125);
+            uint64_t tick = (uint64_t)((mw_now() - c->started) / 125);
             if (tick != c->tick) {
                 c->tick = tick;
                 c->pulse_only = !b->dirty;
@@ -451,7 +454,8 @@ void mw_ask_poll(mw_browser *b) {
         return;
     }
     if (!run && result == 1) {
-        proposal(b, a->answer);
+        /* A window into a longer reply is never a complete command. */
+        if (!a->reply) proposal(b, a->answer);
         if (mw_code_reply(c)) mw_command_style(mw_reply_text(c), c->styles, sizeof(c->styles));
         memcpy(c->last_topic, c->topic, sizeof(c->topic));
         c->last_ref_line = c->ref_line;
@@ -466,6 +470,30 @@ void mw_ask_poll(mw_browser *b) {
     c->stage = run ? OUTPUT : ANSWER;
     c->scroll = 0;
     b->dirty = 1;
+}
+static void reply_part(mw_chat *c, size_t part, int bottom) {
+    mw_agent *a = &c->providers[c->selected];
+    if (part != a->part) {
+        c->mark_start = c->mark_end = 0;
+        c->copy_until = 0;
+        if (!mw_agent_part(a, part)) {
+            a->answer[0] = 0;
+            snprintf(c->note, sizeof(c->note), "Could not read the AI agent reply.");
+            return;
+        }
+    }
+    /* The renderer clamps this after wrapping the new text. */
+    c->scroll = bottom ? INT_MAX : 0;
+}
+void mw_reply_scroll(mw_chat *c, int delta) {
+    mw_agent *a = &c->providers[c->selected];
+    if (delta > 0 && c->scroll >= c->maximum && a->part < a->parts)
+        reply_part(c, a->part + 1, 0);
+    else if (delta < 0 && !c->scroll && a->part > 1)
+        reply_part(c, a->part - 1, 1);
+    else if (delta > c->maximum - c->scroll) c->scroll = c->maximum;
+    else if (delta < -c->scroll) c->scroll = 0;
+    else c->scroll += delta;
 }
 void mw_ask_key(mw_browser *b, int key) {
     mw_chat *c = &b->chat;
@@ -497,7 +525,12 @@ void mw_ask_key(mw_browser *b, int key) {
         if (key == 10 || key == 13) return;
     }
     if (c->stage == ANSWER && !*c->question.text && (key == MW_KEY_HOME || key == MW_KEY_END)) {
-        c->scroll = key == MW_KEY_HOME ? 0 : c->maximum;
+        if (a->reply) reply_part(c, key == MW_KEY_HOME ? 1 : a->parts, key == MW_KEY_END);
+        else c->scroll = key == MW_KEY_HOME ? 0 : c->maximum;
+        return;
+    }
+    if (c->stage == ANSWER && (key == MW_KEY_PGUP || key == MW_KEY_PGDN)) {
+        mw_reply_scroll(c, key == MW_KEY_PGUP ? -c->page_size : c->page_size);
         return;
     }
     if (c->stage == ANSWER && key == MW_KEY_UP && !*c->question.text) {
@@ -506,8 +539,7 @@ void mw_ask_key(mw_browser *b, int key) {
         c->revising = 1;
         return;
     }
-    if (c->stage == QUESTION || (c->stage == ANSWER && key != MW_KEY_PGUP &&
-        key != MW_KEY_PGDN && key != 18 && key != 25)) {
+    if (c->stage == QUESTION || (c->stage == ANSWER && key != 18 && key != 25)) {
         if (key == 16 || (key == '@' && !mw_selected(&c->question) && (!c->question.cursor ||
                          c->question.text[c->question.cursor - 1] == ' '))) {
             c->switching = c->stage;

@@ -57,7 +57,8 @@ typedef struct {
     double started, copy_until;
     size_t anchor, anchor_end, mark_start, mark_end;
     int click_col;
-    int tick, pulse_only, page_size, revising, ref_line, last_ref_line;
+    uint64_t tick;
+    int pulse_only, page_size, revising, ref_line, last_ref_line;
     mw_edit question, sent, filter;
     mw_models models[2];
     /* Model rows point into the local catalog. Provider headers occupy
@@ -185,6 +186,7 @@ unsigned mw_levels(const mw_chat *c, int index);
 void mw_ask_close(mw_browser *b);
 void mw_ask_key(mw_browser *b, int key);
 void mw_ask_poll(mw_browser *b);
+void mw_reply_scroll(mw_chat *c, int delta);
 void mw_copy_text(mw_chat *c, const char *text, size_t length);
 void mw_reply_pointer(mw_browser *b, int key, int x, int y);
 void mw_review_run(mw_browser *b);

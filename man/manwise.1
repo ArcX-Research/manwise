@@ -80,8 +80,11 @@ Keep secrets out of prompts. Before typing, press Ctrl-V to preview the
 AI agent, manual setting and history. Press it again for the CLI path and
 instructions. With a draft, Ctrl-V previews the matching manual reference
 and a second press shows the exact prompt. Esc returns to editing.
+Manwise waits for the AI agent to finish without a time limit.
 Esc cancels a pending request and restores the draft.
 Completed changes remain in place.
+Use Page Up and Page Down or the mouse wheel to scroll through long replies.
+With an empty input, Home and End jump to the first and last lines.
 .PP
 Type a follow-up or press Up to edit the previous question.
 Long drafts wrap onto up to six visible lines.
@@ -134,7 +137,8 @@ or disable confinement (off).
 Use doctor to see what this host supports.
 .TP
 .BI \-\-timeout\-ms " milliseconds"
-Set a whole call deadline from 100 to 10000. The default is 5000.
+Set the deadline for each manual tool call from 100 to 10000.
+The default is 5000. This setting does not limit AI agent run time.
 .TP
 .BI \-\-audit\-log " file"
 Append call records to an absolute path. Keep the final digest separately.

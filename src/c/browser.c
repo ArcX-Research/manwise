@@ -1297,10 +1297,7 @@ static void handle(mw_browser *b, mw_input event) {
             return;
     }
     if (wheel && b->chat.stage == ANSWER) {
-        mw_chat *c = &b->chat;
-        c->scroll += key == MW_KEY_WHEEL_UP ? -2 : 2;
-        if (c->scroll < 0) c->scroll = 0;
-        if (c->scroll > c->maximum) c->scroll = c->maximum;
+        mw_reply_scroll(&b->chat, key == MW_KEY_WHEEL_UP ? -2 : 2);
         return;
     }
     if (wheel) key = key == MW_KEY_WHEEL_UP ? MW_KEY_UP : MW_KEY_DOWN;

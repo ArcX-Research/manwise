@@ -91,6 +91,36 @@ static mw_document *document_from(const char *raw, size_t size) {
     assert(mw_document_feed(d, raw, size) && mw_document_finish(d));
     return d;
 }
+static void document_parts(void) {
+    char page[2 * (MW_LINE_BYTES + 1)], raw[sizeof(page)];
+    size_t parts;
+    /* The final record starts one byte before the boundary and fills
+     * every remaining byte except the terminator. */
+    memset(raw, 'a', sizeof(raw));
+    raw[MW_LINE_BYTES - 1] = raw[sizeof(raw) - 2] = '\n';
+    mw_document *d = document_from(raw, sizeof(raw));
+    assert(!mw_document_reply_part(d, 0, page, sizeof(page), &parts));
+    assert(!mw_document_reply_part(d, 1, page, sizeof(page) - 1, &parts));
+    assert(mw_document_reply_part(d, 2, page, sizeof(page), &parts) && parts == 2 && !strcmp(page, "a"));
+    assert(mw_document_reply_part(d, 1, page, sizeof(page), &parts) && parts == 2);
+    assert(!memcmp(page, raw, sizeof(page) - 1) && !page[sizeof(page) - 1]);
+    assert(!mw_document_reply_part(d, 3, page, sizeof(page), &parts));
+    mw_document_free(d);
+
+    /* A continuation can span parts. Synthetic breaks disappear, real
+     * blank lines survive and trailing whitespace is trimmed. */
+    memset(raw, 'x', sizeof(raw));
+    const char tail[] = "😀\n\nend\n";
+    d = mw_document_create();
+    assert(d && mw_document_feed(d, raw, 2 * MW_LINE_BYTES));
+    assert(mw_document_feed(d, tail, sizeof(tail) - 1) && mw_document_finish(d));
+    assert(mw_document_reply_part(d, 3, page, sizeof(page), &parts) && parts == 3 && !strcmp(page, "😀\n\nend"));
+    for (size_t part = 1; part <= 2; part++) {
+        assert(mw_document_reply_part(d, part, page, sizeof(page), &parts));
+        assert(strlen(page) == MW_LINE_BYTES && !memcmp(page, raw, MW_LINE_BYTES));
+    }
+    mw_document_free(d);
+}
 static void styles(void) {
     /* A bold heading, an option term with an underlined argument, plain text,
      * a blank line and an underlined start, as a viewer prints them. */
@@ -339,7 +369,7 @@ int main(int argc, char **argv) {
     const char *mode = argc > 1 ? argv[1] : "all";
     if (!strcmp(mode, "parser") || !strcmp(mode, "all")) parser();
     if (!strcmp(mode, "text") || !strcmp(mode, "all")) { text_cases(); phrases(); }
-    if (!strcmp(mode, "documents") || !strcmp(mode, "all")) documents();
+    if (!strcmp(mode, "documents") || !strcmp(mode, "all")) { documents(); document_parts(); }
     if (!strcmp(mode, "styles") || !strcmp(mode, "all")) { styles(); underscores(); }
     if (!strcmp(mode, "hidden") || !strcmp(mode, "all")) hidden();
     if (!strcmp(mode, "digests") || !strcmp(mode, "all")) digests();

@@ -237,11 +237,11 @@ class LayoutTests(unittest.TestCase):
         script = 'foo() {\n  local value="$1"\n  echo "$value"\n}'
         self.check_script_reply(f"```bash\n{script}\n```", script, b"  echo")
 
-    def test_copy_and_highlight_at_the_reply_limit(self):
+    def check_full_script(self, suffix):
         self.color = True
         start, end = 'show() { echo "', '";\n  grep -n \'match\' sample.txt\n}'
         script = start + 'x' * (32768 - len(start) - len(end)) + end
-        self.reply(script, b"^Y Copy")
+        self.reply(script + suffix, b"^Y Copy")
         last = self.frame(b"\x1b[F", b"sample.txt")
         # Program, option and string must have distinct colors even at the end.
         colors = [re.search(rb"\x1b\[[0-9;]*38;5;(\d+)m" + word, last)
@@ -249,6 +249,34 @@ class LayoutTests(unittest.TestCase):
         self.assertTrue(all(colors))
         self.assertEqual(len({match[1] for match in colors}), 3)
         self.clipboard(b"\x19", script.encode())
+        self.quit_browser()
+
+    def test_copy_and_highlight_at_the_reply_limit(self):
+        self.check_full_script("")
+
+    def test_copy_and_highlight_when_only_the_trailing_newline_spills(self):
+        self.check_full_script("\n")
+
+    def test_paged_reply_scrolls_without_offering_to_run_a_fragment(self):
+        lines = "".join(f"Line {i:05d}\n" for i in range(6000))
+        frame = self.reply("COMMAND pwd\n" + lines + "Final result", b"Part 1/3")
+        self.assertNotIn(b"^T Check", frame)
+        self.assertNotIn(b"^R Review", frame)
+        # Click the last cell of the scroll track, then cross the part boundary.
+        plain = re.sub(r"\x1b\[[0-9;]*m", "", frame.decode())
+        col = re.findall(r"\x1b\[\d+;(\d+)H█", plain)[-1]
+        row = re.findall(rf"\x1b\[(\d+);{col}H│", plain)[-1]
+        bottom = self.frame(f"\x1b[<0;{col};{row}M\x1b[<0;{col};{row}m".encode(), b"Part 1/3")
+        last = int(re.findall(rb"Line (\d+)", bottom)[-1])
+        second = self.frame(b"\x1b[6~", b"Part 2/3")
+        self.assertEqual(int(re.findall(rb"Line (\d+)", second)[0]), last + 1)
+        self.frame(b"\x1b[5~", b"Part 1/3")
+        self.frame(b"\x1b[<65;40;18M", b"Part 2/3")
+        self.frame(b"\x1b[<64;40;18M", b"Part 1/3")
+        end = self.frame(b"\x1b[F", b"Final result")
+        self.assertIn(b"Part 3/3", end)
+        click = self.point(end, b"Final", 8) + self.point(end, b"Final", 8, "release")
+        self.clipboard(click * 2, b"result")
         self.quit_browser()
 
     def test_second_command_click_narrows_copy_to_word(self):

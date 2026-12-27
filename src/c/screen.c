@@ -738,9 +738,15 @@ static void picker(screen *s) {
 }
 static void working(screen *s) {
     static const char *const pulse[] = {"▂▄▆", "▄▆█", "▆█▆", "█▆▄", "▆▄▂", "▄▂▄"};
-    int tick = s->b->chat.tick;
-    char text[64];
-    snprintf(text, sizeof(text), "%s  Working  ·  %ds", pulse[tick % 6], tick / 8);
+    uint64_t tick = s->b->chat.tick;
+    unsigned long long seconds = tick / 8;
+    char text[80], elapsed[40];
+    if (seconds >= 3600)
+        snprintf(elapsed, sizeof(elapsed), "%lluh %02llum %02llus", seconds / 3600, seconds / 60 % 60, seconds % 60);
+    else if (seconds >= 60)
+        snprintf(elapsed, sizeof(elapsed), "%llum %02llus", seconds / 60, seconds % 60);
+    else snprintf(elapsed, sizeof(elapsed), "%llus", seconds);
+    snprintf(text, sizeof(text), "%s  Working  ·  %s", pulse[tick % 6], elapsed);
     field(s, s->box + 4, 4, s->b->cols - 6, BRAND, text);
 }
 /* Every hint has a matching hit box. Omit optional actions as a unit
@@ -760,6 +766,7 @@ static void chat_footer(screen *s, int row) {
         if (*c->command && mw_action_program(c->command)) hints[n++] = "^R Review";
     } else {
         hints[n++] = reply ? "Esc Back" : "Enter Send";
+        if (reply && c->providers[c->selected].reply) hints[n++] = "PgUp/Dn Scroll";
         if (code) hints[n++] = "^Y Copy";
         if (!reply && w >= (code ? 62 : 56)) hints[n++] = "^V Preview";
         hints[n++] = c->include ? "Tab Excerpt on" : "Tab Excerpt off";
@@ -842,12 +849,18 @@ static void chat(screen *s) {
         if (c->stage == ANSWER) {
             /* Keep both the question and its answer outside the editable
              * field, including while composing the next turn. */
+            char part[64];
+            const char *reference = c->reference;
+            if (a->parts > 1) {
+                snprintf(part, sizeof(part), "Part %zu/%zu", a->part, a->parts);
+                reference = part;
+            }
             int ref;
-            fit(c->reference, strlen(c->reference), MW_UI_COLS, &ref, 0);
+            fit(reference, strlen(reference), MW_UI_COLS, &ref, 0);
             if (ref > w / 2) ref = 0;
             field(s, top, 4, 3, MUTED, "You");
             field(s, top, 9, w - 13 - ref, MUTED, c->sent.text);
-            if (ref) field(s, top, w - ref - 2, ref, ACCENT, c->reference);
+            if (ref) field(s, top, w - ref - 2, ref, ACCENT, reference);
             if (!*c->question.text) target(s, UI_DRAFT, 0, top, 4, w - 8 - ref, 1);
             top += b->rows - top >= 5 ? 2 : 1;
             int lines = chat_body(s, mw_reply_text(c), top);
@@ -877,8 +890,10 @@ static void chat(screen *s) {
             field(s, box + 1, 4, 1, GOLD, "›");
             field(s, box + 1, 6, w - 9, MUTED, c->stage == LOOKUP ? "Reading manuals…" : "Waiting for reply…");
             working(s);
-            if (*c->reference && w >= 56)
-                field(s, top, w - 29, 26, MUTED, c->reference);
+            if (*c->reference && w >= 56) {
+                int width = w >= 65 ? 26 : w - 39;
+                field(s, top, w - width - 3, width, MUTED, c->reference);
+            }
             compact_footer(s, top + 2, 1, "Esc Cancel");
             return;
         } else if (c->stage == ANSWER) {

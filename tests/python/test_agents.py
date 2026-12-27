@@ -32,10 +32,23 @@ prompt = sys.stdin.buffer.read().decode("utf-8")
     "args": sys.argv[2:], "prompt": prompt, "cwd": os.getcwd(),
 }))
 mode = (root / "mode").read_text()
-if mode == "stall":
+if mode == "slow":
+    time.sleep(0.7)
+if mode == "large":
+    print("First reply line")
+    print(("x" * 49 + "\n") * 1024, end="")
+    print("Last reply line", flush=True)
+    (root / "completed").touch()
+    sys.exit(0)
+if mode in ("stall", "inherited"):
+    if mode == "stall":
+        print("incomplete " * 4096, flush=True)
     child = os.fork()
     if child:
         (root / "pids").write_text(f"{os.getpid()} {child}")
+        if mode == "inherited":
+            print("Complete reply", flush=True)
+            sys.exit(0)
     time.sleep(20)
     os._exit(3)
 if mode == "fail":
@@ -959,11 +972,45 @@ class AgentTests(unittest.TestCase):
         self.assertEqual(self.starts.read_text().splitlines(), ["codex"])
         self.quit_browser()
 
+    def test_manual_deadline_does_not_stop_slow_agents(self):
+        self.launch("--timeout-ms", "500", mode="slow")
+        self.choose()
+        self.send("codex", "Hello", keys=b"Hello\r")
+        self.press(b"\x10claude\r", b"Ask a question")
+        self.send("claude", "Hello", keys=b"Hello\r")
+        self.quit_browser()
+
+    def test_large_reply_reaches_last_line_and_allows_follow_up(self):
+        self.launch(mode="large")
+        self.choose()
+        self.send("codex", "Long answer", keys=b"Long answer\r", marker=b"First reply line")
+        self.assertTrue((self.root / "completed").exists())
+        self.assertIn(b"Part 1/2", self.reply)
+        self.assertIn(b"PgUp/Dn Scroll", self.reply)
+        self.assertNotIn(b"Last reply line", self.reply)
+        self.press(b"\x1b[F", b"Part 2/2")
+        self.expect(b"Last reply line")
+        self.press(b"\x1b[H", b"First reply line")
+        (self.root / "mode").write_text("answer")
+        turn = self.send("codex", "Next question", keys=b"Next question\r")
+        self.assertIn("Reply omitted due to length", turn["prompt"])
+        self.assertNotIn("First reply line", turn["prompt"])
+        self.assertNotIn("Last reply line", turn["prompt"])
+        self.quit_browser()
+
+    def test_helper_holding_stdout_open_does_not_delay_finished_agent(self):
+        self.launch(mode="inherited")
+        self.choose(b"claude\r")
+        self.send("claude", "Hello", keys=b"Hello\r", marker=b"Complete reply")
+        assert_stopped(self, wait_for_agent(self))
+        self.quit_browser()
+
     def test_escape_stops_both_agent_processes(self):
         self.launch(mode="stall")
         self.choose()
         self.review("codex", "Cancelable")
-        os.write(self.master, b"\x13")
+        self.press(b"\x13", b"Working")
+        self.assertNotRegex(self.expect(b"\x1b[?2026l"), rb"\d+s\s*/")
         pids = wait_for_agent(self)
         self.press(b"\x1b", b"Enter Send")
         assert_stopped(self, pids)

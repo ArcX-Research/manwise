@@ -63,8 +63,29 @@ static void syntax(void) {
     puts("nonliteral commands, control bytes, alternate spacing and oversized text rejected");
 }
 
-/* The only child this harness starts is the system pwd, in a known cwd. */
+/* Hold the same child open for both polls. An expired deadline applies
+ * to local work but never to an interactive AI agent. */
+static void deadlines(void) {
+    int gate[2];
+    assert(!pipe(gate));
+    mw_process p = {.out_fd = -1, .err_fd = -1, .interactive_agent = 1, .deadline = -1};
+    p.pid = fork();
+    assert(p.pid >= 0);
+    if (!p.pid) {
+        close(gate[1]);
+        char byte;
+        _exit(read(gate[0], &byte, 1) < 0);
+    }
+    close(gate[0]);
+    assert(!mw_process_poll(&p) && !p.error && p.pid > 0);
+    p.interactive_agent = 0;
+    assert(mw_process_poll(&p) && !p.pid && p.error && !strcmp(p.error, "timeout"));
+    close(gate[1]);
+    mw_process_free(&p);
+}
+
 static void run(void) {
+    deadlines();
     mw_agent action = {0};
     assert(!chdir("/") && !setenv("PATH", "", 1) && !setenv("PWD", "/wrong", 1));
     assert(mw_action_start(&action, "pwd"));
