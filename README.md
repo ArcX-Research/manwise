@@ -109,10 +109,17 @@ Manwise keeps these questions and replies in a private temporary file
 until you quit. They remain available after **Ctrl-N** or a model change.
 Browsing them doesn't add anything to the AI agent's context.
 
+Try asking `How does grep -F work? Show an example.` In both the live
+answer and **Replies**, Manwise styles headings, bold text, inline
+commands and code blocks. It also aligns bullets and short two-column
+tables. **Ctrl-Y** copies the displayed text without the styling or
+line breaks added to fit your terminal.
+
 Scroll through a long reply with the mouse wheel or **Page Up** and
 **Page Down**. With an empty input, **Home** and **End** jump to the
 first and last lines. Manwise stores large replies in temporary files
-and shows them in parts. You can select and copy text in each part.
+and shows them in parts. These parts keep the original Markdown so a
+split code block stays intact. You can select and copy text in each part.
 
 Long drafts wrap as you type. The box grows to six lines when space
 allows. Use **↑** and **↓** to move between lines. The line breaks are

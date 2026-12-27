@@ -5,6 +5,7 @@
 #include "edit_wrap.h"
 #include "agent.h"
 #include "replies.h"
+#include "response.h"
 #include "models.h"
 #include "picker.h"
 #include "tty.h"
@@ -72,7 +73,7 @@ typedef struct {
     /* A shell script stays in the original answer buffer. Only a single
      * command fits the checker's editor and can be considered for Review. */
     int script;
-    unsigned char styles[MW_AGENT_OUTPUT];
+    mw_response display;
     char command[MW_UI_INPUT + 1], note[160], directory[MW_AGENT_PATH];
 } mw_chat;
 static inline int mw_code_reply(const mw_chat *c) { return *c->command || c->script; }
@@ -152,9 +153,6 @@ typedef struct {
     cJSON *id;
 } mw_browser;
 
-static inline const char *mw_visible_reply(const mw_browser *b) {
-    return b->chat.stage == REPLIES ? b->saved.text : mw_reply_text(&b->chat);
-}
 enum { REPLY_PROSE, REPLY_COMMAND, REPLY_SCRIPT };
 static inline int mw_reply_kind(const mw_browser *b) {
     if (b->chat.stage == REPLIES) return b->saved.kind;

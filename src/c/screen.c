@@ -529,7 +529,7 @@ static void commands(screen *s) {
 void mw_reply_pointer(mw_browser *b, int key, int x, int y) {
     mw_chat *c = &b->chat;
     if (c->stage != REPLIES && (c->stage != ANSWER || c->providers[c->selected].result != 1)) return;
-    const char *body = mw_visible_reply(b);
+    const char *body = c->display.text;
     mw_target t = b->drag;
     for (size_t i = 0; i < b->target_count; i++) {
         mw_target r = b->targets[i];
@@ -570,22 +570,43 @@ void mw_reply_pointer(mw_browser *b, int key, int x, int y) {
     if (c->mark_end <= n) mw_copy_text(c, body + c->mark_start, c->mark_end - c->mark_start);
 }
 
-static void reply_line(screen *s, const char *body, const unsigned char *tokens, size_t at, size_t n) {
-    static const ink syntax[] = {PLAIN, BRAND, FLAG, STRING, GOLD};
+static void reply_line(screen *s, size_t at, size_t n, int code) {
+    static const ink syntax[] = {
+        PLAIN, BRAND, FLAG, STRING, GOLD,
+        [MW_HEADING] = BRAND, [MW_STRONG] = TITLE, [MW_INLINE] = GOLD,
+        [MW_BULLET] = ACCENT, [MW_LITERAL] = FLAG, [MW_COLUMN] = PLAIN
+    };
     mw_chat *c = &s->b->chat;
+    const char *body = c->display.text;
     size_t start = at;
     ink last = PLAIN;
     for (size_t i = at; i < at + n; i++) {
-        ink color = !tokens ? PLAIN : s->b->color ? syntax[tokens[i]] : TITLE;
+        ink color = code && !s->b->color ? TITLE : syntax[c->display.styles[i]];
         if (i >= c->mark_start && i < c->mark_end) color = SELECTED;
         if (i == at || color != last) {
             if (i > start) put(s, body + start, i - start);
+            if (!s->b->color && last == SELECTED) style(s, PLAIN);
             style(s, color);
             start = i;
             last = color;
         }
     }
     put(s, body + start, at + n - start);
+    if (!s->b->color && last == SELECTED) style(s, PLAIN);
+}
+/* Continuations align with the words, not the bullet or shortcut key.
+ * The indentation belongs to the screen and never enters the clipboard. */
+static int hanging(const mw_response *d, size_t start, size_t n, int room) {
+    if (!n) return 0;
+    const unsigned char *style = d->styles + start;
+    if (*style == MW_BULLET) return 2;
+    const unsigned char *pad = memchr(style, MW_COLUMN, n);
+    if (!pad) return 0;
+    size_t i = (size_t)(pad - style);
+    while (i < n && style[i] == MW_COLUMN) i++;
+    int width;
+    fit(d->text + start, i, room, &width, 0);
+    return width <= room / 2 ? width : 0;
 }
 /* Use the same cell accounting for prompts, provider text and local
  * output. Only the exact text passed on stdin appears in the review body. */
@@ -593,7 +614,6 @@ static int chat_body(screen *s, const char *body, int top) {
     mw_chat *c = &s->b->chat;
     int answer = c->stage == REPLIES || (c->stage == ANSWER && c->providers[c->selected].result == 1);
     int kind = mw_reply_kind(s->b);
-    const unsigned char *tokens = answer && kind ? c->styles : NULL;
     int left = answer ? 9 : 4;
     int room = s->b->cols - left - 2, height = s->b->rows - top - 1;
     c->page_size = height;
@@ -603,21 +623,23 @@ static int chat_body(screen *s, const char *body, int top) {
         const char *p = body;
         while (*p) {
             size_t n = strcspn(p, "\n");
+            int indent = answer && !kind ? hanging(&c->display, (size_t)(p - body), n, room) : 0;
+            int inset = 0;
             do {
                 int width;
-                size_t take = fit(p, n, room, &width, 1);
+                size_t take = fit(p, n, room - inset, &width, 1);
                 if (draw && row >= c->scroll && row - c->scroll < height) {
                     int y = top + row - c->scroll;
                     if (answer) {
                         const char *mark = row ? "│" : kind == REPLY_SCRIPT ? "λ" : kind ? "$" : "◆";
                         field(s, y, 4, 1, row ? RULE : kind == REPLY_COMMAND ? GOLD : ACCENT, mark);
                     }
-                    position(s, y, left);
+                    position(s, y, left + inset);
                     if (answer) {
                         int used;
                         fit(p, take, room, &used, 0);
-                        target(s, UI_REPLY, (int)(p - body), y, left, take ? used : 1, 1);
-                        reply_line(s, body, tokens, (size_t)(p - body), take);
+                        target(s, UI_REPLY, (int)(p - body), y, left + inset, take ? used : 1, 1);
+                        reply_line(s, (size_t)(p - body), take, kind);
                     } else {
                         ink color = PLAIN;
                         if (c->stage == REVIEW && p == body) color = MUTED;
@@ -627,6 +649,7 @@ static int chat_body(screen *s, const char *body, int top) {
                     }
                 }
                 row++; p += take; n -= take;
+                inset = indent;
                 if (!take) break;
             } while (n);
             if (*p == '\n') p++;
@@ -830,7 +853,7 @@ static void saved_reply(screen *s) {
     field(s, top, 4, w - 8 - width, BRAND, r->label);
     if (width) field(s, top, w - width - 2, width, MUTED, detail);
     top += b->rows - top >= 5 ? 2 : 1;
-    int lines = chat_body(s, r->text, top);
+    int lines = chat_body(s, c->display.text, top);
     indicator(s, UI_SCROLL_BAR, w - 1, top, b->rows - top - 1, c->scroll, c->maximum);
     int end = top + lines + 1 < b->rows ? top + lines + 1 : b->rows;
     compact_footer(s, end, !*c->note, NULL);
@@ -915,7 +938,7 @@ static void chat(screen *s) {
             if (ref) field(s, top, w - ref - 2, ref, ACCENT, reference);
             if (!*c->question.text) target(s, UI_DRAFT, 0, top, 4, w - 8 - ref, 1);
             top += b->rows - top >= 5 ? 2 : 1;
-            int lines = chat_body(s, mw_reply_text(c), top);
+            int lines = chat_body(s, c->display.text, top);
             indicator(s, UI_SCROLL_BAR, w - 1, top, b->rows - top - 1, c->scroll, c->maximum);
             if (top + lines + 1 < end) end = top + lines + 1;
             chat_footer(s, end);

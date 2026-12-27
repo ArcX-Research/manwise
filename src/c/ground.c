@@ -71,13 +71,18 @@ static int select_tool(mw_browser *b, mw_match *out) {
     /* A named tool followed by a flag, or a question such as "explain
      * demo", need not match all words of a whatis entry. */
     if (n == 1 && exact(b, terms[0], out)) return 1;
-    if (n > 1 && mw_catalog_tools(b->catalog, c->question.text, out, 1)) return 1;
+    /* Rank a task only once it has a subject. Otherwise "what does it
+     * do?" can match any manual whose description contains "it". */
+    int rank_task = n > 1;
     static const char *const skip[] = {"a","an","and","the","to","do","i","is","how","what","which",
-        "can","you","please","in","for","by","of","with","explain","command","use","does","me","just"};
+        "can","you","please","in","for","by","of","with","explain","command","use","does","me","just",
+        "it","this","that","these","those","they","them","are","why","work","mean","tool"};
     for (int i = 0; i < n; i++) {
         size_t j = 0;
         while (j < sizeof(skip)/sizeof(*skip) && strcasecmp(terms[i], skip[j])) j++;
         if (j != sizeof(skip)/sizeof(*skip)) continue;
+        if (rank_task && mw_catalog_tools(b->catalog, c->question.text, out, 1)) return 1;
+        rank_task = 0;
         if (i && n > 4 && !*c->term && strcasecmp(terms[i - 1], "use") &&
             strcasecmp(terms[i - 1], "explain") && strcasecmp(terms[i - 1], "with")) continue;
         if (exact(b, terms[i], out)) return 1;

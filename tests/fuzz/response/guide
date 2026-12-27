@@ -1,0 +1,15 @@
+### How it works
+- **`man`** shows the local manual.
+- Search for **café** with `less -i`.
+
+```sh
+man grep | col -bx
+```
+```text
+### Literal
+```
+
+| Key | Action |
+|---|---|
+| `/pattern` | Search |
+| `q` | Quit |

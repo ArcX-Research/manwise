@@ -274,6 +274,62 @@ class LayoutTests(unittest.TestCase):
         script = 'foo() {\n  local value="$1"\n  echo "$value"\n}'
         self.check_script_reply(f"```bash\n{script}\n```", script, b"  echo")
 
+    def test_formatted_prose_uses_visible_text_for_copy_and_selection_in_both_views(self):
+        self.color = True
+        source = ("### How it works\nUse **strong** words.\n- **`less -i`**\n"
+                  "```text\n  keep **literal**\n```")
+        visible = "How it works\nUse strong words.\n• less -i\n  keep **literal**".encode()
+        live = self.reply(source, b"^Y Copy")
+        for view in ("live", "history"):
+            with self.subTest(view=view):
+                frame = live if view == "live" else self.frame(b"\x0c", b"Replies")
+                plain = re.sub(rb"\x1b\[[0-9;]*m", b"", frame)
+                for line in visible.splitlines():
+                    self.assertIn(line, plain)
+                self.assertNotIn(b"###", plain)
+                self.assertNotIn(b"`", plain)
+
+                def style(token):
+                    return re.findall(rb"\x1b\[([0-9;]*)m", frame[:frame.index(token)])[-1]
+
+                self.assertIn(b"38;5;", style(b"How it works"))
+                self.assertNotEqual(style(b"Use"), style(b"strong"))
+                self.assertNotEqual(style(b"Use"), style(b"less -i"))
+                self.clipboard(b"\x19", visible)
+                # Drag from the first bold letter to the last cell of the inline code.
+                drag = self.point(frame, b"Use", 4) + self.point(frame, b"Use", 8, "drag", dy=1)
+                self.clipboard(drag + self.point(frame, b"Use", 8, "release", dy=1),
+                               "strong words.\n• less -i".encode())
+        self.quit_browser()
+
+    def test_mono_inline_command_has_a_visible_selection(self):
+        frame = self.reply("Try `grep` here.", b"^Y Copy")
+        self.assertNotIn(b"\x1b[7mgrep", frame)
+        click = self.point(frame, b"Try", 5) + self.point(frame, b"Try", 5, "release")
+        copied = self.clipboard(click * 2, b"grep")
+        self.assertIn(b"\x1b[7mgrep\x1b[0m", copied)
+        self.quit_browser()
+
+    def test_mixed_prose_and_shell_fence_stay_one_non_actionable_answer(self):
+        script = "pwd\nprintf '%s' '**literal**'"
+        frame = self.reply(f"Example\n```sh\n{script}\n```\nFinished.", b"^Y Copy")
+        self.assertNotIn(b"```", frame)
+        self.assertNotIn(b"^T Check", frame)
+        self.assertNotIn(b"^R Review", frame)
+        self.clipboard(b"\x19", f"Example\n{script}\nFinished.".encode())
+        self.frame(b"\x14\x12still editing", b"still editing")
+        self.quit_browser()
+
+    def test_markdown_delimiters_in_a_raw_shell_command_remain_literal(self):
+        command = "grep -F '**literal**' 'file`v2`.txt'"
+        frame = self.reply(command)
+        self.assertIn(command.encode(), frame)
+        self.clipboard(b"\x19", command.encode())
+        history = self.frame(b"\x0c", b"Replies")
+        self.assertIn(command.encode(), history)
+        self.clipboard(b"\x19", command.encode())
+        self.quit_browser()
+
     def check_full_script(self, suffix):
         self.color = True
         start, end = 'show() { echo "', '";\n  grep -n \'match\' sample.txt\n}'

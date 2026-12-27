@@ -428,6 +428,18 @@ static void remember(mw_chat *c) {
         else room -= n;
     }
 }
+/* Format once per reply or part. Check, Run and follow-ups always use
+ * the original buffers. A part may start inside a code block. */
+static void display_reply(mw_chat *c, const char *body, int code, size_t parts) {
+    mw_response *d = &c->display;
+    if (!code && parts <= 1) mw_response_format(d, body);
+    else {
+        size_t n = strlen(body);
+        memcpy(d->text, body, n + 1);
+        if (code) mw_command_style(body, d->styles, n);
+        else memset(d->styles, MW_CMD_TEXT, n);
+    }
+}
 void mw_ask_poll(mw_browser *b) {
     mw_chat *c = &b->chat;
     if (c->copy_until > 0 && mw_now() >= c->copy_until) {
@@ -462,7 +474,7 @@ void mw_ask_poll(mw_browser *b) {
     if (!run && result == 1) {
         /* A window into a longer reply is never a complete command. */
         if (!a->reply) proposal(b, a->answer);
-        if (mw_code_reply(c)) mw_command_style(mw_reply_text(c), c->styles, sizeof(c->styles));
+        display_reply(c, mw_reply_text(c), mw_code_reply(c), a->parts);
         memcpy(c->last_topic, c->topic, sizeof(c->topic));
         c->last_ref_line = c->ref_line;
         memcpy(c->last_reference, c->reference, sizeof(c->reference));
@@ -491,7 +503,7 @@ static int read_reply(mw_browser *b, size_t number, size_t part) {
     c->mark_start = c->mark_end = 0;
     c->copy_until = 0;
     *c->note = 0;
-    if (b->saved.kind) mw_command_style(b->saved.text, c->styles, sizeof(c->styles));
+    display_reply(c, b->saved.text, b->saved.kind, b->saved.parts);
     return 1;
 }
 void mw_show_replies(mw_browser *b) {
@@ -511,10 +523,11 @@ static void reply_part(mw_browser *b, size_t part, int bottom) {
         c->mark_start = c->mark_end = 0;
         c->copy_until = 0;
         if (!mw_agent_part(a, part)) {
-            a->answer[0] = 0;
+            c->display.text[0] = a->answer[0] = 0;
             snprintf(c->note, sizeof(c->note), "Could not read the AI agent reply.");
             return;
         }
+        display_reply(c, a->answer, 0, a->parts);
     }
     /* The renderer clamps this after wrapping the new text. */
     c->scroll = bottom ? INT_MAX : 0;
@@ -534,7 +547,7 @@ void mw_reply_scroll(mw_browser *b, int delta) {
 }
 static void copy_reply(mw_browser *b) {
     mw_chat *c = &b->chat;
-    const char *body = mw_visible_reply(b);
+    const char *body = c->stage == REVIEW_RUN ? c->command : c->display.text;
     size_t length = strlen(body);
     if (c->mark_end <= c->mark_start || c->mark_end > length) {
         c->mark_start = 0;
@@ -549,8 +562,8 @@ static void replies_key(mw_browser *b, int key) {
     if (key == 27 || key == 12) {
         c->stage = b->prior_stage;
         c->scroll = b->prior_scroll;
-        if (c->stage == ANSWER && mw_code_reply(c))
-            mw_command_style(mw_reply_text(c), c->styles, sizeof(c->styles));
+        if (c->stage == ANSWER && c->providers[c->selected].result == 1)
+            display_reply(c, mw_reply_text(c), mw_code_reply(c), c->providers[c->selected].parts);
     } else if (key == MW_KEY_UP || key == MW_KEY_LEFT) {
         if (number > 1) read_reply(b, number - 1, 1);
     } else if (key == MW_KEY_DOWN || key == MW_KEY_RIGHT) {

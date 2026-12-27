@@ -329,6 +329,7 @@ class AgentTests(unittest.TestCase):
         (manuals / "whatis").write_text(
             "find(1) - walk a file hierarchy\n"
             "grep(1) - print lines matching a pattern\n"
+            "snmptable(1) - retrieve a table and display it\n"
         )
         pages = manuals / "man1"
         pages.mkdir()
@@ -350,6 +351,21 @@ class AgentTests(unittest.TestCase):
         self.launch("--manpath", str(manuals))
         self.choose()
         return manuals, definition
+
+    def test_pronoun_follow_up_reuses_the_option_instead_of_searching_for_it(self):
+        _, definition = self.launch_search_manuals()
+        self.send("codex", "hello", keys=b"hello\r")
+        question = "what does it do?"
+        prompt = self.send("codex", question, keys=question.encode() + b"\r")["prompt"]
+        self.assertNotIn("Local reference", prompt)
+        self.send("codex", "find -name", keys=b"find -name\r")
+        prompt = self.send("codex", question, keys=question.encode() + b"\r")["prompt"]
+        self.assertIn(definition, prompt)
+        self.assertNotIn("snmptable", prompt)
+        prompt = self.send("codex", "what does grep do?", keys=b"what does grep do?\r")["prompt"]
+        self.assertIn("grep(1)", prompt)
+        self.assertNotIn(definition, prompt)
+        self.quit_browser()
 
     def test_cancelled_preview_does_not_replace_the_previous_manual_or_option(self):
         _, definition = self.launch_search_manuals()
