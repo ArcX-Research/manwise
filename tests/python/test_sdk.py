@@ -1,6 +1,7 @@
 """Exercise Manwise with the official MCP SDK, in both supported protocol modes."""
 import asyncio
 from copy import deepcopy
+import os
 from pathlib import Path
 import sys
 
@@ -21,8 +22,11 @@ def reject_field(schema, data, path, invalid):
 
 async def main():
     binary = Path(sys.argv[1] if len(sys.argv) > 1 else "build/manwise").resolve()
+    args = ["serve"]
+    if os.environ.get("MANWISE_TEST_INDEX_ROOT"):
+        args.extend(["--manpath", os.environ["MANWISE_TEST_INDEX_ROOT"]])
     for mode in ("auto", "legacy"):
-        connection = StdioServerParameters(command=str(binary), args=["serve"])
+        connection = StdioServerParameters(command=str(binary), args=args)
         async with Client(connection, mode=mode, read_timeout_seconds=10) as client:
             tools = await client.list_tools()
             assert {t.name for t in tools.tools} == {"read_manual", "find_in_manual", "search_manuals", "outline_manual", "lookup_options", "check_command"}

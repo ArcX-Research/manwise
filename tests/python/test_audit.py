@@ -292,22 +292,24 @@ class AuditTests(unittest.TestCase):
         count = 40
         done = ([], [])
 
+        # Race on the audit log only. The fake viewer replaces the source
+        # file for a generated topic on every lookup. demo is a fixed page.
         def work(session, results):
             for n in range(count):
-                results.append(session.tool("read_manual", topic="test", limit=1 + n % 5)["isError"])
+                results.append(session.tool("read_manual", topic="demo", limit=1 + n % 5)["isError"])
 
         with self.serve() as a, self.serve() as b:
             pids = (a.process.pid, b.process.pid)
             threads = [threading.Thread(target=work, args=pair) for pair in zip((a, b), done)]
             for thread in threads:
                 thread.start()
-            once = [subprocess.Popen([str(BUILD / "test-server"), "call", "read_manual", '{"topic": "test"}', "--audit-log", str(self.log)],
-                                     stdout=subprocess.DEVNULL, stderr=subprocess.PIPE) for _ in range(4)]
+            once = [subprocess.Popen([str(BUILD / "test-server"), "call", "read_manual", '{"topic": "demo"}', "--audit-log", str(self.log)],
+                                     stdout=subprocess.PIPE, stderr=subprocess.PIPE) for _ in range(4)]
             for thread in threads:
                 thread.join()
             for process in once:
-                error = process.communicate(timeout=20)[1]
-                self.assertEqual(process.returncode, 0, error)
+                output, error = process.communicate(timeout=20)
+                self.assertEqual(process.returncode, 0, (output, error))
         self.assertEqual(done, ([False] * count, [False] * count))
         records = chain(self.log)
         self.assertEqual(len(records), 2 * (count + 2) + 4 * 3)

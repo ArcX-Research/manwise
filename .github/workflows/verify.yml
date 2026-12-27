@@ -83,6 +83,9 @@ jobs:
           test "$(uname -m)" = arm64
           make -j3 test check-hardening analyze CFLAGS=-O2
       - name: Check both protocol modes with the official MCP client
+        # Exercise the system index here. The native tests also cover Xcode.
+        env:
+          MANWISE_TEST_INDEX_ROOT: /usr/share/man
         run: |
           python3 -m venv .venv
           .venv/bin/python -m pip install -r tests/python/requirements.txt
