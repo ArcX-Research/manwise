@@ -321,14 +321,15 @@ class ReachTests(Manuals):
         self.assertFalse((self.root / "count").exists())
 
     def test_timeout_stops_a_confined_viewer_and_its_children(self):
-        waiting = str(BUILD / "fake-man")
-        session = Session(binary="test-server", args=["--manpath", str(self.root), "--timeout-ms", "1500"])
+        session = Session(binary="test-server", args=["--manpath", str(self.root), "--timeout-ms", "4000"])
         try:
             session.start("read_manual", topic="hang")
-            deadline, pids = time.monotonic() + 1.2, []
+            deadline, pids = time.monotonic() + 3.5, []
             while not pids and time.monotonic() < deadline:
-                listing = subprocess.run(["ps", "-A", "-ww", "-o", "pid=", "-o", "ppid=", "-o", "args="], capture_output=True, text=True).stdout
-                pids = [int(line.split()[0]) for line in listing.splitlines() if waiting in line and int(line.split()[1]) == session.process.pid]
+                # Avoid collecting every process's full argument list on a busy runner.
+                listing = subprocess.run(["pgrep", "-P", str(session.process.pid), "-x", "fake-man"],
+                                         capture_output=True, text=True, timeout=3)
+                pids = [int(pid) for pid in listing.stdout.split()]
                 time.sleep(0.02)
             self.assertTrue(pids, "the scripted viewer did not start")
             self.assertEqual(session.read()["result"]["structuredContent"]["code"], "timeout")

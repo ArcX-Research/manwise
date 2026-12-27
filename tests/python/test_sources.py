@@ -4,6 +4,7 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import select
 import subprocess
 import sys
 import tempfile
@@ -46,17 +47,23 @@ FLIP = r"""
 import os, sys, time
 root, mode = sys.argv[1], sys.argv[2]
 staged, turn = os.path.join(root, "staging", "next"), 0
+target = os.path.join(root, "man1") if mode == "directory" else os.path.join(root, "man1", "wise.1")
 while not os.path.exists(os.path.join(root, "stop")):
     turn += 1
     if mode == "entry" and turn % 2:
         os.symlink("../outside/notes.txt", staged)
-    elif mode == "entry":
-        with open(os.path.join(root, "pages", "a.1" if turn % 4 else "b.1"), "rb") as page, open(staged, "wb") as copy:
+    elif mode in ("entry", "pages"):
+        page_number = turn // 2 if mode == "entry" else turn
+        source = os.path.join(root, "pages", "a.1" if page_number % 2 else "b.1")
+        with open(source, "rb") as page, open(staged, "wb") as copy:
             copy.write(page.read())
     else:
         os.symlink("real1" if turn % 2 else "decoy", staged)
-    os.replace(staged, os.path.join(root, "man1", "wise.1") if mode == "entry" else os.path.join(root, "man1"))
+    os.replace(staged, target)
+    if turn == 1:
+        print("ready", flush=True)
     time.sleep(0.003)
+print(turn)
 """
 
 
@@ -187,23 +194,27 @@ class SourceTests(unittest.TestCase):
 
     def swap(self, mode, lookups=100):
         """Looks the manual up again and again while another process replaces it."""
-        (self.root / "staging").mkdir()
+        (self.root / "staging").mkdir(exist_ok=True)
         (self.root / "stop").unlink(missing_ok=True)
-        flipper = subprocess.Popen([sys.executable, "-c", FLIP, str(self.root), mode])
         results = []
-        try:
-            with Session(binary="manwise", args=["--manpath", str(self.root)]) as s:
+        with Session(binary="manwise", args=["--manpath", str(self.root)]) as s:
+            flipper = subprocess.Popen([sys.executable, "-c", FLIP, str(self.root), mode], stdout=subprocess.PIPE)
+            try:
+                self.assertTrue(select.select([flipper.stdout], [], [], 5)[0], "swap writer did not start")
+                self.assertEqual(flipper.stdout.readline(), b"ready\n")
                 deadline = time.monotonic() + 30
                 while len(results) < lookups and time.monotonic() < deadline:
                     results.append(s.tool("read_manual", topic="wise", refresh=True))
-        finally:
-            (self.root / "stop").write_text("")
-            try:
-                flipper.wait(timeout=5)
-            except subprocess.TimeoutExpired:
-                flipper.kill()
-                flipper.wait()
+            finally:
+                (self.root / "stop").write_text("")
+                try:
+                    turns, _ = flipper.communicate(timeout=5)
+                except subprocess.TimeoutExpired:
+                    flipper.kill()
+                    flipper.communicate()
+                    raise
         self.assertEqual(flipper.returncode, 0)
+        self.assertGreaterEqual(int(turns) - 1, 4, f"writer did not complete a swap cycle during {mode} lookups")
         return results
 
     def test_text_is_of_the_file_whose_digest_is_returned_while_the_entry_is_swapped(self):
@@ -212,8 +223,12 @@ class SourceTests(unittest.TestCase):
         self.page("pages/b.1", pages["BRAVO"])
         self.page("outside/notes.txt", NOTES)
         self.page("man1/wise.1", pages["ALPHA"])
-        served = set()
-        for result in self.swap("entry"):
+        # The resolver and loader can encounter opposite sides of the link swap
+        # on every request. Also race direct page replacements so a valid lookup
+        # does not depend on both stages missing the link.
+        mixed = self.swap("entry")
+        direct = self.swap("pages", lookups=20)
+        for result in mixed + direct:
             data = result["structuredContent"]
             self.assertNotIn("PRIVATE", json.dumps(result))
             if result["isError"]:
@@ -223,8 +238,7 @@ class SourceTests(unittest.TestCase):
             found = [word for word in pages if word in data["text"]]
             self.assertEqual(len(found), 1, result)
             self.assertEqual(data["source_sha256"], digest(pages[found[0]]))
-            served.update(found)
-        self.assertTrue(served, "no lookup returned the manual")
+        self.assertTrue(any(not result["isError"] for result in direct), "no direct page swap returned a manual")
 
     def test_text_is_of_the_file_whose_digest_is_returned_while_the_directory_is_swapped(self):
         pages = {"ALPHA": '.TH WISE 1\n.SH NAME\nwise \\- ALPHA page\n', "BRAVO": '.TH WISE 1\n.SH NAME\nwise \\- BRAVO page\n'}

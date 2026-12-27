@@ -20,7 +20,7 @@ MODERN = {
 
 
 class Session:
-    def __init__(self, binary="test-server", args=(), env=None, modern=False, pass_fds=(), preexec_fn=None):
+    def __init__(self, binary="test-server", args=(), env=None, modern=False, pass_fds=(), preexec_fn=None, response_timeout=5):
         self.process = subprocess.Popen(
             [str(BUILD / binary), *args], stdin=subprocess.PIPE,
             stdout=subprocess.PIPE, stderr=subprocess.PIPE, bufsize=0, env=env, pass_fds=pass_fds,
@@ -29,6 +29,7 @@ class Session:
         self.buffer = b""
         self.counter = 0
         self.modern = modern
+        self.response_timeout = response_timeout
         self.exits = (0,)  # Exit statuses close() accepts; a test that makes the server fail widens it.
         if not modern:
             result = self.call("initialize", {
@@ -76,7 +77,7 @@ class Session:
 
     def call(self, method, params=None):
         identity = self.request(method, params)
-        result = self.read()
+        result = self.read(timeout=self.response_timeout)
         assert result["id"] == identity, result
         return result
 

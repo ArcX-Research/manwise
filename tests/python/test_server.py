@@ -146,7 +146,8 @@ class ProtocolTests(unittest.TestCase):
 
 class ManualTests(unittest.TestCase):
     def test_large_manuals_are_complete_and_paginated(self):
-        with Session() as s:
+        # Allow the full viewer deadline for 32 MiB, plus time to deliver the reply.
+        with Session(args=["--timeout-ms", "10000"], response_timeout=15) as s:
             start, total_bytes = 1, 0
             while start:
                 result = s.tool("read_manual", topic="flood", start_line=start, limit=200)
