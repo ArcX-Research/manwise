@@ -1,12 +1,11 @@
-# Builds the release binaries when a release is published, and at no other
-# time. Each binary is tested and checked for its hardening on the machine that
-# built it. The jobs that run project code can only read the repository;
-# signing and uploading happen in later jobs that run no project code.
+# A release candidate (vX.Y.Z-rc.N) or a manual run rehearses the build.
+# Only a stable version tag at main can publish.
 name: Release
 
 on:
-  release:
-    types: [published]
+  push:
+    tags: ['v*']
+  workflow_dispatch:
 
 permissions: {}
 
@@ -15,19 +14,56 @@ defaults:
     shell: bash
 
 concurrency:
-  group: release-${{ github.event.release.id }}
+  group: release-${{ github.ref }}
   cancel-in-progress: false
 
 jobs:
+  version:
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+    outputs:
+      tag: ${{ steps.check.outputs.tag }}
+      publish: ${{ steps.check.outputs.publish }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Match the tag to manwise and gate publishing on main
+        id: check
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          version=$(awk -F'"' '/^#define MW_VERSION / {print $2}' src/include/manwise.h)
+          [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          echo "tag=v$version" >> "$GITHUB_OUTPUT"
+          if [[ "$GITHUB_REF_TYPE" == tag ]]; then
+            if [[ "$GITHUB_REF_NAME" == "v$version" ]]; then
+              test "$(gh api "repos/$GITHUB_REPOSITORY/commits/main" --jq .sha)" = "$GITHUB_SHA"
+              echo "publish=true" >> "$GITHUB_OUTPUT"
+            elif [[ ! "$GITHUB_REF_NAME" =~ ^v[0-9]+\.[0-9]+\.[0-9]+-rc\.[0-9]+$ || "${GITHUB_REF_NAME%-rc.*}" != "v$version" ]]; then
+              echo "Expected v$version or v$version-rc.N" >&2
+              exit 1
+            fi
+          fi
+
+  verify:
+    needs: version
+    permissions:
+      contents: read
+    uses: ./.github/workflows/verify.yml
+
   linux:
+    needs: version
     # Built with GCC in the image that tests/Dockerfile describes. Building the
     # image needs the network; the program is built and tested without it.
     name: Linux ${{ matrix.arch }}
     runs-on: ${{ matrix.runner }}
-    timeout-minutes: 20
+    timeout-minutes: 35
     permissions:
       contents: read
     strategy:
+      fail-fast: false
       matrix:
         include:
           - arch: x86_64
@@ -41,16 +77,16 @@ jobs:
         with:
           persist-credentials: false
       - name: Build the test image
-        run: docker build --pull --no-cache -f tests/Dockerfile -t manwise-release:ci .
+        run: docker build --pull --build-arg BASE=debian:bookworm-slim --build-arg CLANG_RT=libclang-rt-14-dev -f tests/Dockerfile -t manwise-release:ci .
       - name: Build, test and package the binary
         env:
-          TAG: ${{ github.event.release.tag_name }}
+          TAG: ${{ needs.version.outputs.tag }}
           REPOSITORY: ${{ github.repository }}
         run: |
           test "$(uname -m)" = "$ARCH"
           docker run --name manwise-release --init --network none --env TAG --env REPOSITORY manwise-release:ci \
             sh -ec 'gcc --version | head -n 1
-              make test CC=gcc CFLAGS=-O2
+              make -j4 test CC=gcc CFLAGS=-O2
               make check-hardening CC=gcc
               python3 scripts/python/package.py --release-tag "$TAG" --repository "$REPOSITORY"'
           mkdir dist
@@ -64,12 +100,14 @@ jobs:
           retention-days: 7
 
   macos:
+    needs: version
     name: macOS ${{ matrix.arch }}
     runs-on: ${{ matrix.runner }}
-    timeout-minutes: 20
+    timeout-minutes: 35
     permissions:
       contents: read
     strategy:
+      fail-fast: false
       matrix:
         include:
           - arch: arm64
@@ -77,6 +115,7 @@ jobs:
           - arch: x86_64
             runner: macos-26-intel
     env:
+      MACOSX_DEPLOYMENT_TARGET: "12.0"
       ARCH: ${{ matrix.arch }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -84,12 +123,12 @@ jobs:
           persist-credentials: false
       - name: Build, test and package the binary
         env:
-          TAG: ${{ github.event.release.tag_name }}
+          TAG: ${{ needs.version.outputs.tag }}
           REPOSITORY: ${{ github.repository }}
         run: |
           test "$(uname -m)" = "$ARCH"
           cc --version
-          make test CFLAGS=-O2
+          make -j4 test CFLAGS=-O2
           make check-hardening
           python3 scripts/python/package.py --release-tag "$TAG" --repository "$REPOSITORY"
           cp build/manwise "dist/manwise-macos-$ARCH"
@@ -101,6 +140,7 @@ jobs:
           retention-days: 7
 
   sbom:
+    needs: version
     name: Bill of materials
     runs-on: ubuntu-24.04
     timeout-minutes: 5
@@ -114,50 +154,76 @@ jobs:
         env:
           REPOSITORY: ${{ github.repository }}
           COMMIT: ${{ github.sha }}
-          TAG: ${{ github.event.release.tag_name }}
-          CREATED: ${{ github.event.release.published_at }}
+          TAG: ${{ needs.version.outputs.tag }}
         run: |
           mkdir dist
-          python3 .github/scripts/sbom.py --repository "$REPOSITORY" --commit "$COMMIT" --tag "$TAG" --created "$CREATED" > dist/manwise.spdx.json
+          cp man/manwise.1 dist/
+          sed "s/@VERSION@/${TAG#v}/g" install.sh > dist/install.sh
+          sh -n dist/install.sh
+          python3 .github/scripts/sbom.py --repository "$REPOSITORY" --commit "$COMMIT" --tag "$TAG" > dist/manwise.spdx.json
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: sbom
+          name: binary-metadata
+          path: dist/
+          if-no-files-found: error
+          retention-days: 7
+
+  checksums:
+    name: Assemble and check the installers
+    needs: [version, linux, macos, sbom]
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: binary-*
+          path: dist
+          merge-multiple: true
+      - name: Require all targets and pin the Homebrew formula to the binaries
+        env:
+          TAG: ${{ needs.version.outputs.tag }}
+        run: |
+          cd dist
+          test "$(find . -type f | wc -l)" -eq 15
+          sha256sum manwise-linux-{x86_64,aarch64} manwise-macos-{arm64,x86_64} > SHA256SUMS
+          for target in darwin-arm64 darwin-x86_64 linux-arm64 linux-x86_64; do
+            sha256sum "manwise-${TAG#v}-$target."{mcpb,server.json} >> SHA256SUMS
+          done
+          sha256sum install.sh manwise.1 manwise.spdx.json >> SHA256SUMS
+          python3 ../scripts/python/homebrew.py --tag "$TAG" --checksums SHA256SUMS > manwise.rb
+          ruby -c manwise.rb
+          sha256sum manwise.rb >> SHA256SUMS
+          sha256sum --check --strict SHA256SUMS
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: packages
           path: dist/
           if-no-files-found: error
           retention-days: 7
 
   attest:
-    # Signs what the jobs above produced. No project code runs here.
-    name: Checksums and attestations
-    needs: [linux, macos, sbom]
+    name: Attest tested artifacts
+    if: needs.version.outputs.publish == 'true'
+    needs: [version, verify, checksums]
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     permissions:
       id-token: write
       attestations: write
+      contents: read
     steps:
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
+          name: packages
           path: dist
-          merge-multiple: true
-      - name: Write SHA256SUMS
+      - name: Verify inputs
         run: |
-          cd dist
-          ls -l
-          # Four binaries, four bundles with matching registry records and one SBOM.
-          test "$(find . -type f | wc -l)" -eq 13
-          packages=()
-          for target in darwin-arm64 darwin-x86_64 linux-arm64 linux-x86_64; do
-            bundles=(manwise-*-"$target".mcpb)
-            test "${#bundles[@]}" -eq 1
-            metadata="${bundles[0]%.mcpb}.server.json"
-            test -f "${bundles[0]}" && test -f "$metadata" || exit 1
-            packages+=("${bundles[0]}" "$metadata")
-          done
-          sha256sum manwise-linux-x86_64 manwise-linux-aarch64 manwise-macos-arm64 manwise-macos-x86_64 > ../binaries.sha256
-          cp ../binaries.sha256 SHA256SUMS
-          sha256sum "${packages[@]}" manwise.spdx.json >> SHA256SUMS
-          cat SHA256SUMS
+          (cd dist && sha256sum --check --strict SHA256SUMS)
+          head -n 4 dist/SHA256SUMS > binaries.sha256
       - name: Attest build provenance
         id: provenance
         uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
@@ -184,9 +250,8 @@ jobs:
           retention-days: 7
 
   publish:
-    # An asset the release already has is not replaced: the upload fails instead.
-    name: Upload to the release
-    needs: attest
+    name: Publish a complete release
+    needs: [version, attest]
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     permissions:
@@ -196,15 +261,74 @@ jobs:
         with:
           name: release
           path: dist
-      - name: Upload
+      - name: Publish after every asset is uploaded
         env:
           GH_TOKEN: ${{ github.token }}
-          REPOSITORY: ${{ github.repository }}
-          TAG: ${{ github.event.release.tag_name }}
-          LC_ALL: C
+          TAG: ${{ needs.version.outputs.tag }}
         run: |
-          case "$TAG" in
-            "" | -* | *[!A-Za-z0-9._+-]*) echo "unexpected tag name" >&2; exit 1 ;;
-          esac
           (cd dist && sha256sum --check --strict SHA256SUMS)
-          gh release upload "$TAG" dist/* --repo "$REPOSITORY"
+          test "$(gh api "repos/$GITHUB_REPOSITORY/commits/$TAG" --jq .sha)" = "$GITHUB_SHA"
+          gh release create "$TAG" dist/* --repo "$GITHUB_REPOSITORY" --verify-tag \
+            --title "manwise $TAG" --generate-notes \
+            --notes "See the [install guide](https://github.com/$GITHUB_REPOSITORY/blob/$TAG/README.md#install) for macOS, Linux and Windows via WSL."
+
+  downloads:
+    name: Publish the Linux and WSL installer
+    needs: [version, publish]
+    runs-on: ubuntu-24.04
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    permissions:
+      pages: write
+      id-token: write
+      contents: read
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: release
+          path: dist
+      - name: Serve the verified version
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ needs.version.outputs.tag }}
+        run: |
+          test "$(gh api "repos/$GITHUB_REPOSITORY/releases/latest" --jq .tag_name)" = "$TAG"
+          (cd dist && sha256sum --check --strict SHA256SUMS)
+          mkdir site
+          cp dist/install.sh dist/SHA256SUMS site/
+          printf '{"tag":"%s","version":"%s"}\n' "$TAG" "${TAG#v}" > site/latest.json
+          printf '<!doctype html><title>manwise</title><a href="https://github.com/%s/releases/tag/%s">Download manwise %s</a>\n' "$GITHUB_REPOSITORY" "$TAG" "$TAG" > site/index.html
+      - uses: actions/upload-pages-artifact@184611a949513b20f61dfa428290541c8711cfdf # v5.0.1
+        with:
+          path: site
+      - uses: actions/deploy-pages@368f82528645a54fb793d4d04e342629a3f51346 # v5.0.1
+        id: deployment
+
+  homebrew:
+    name: Update the Homebrew tap
+    needs: [version, publish]
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: release
+          path: dist
+      - name: Update only Formula/manwise.rb
+        env:
+          TAG: ${{ needs.version.outputs.tag }}
+          GH_TOKEN: ${{ secrets.HOMEBREW_TAP_TOKEN }}
+        run: |
+          if [[ -z "$GH_TOKEN" ]]; then
+            echo "::notice::Publish the verified manwise.rb from $TAG to asheux/homebrew-tap manually."
+            exit 0
+          fi
+          (cd dist && sha256sum --check --strict SHA256SUMS)
+          file=repos/asheux/homebrew-tap/contents/Formula/manwise.rb
+          current=$(gh api "$file" --jq .sha)
+          if [[ "$current" != "$(git hash-object dist/manwise.rb)" ]]; then
+            gh api --method PUT "$file" -f sha="$current" -f message="chore(manwise): update to $TAG" \
+              -f content="$(base64 -w0 dist/manwise.rb)" --silent
+          fi

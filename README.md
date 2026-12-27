@@ -5,6 +5,31 @@ a command. Manwise can check a proposed pipeline against the manuals on
 this host. The six MCP tools are read-only. Only the interactive terminal
 offers optional AI agent questions and a small set of local actions.
 
+## Install
+
+**macOS** with Homebrew
+
+```sh
+brew install asheux/tap/manwise
+manwise
+```
+
+**Linux** or **Ubuntu on Windows** with [WSL](https://learn.microsoft.com/windows/wsl/install)
+
+```sh
+curl -fsSL https://download.manwise.dilate.co.ke/install.sh | sh
+~/.local/bin/manwise
+```
+
+Use a 64-bit Intel or ARM system. On Debian or Ubuntu, install any missing
+tools with `sudo apt install curl man-db manpages`.
+
+Try `/copy files` to find a command. Type `@` to choose Codex or Claude Code
+and ask a question. Your AI agent can run commands and edit files with its
+usual permissions. Use a folder you trust. Press **Ctrl-Q** to quit.
+
+[Website](https://manwise.dilate.co.ke) · [Downloads](https://github.com/ArcX-Research/manwise/releases/latest) · [Build from source](#build-and-open)
+
 ```mermaid
 sequenceDiagram
     actor You
