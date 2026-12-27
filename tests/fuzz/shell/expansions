@@ -1,0 +1,1 @@
+echo $(date +%s) `uname -r` $((1 + 2)) <(sort a) >(tee b) $[3]

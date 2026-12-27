@@ -1,0 +1,1 @@
+FOO=bar BAZ="q u x" env | grep -E '^(FOO|BAZ)=' && echo ok || echo no

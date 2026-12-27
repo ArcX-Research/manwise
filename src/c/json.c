@@ -5,8 +5,18 @@
 #include <stdlib.h>
 #include <string.h>
 #include <time.h>
+#include <unistd.h>
 
-_Noreturn void mw_fatal(const char *message) { fprintf(stderr, "manwise: %s\n", message); exit(2); }
+/* A child that runs this program's own code holds a copy of the server's
+ * state. It must end without the server's exit handlers, which would stop
+ * the other lookups' processes and flush copies of unwritten output. */
+static int forked;
+void mw_forked(void) { forked = 1; }
+_Noreturn void mw_fatal(const char *message) {
+    fprintf(stderr, "manwise: %s\n", message);
+    if (forked) _exit(2);
+    exit(2);
+}
 void *mw_alloc(size_t size) {
     void *p = calloc(1, size ? size : 1);
     if (!p) mw_fatal("out of memory");
@@ -31,6 +41,7 @@ int mw_append(mw_buffer *b, const char *data, size_t n) {
         while (capacity < needed && capacity < b->limit + 1) {
             capacity = capacity > (b->limit + 1) / 2 ? b->limit + 1 : capacity * 2;
         }
+        if (capacity < needed) return 0; /* Only a buffer whose size or limit is not valid. */
         char *p = realloc(b->data, capacity);
         if (!p) mw_fatal("out of memory");
         b->data = p; b->capacity = capacity;
@@ -69,6 +80,17 @@ int mw_integer(const cJSON *v, long long min, long long max, long long *out) {
     long long result = strtoll(v->valuestring, &end, 10);
     if (errno || *end || result < min || result > max) return 0;
     *out = result; return 1;
+}
+int mw_valid_id(const cJSON *id) {
+    if (!id) return 0;
+    if (cJSON_IsString(id)) return strlen(id->valuestring) <= 256;
+    long long number;
+    return mw_integer(id, -9007199254740991LL, 9007199254740991LL, &number);
+}
+int mw_same_id(const cJSON *a, const cJSON *b) {
+    if (!mw_valid_id(a) || !mw_valid_id(b)) return 0;
+    if (cJSON_IsString(a) && cJSON_IsString(b)) return !strcmp(a->valuestring, b->valuestring);
+    return cJSON_IsNumber(a) && cJSON_IsNumber(b) && a->valuedouble == b->valuedouble;
 }
 
 int mw_utf8(const char *data, size_t size) {
@@ -151,7 +173,8 @@ static int lexical(const char *s, size_t n, number_span *numbers, size_t *count)
             if (i < n && !strchr(" \t\r\n,}]", s[i])) return 0;
             if (*count == 2048) return 0;
             numbers[*count].start = begin; numbers[*count].size = i - begin; (*count)++;
-        } else if (c < 32 && c != '\t' && c != '\r' && c != '\n') return 0;
+        /* No byte above 127 belongs outside a string: cJSON would skip a byte order mark. */
+        } else if (c >= 128 || (c < 32 && c != '\t' && c != '\r' && c != '\n')) return 0;
     }
     return depth == 0;
 }

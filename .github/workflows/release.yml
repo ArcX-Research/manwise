@@ -1,0 +1,376 @@
+# A release candidate (vX.Y.Z-rc.N) or a manual run rehearses the build.
+# Only a stable version tag at main can publish.
+name: Release
+
+on:
+  push:
+    tags: ['v*']
+  workflow_dispatch:
+
+permissions: {}
+
+defaults:
+  run:
+    shell: bash
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  version:
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+    outputs:
+      tag: ${{ steps.check.outputs.tag }}
+      publish: ${{ steps.check.outputs.publish }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Match the tag to manwise and gate publishing on main
+        id: check
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          version=$(awk -F'"' '/^#define MW_VERSION / {print $2}' src/include/manwise.h)
+          [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          echo "tag=v$version" >> "$GITHUB_OUTPUT"
+          if [[ "$GITHUB_EVENT_NAME" == push && "$GITHUB_REF_TYPE" == tag ]]; then
+            if [[ "$GITHUB_REF_NAME" == "v$version" ]]; then
+              test "$(gh api "repos/$GITHUB_REPOSITORY/commits/main" --jq .sha)" = "$GITHUB_SHA"
+              echo "publish=true" >> "$GITHUB_OUTPUT"
+            elif [[ ! "$GITHUB_REF_NAME" =~ ^v[0-9]+\.[0-9]+\.[0-9]+-rc\.[0-9]+$ || "${GITHUB_REF_NAME%-rc.*}" != "v$version" ]]; then
+              echo "Expected v$version or v$version-rc.N" >&2
+              exit 1
+            fi
+          fi
+
+  verify:
+    needs: version
+    permissions:
+      contents: read
+    uses: ./.github/workflows/verify.yml
+
+  linux:
+    needs: version
+    # Built with GCC in the image that tests/Dockerfile describes. Building the
+    # image needs the network; the program is built and tested without it.
+    name: Linux ${{ matrix.arch }}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 35
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: x86_64
+            runner: ubuntu-24.04
+          - arch: aarch64
+            runner: ubuntu-24.04-arm
+    env:
+      ARCH: ${{ matrix.arch }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Build the test image
+        run: docker build --pull --build-arg BASE=debian:bookworm-slim --build-arg CLANG_RT=libclang-rt-14-dev -f tests/Dockerfile -t manwise-release:ci .
+      - name: Build, test and package the binary
+        env:
+          TAG: ${{ needs.version.outputs.tag }}
+          REPOSITORY: ${{ github.repository }}
+        run: |
+          test "$(uname -m)" = "$ARCH"
+          docker run --name manwise-release --init --network none --env TAG --env REPOSITORY manwise-release:ci \
+            sh -ec 'gcc --version | head -n 1
+              make -j4 test CC=gcc CFLAGS=-O2
+              make check-hardening CC=gcc
+              python3 scripts/python/package.py --release-tag "$TAG" --repository "$REPOSITORY"'
+          mkdir dist
+          docker cp manwise-release:/work/dist/. dist/
+          docker cp manwise-release:/work/build/manwise "dist/manwise-linux-$ARCH"
+          (cd dist && sha256sum "manwise-linux-$ARCH" > "manwise-linux-$ARCH.sha256")
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: binary-linux-${{ matrix.arch }}
+          path: dist/
+          if-no-files-found: error
+          retention-days: 7
+
+  macos:
+    needs: version
+    name: macOS ${{ matrix.arch }}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 35
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: arm64
+            runner: macos-26
+          - arch: x86_64
+            runner: macos-26-intel
+            # Keep real index lookups within their deadlines on shared Intel
+            # runners. Apple silicon also exercises the full Xcode index.
+            index_root: /usr/share/man
+    env:
+      MACOSX_DEPLOYMENT_TARGET: "12.0"
+      ARCH: ${{ matrix.arch }}
+      MANWISE_TEST_INDEX_ROOT: ${{ matrix.index_root }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        timeout-minutes: 4
+        with:
+          persist-credentials: false
+      - name: Build, test and package the binary
+        env:
+          TAG: ${{ needs.version.outputs.tag }}
+          REPOSITORY: ${{ github.repository }}
+        run: |
+          test "$(uname -m)" = "$ARCH"
+          cc --version
+          make -j4 test CFLAGS=-O2
+          make check-hardening
+          python3 scripts/python/package.py --release-tag "$TAG" --repository "$REPOSITORY"
+          cp build/manwise "dist/manwise-macos-$ARCH"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: binary-macos-${{ matrix.arch }}
+          path: dist/
+          if-no-files-found: error
+          retention-days: 7
+
+  sbom:
+    needs: version
+    name: Bill of materials
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Write the SPDX document
+        env:
+          REPOSITORY: ${{ github.repository }}
+          COMMIT: ${{ github.sha }}
+          TAG: ${{ needs.version.outputs.tag }}
+        run: |
+          mkdir dist
+          cp man/manwise.1 dist/
+          sed "s/@VERSION@/${TAG#v}/g" install.sh > dist/install.sh
+          sh -n dist/install.sh
+          python3 .github/scripts/sbom.py --repository "$REPOSITORY" --commit "$COMMIT" --tag "$TAG" > dist/manwise.spdx.json
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: binary-metadata
+          path: dist/
+          if-no-files-found: error
+          retention-days: 7
+
+  checksums:
+    name: Assemble and check the installers
+    needs: [version, linux, macos, sbom]
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: binary-*
+          path: dist
+          merge-multiple: true
+      - name: Require all targets and pin the Homebrew formula to the binaries
+        env:
+          TAG: ${{ needs.version.outputs.tag }}
+        run: |
+          cd dist
+          cat manwise-linux-{x86_64,aarch64}.sha256 > SHA256SUMS
+          rm manwise-linux-{x86_64,aarch64}.sha256
+          test "$(find . -type f | wc -l)" -eq 16
+          sha256sum manwise-macos-{arm64,x86_64} >> SHA256SUMS
+          for target in darwin-arm64 darwin-x86_64 linux-arm64 linux-x86_64; do
+            sha256sum "manwise-${TAG#v}-$target."{mcpb,server.json} >> SHA256SUMS
+          done
+          sha256sum install.sh manwise.1 manwise.spdx.json >> SHA256SUMS
+          python3 ../scripts/python/homebrew.py --tag "$TAG" --checksums SHA256SUMS > manwise.rb
+          ruby -c manwise.rb
+          sha256sum manwise.rb >> SHA256SUMS
+          sha256sum --check --strict SHA256SUMS
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: packages
+          path: dist/
+          if-no-files-found: error
+          retention-days: 7
+
+  wsl:
+    name: Ubuntu 24.04 on Windows (WSL 2, x86_64)
+    needs: [version, linux]
+    runs-on: windows-2025
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: binary-linux-x86_64
+          path: dist
+      - uses: Vampire/setup-wsl@4c48163d9f981914dd8caa0fc335fe19cca5bff4 # v7.2.0
+        with:
+          distribution: Ubuntu-24.04
+          use-cache: 'false'
+          wsl-shell-user: tester
+      - name: Verify and run the packaged Linux binary
+        shell: wsl-bash_Ubuntu-24.04 {0}
+        working-directory: dist
+        env:
+          WSLENV: MANWISE_TAG
+          MANWISE_TAG: ${{ needs.version.outputs.tag }}
+        run: |
+          sha256sum --check --strict manwise-linux-x86_64.sha256
+          dir=$(mktemp -d)
+          trap 'rm -rf "$dir"' EXIT
+          install -m 755 manwise-linux-x86_64 "$dir/manwise"
+          test "$("$dir/manwise" --version)" = "manwise ${MANWISE_TAG#v}"
+          "$dir/manwise" client-config | grep -F "$dir/manwise"
+
+  attest:
+    name: Attest tested artifacts
+    if: needs.version.outputs.publish == 'true'
+    needs: [version, verify, checksums, wsl]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      id-token: write
+      attestations: write
+      contents: read
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: packages
+          path: dist
+      - name: Verify inputs
+        run: |
+          (cd dist && sha256sum --check --strict SHA256SUMS)
+          head -n 4 dist/SHA256SUMS > binaries.sha256
+      - name: Attest build provenance
+        id: provenance
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          subject-checksums: dist/SHA256SUMS
+      - name: Attest the bill of materials
+        id: sbom
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          subject-checksums: binaries.sha256
+          sbom-path: dist/manwise.spdx.json
+      - name: Keep the attestation bundles
+        env:
+          PROVENANCE: ${{ steps.provenance.outputs.bundle-path }}
+          SBOM: ${{ steps.sbom.outputs.bundle-path }}
+        run: |
+          cp "$PROVENANCE" dist/manwise-provenance.sigstore.json
+          cp "$SBOM" dist/manwise-sbom.sigstore.json
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: release
+          path: dist/
+          if-no-files-found: error
+          retention-days: 7
+
+  publish:
+    name: Publish a complete release
+    needs: [version, attest]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: release
+          path: dist
+      - name: Publish after every asset is uploaded
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ needs.version.outputs.tag }}
+        run: |
+          (cd dist && sha256sum --check --strict SHA256SUMS)
+          test "$(gh api "repos/$GITHUB_REPOSITORY/commits/$TAG" --jq .sha)" = "$GITHUB_SHA"
+          gh release create "$TAG" dist/* --repo "$GITHUB_REPOSITORY" --verify-tag \
+            --title "manwise $TAG" --generate-notes \
+            --notes "See the [install guide](https://github.com/$GITHUB_REPOSITORY/blob/$TAG/README.md#install) for macOS, Linux and Windows via WSL."
+
+  downloads:
+    name: Publish the Linux and WSL installer
+    needs: [version, publish]
+    runs-on: ubuntu-24.04
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    permissions:
+      pages: write
+      id-token: write
+      contents: read
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: release
+          path: dist
+      - name: Serve the verified version
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ needs.version.outputs.tag }}
+        run: |
+          test "$(gh api "repos/$GITHUB_REPOSITORY/releases/latest" --jq .tag_name)" = "$TAG"
+          (cd dist && sha256sum --check --strict SHA256SUMS)
+          mkdir site
+          cp dist/install.sh dist/SHA256SUMS site/
+          printf '{"tag":"%s","version":"%s"}\n' "$TAG" "${TAG#v}" > site/latest.json
+          printf '<!doctype html><title>manwise</title><a href="https://github.com/%s/releases/tag/%s">Download manwise %s</a>\n' "$GITHUB_REPOSITORY" "$TAG" "$TAG" > site/index.html
+      - uses: actions/upload-pages-artifact@184611a949513b20f61dfa428290541c8711cfdf # v5.0.1
+        with:
+          path: site
+      - uses: actions/deploy-pages@368f82528645a54fb793d4d04e342629a3f51346 # v5.0.1
+        id: deployment
+
+  homebrew:
+    name: Update the Homebrew tap
+    needs: [version, publish]
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: release
+          path: dist
+      - name: Update only Formula/manwise.rb
+        env:
+          TAG: ${{ needs.version.outputs.tag }}
+          GH_TOKEN: ${{ secrets.HOMEBREW_TAP_TOKEN }}
+        run: |
+          if [[ -z "$GH_TOKEN" ]]; then
+            echo "::notice::Publish the verified manwise.rb from $TAG to asheux/homebrew-tap manually."
+            exit 0
+          fi
+          (cd dist && sha256sum --check --strict SHA256SUMS)
+          file=repos/asheux/homebrew-tap/contents/Formula/manwise.rb
+          test "$(gh api "repos/$GITHUB_REPOSITORY/releases/latest" --jq .tag_name)" = "$TAG"
+          current=$(gh api "${file%/*}" --jq '.[] | select(.name == "manwise.rb") | .sha')
+          if [[ "$current" != "$(git hash-object dist/manwise.rb)" ]]; then
+            args=()
+            if [[ -n "$current" ]]; then args=(-f sha="$current"); fi
+            gh api --method PUT "$file" "${args[@]}" -f message="chore(manwise): update to $TAG" \
+              -f content="$(base64 -w0 dist/manwise.rb)" --silent
+          fi

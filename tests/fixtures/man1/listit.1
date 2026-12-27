@@ -1,0 +1,60 @@
+LISTIT(1)                   General Commands Manual                  LISTIT(1)
+
+\fBNAME\fR
+     \fBlistit\fR – list the entries of a directory
+
+\fBSYNOPSIS\fR
+     \fBlistit\fR [\fB-Aaltx\fR] [\fB-D\fR \fIformat\fR] [\fB--sort\fR=\fIkey\fR] [\fB-w\fR \fIwidth\fR] [\fIfile\fR \fI...\fR]
+
+\fBDESCRIPTION\fR
+     For each \fIfile\fR that is a directory, \fBlistit\fR prints the names of the
+     entries in it. Without a \fIfile\fR it lists the current directory.
+
+     The following options are available:
+
+     \fB-A\fR      Include entries whose names begin with a dot, except for \fI.\fR and
+             \fI..\fR.
+
+     \fB-a\fR      Include every entry.
+
+     \fB-D\fR \fIformat\fR
+             When printing in the long (\fB-l\fR) format, write dates as \fIformat\fR
+             says. See strftime(3).
+
+     \fB-l\fR      (The lowercase letter "ell".) List in the long format, which is
+             described under \fIThe Long Format\fR below.
+
+     \fB--sort\fR=\fIkey\fR
+             Order the entries by \fIkey\fR:
+
+             \fBname\fR    by name, the default
+             \fBsize\fR    largest first
+             \fBtime\fR    newest first, as \fB-t\fR does
+
+     \fB-t\fR      Order the entries by the time they were last changed.
+
+     \fB-w\fR      Fit the columns to this many characters.
+
+   \fBThe Long Format\fR
+     With \fB-l\fR each entry is printed on a line of its own: its mode, owner,
+     size, the time it was last changed and its name.
+
+\fBENVIRONMENT\fR
+     \fBCOLUMNS\fR        The width of the terminal, used when \fB-w\fR is not given.
+
+     \fBLISTIT_FORMAT\fR  The date format used when \fB-D\fR is not given.
+
+\fBEXIT STATUS\fR
+     The \fBlistit\fR utility exits 0 on success, and >0 if an error occurs.
+
+\fBEXAMPLES\fR
+     List every entry in the long format, newest first:
+
+           $ listit -lat
+
+     The \fB-R\fR option of other tools is not provided; use find(1).
+
+\fBSEE ALSO\fR
+     fetchit(1), strftime(3)
+
+Manwise                         December 25, 2026                        Manwise

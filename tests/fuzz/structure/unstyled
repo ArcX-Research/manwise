@@ -1,0 +1,24 @@
+DEMO(1)                    General Commands Manual                   DEMO(1)
+
+NAME
+     demo - show a page
+
+SYNOPSIS
+     demo [-xzv] [-f file] [--color[=when]] [operand ...]
+
+DESCRIPTION
+     -a      Include entries.
+
+     -f file
+             Read file.
+
+     --color[=when]
+             Colour the output.
+
+   Subsection
+     Text.
+
+EXAMPLES
+     demo -a --color=always
+
+demo 1.0                         2026-01-01                         DEMO(1)

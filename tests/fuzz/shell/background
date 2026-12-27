@@ -1,0 +1,1 @@
+find . -name '*.txt' -exec rm {} \; 2>/dev/null &

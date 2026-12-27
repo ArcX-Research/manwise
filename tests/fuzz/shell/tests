@@ -1,0 +1,1 @@
+time ! coproc cat; [[ $a == b* && -n $c ]] || ((x++))
